@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>arbitern · 方案 G 原型（态势图）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="prototype.css?v=20261014f">
+<style>
+.xtool{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+.xtool .pt{font-size:13px}
+.xtool .grp{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)}
+.xtool .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:11.5px;color:var(--text-3);align-items:center}
+.xtool .legend i{display:inline-block;width:10px;height:2px;margin-right:5px;vertical-align:3px}
+.xtool .search{margin-left:auto;width:180px}
+.err-t{color:var(--down)}
+.gpane{background:var(--bg)}
+.gmain{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 300px;min-height:0}
+.gmain[hidden]{display:none}
+.gwrap{position:relative;min-height:0;background:var(--panel);border-right:1px solid var(--line)}
+#gmap{position:absolute;inset:0;width:100%;height:100%;display:block}
+.gside{overflow:auto;background:var(--panel)}
+.gsec{padding:4px 0 10px;border-bottom:1px solid var(--line)}
+.gst{display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-3);padding:10px 14px 4px;letter-spacing:.04em}
+.gst .n{font-family:var(--font-num)}
+.gsec.attn .gst{color:var(--warn)}
+.gr{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:9px;align-items:center;width:100%;border:0;background:none;text-align:left;padding:7px 14px;cursor:pointer;color:var(--text)}
+.gr:hover{background:var(--panel-2)}
+.gr.sel{background:var(--accent-weak)}
+.gn{min-width:0}
+.gn b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gn small{display:block;font-size:11px;color:var(--text-3)}
+.gv{font-size:11.5px;font-family:var(--font-num);text-align:right;max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gv.err{color:var(--down)}.gv.info{color:var(--accent)}
+.gempty{padding:6px 14px;color:var(--text-3);font-size:12px}
+#gempty[hidden]{display:none}
+.xtip .r{display:flex;justify-content:space-between;gap:14px}
+@media (max-width:860px){.gmain{grid-template-columns:minmax(0,1fr);grid-template-rows:55vh auto;overflow:auto}.gwrap{border-right:0}.xtool .legend{display:none}.xtool .search{margin-left:0;width:100%}}
+</style>
+</head>
+<body data-layout-key="tg-layout">
+<div id="app" class="no-term" data-mview="watch">
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><b>arbitern</b></div>
+    <nav class="pages" id="pages" role="tablist" aria-label="页面"></nav>
+    <button class="cmd" data-act="palette" aria-label="打开命令面板"><span>搜索价差或命令</span><kbd>⌘K</kbd></button>
+    <div class="tb-right">
+      <span class="proto" data-tip="全部行情、仓位、订单与交易所品种都是示意数据。&#10;原型不连接控制 API，不会下单。">原型 G</span>
+      <button class="btn ghost" id="demo-toggle" data-act="demo">空工作区</button>
+      <button class="btn ghost icon" data-act="theme" aria-label="切换深浅主题" data-tip="切换深浅主题">◐</button>
+      <button class="btn primary" data-act="add-open">+ 添加价差 <kbd>N</kbd></button>
+    </div>
+  </header>
+  <main class="workspace ov">
+    <section class="pane watch gpane" aria-label="自选价差态势图">
+      <div class="xtool"><span class="pt">自选</span>
+        <div class="grp"><span>纵轴</span><div class="seg" id="gy"></div></div>
+        <div class="legend"><span>● 实心：有持仓</span><span>○ 空心：空仓</span><span>点越大持仓越大</span><span class="err-t">● 出错</span><span class="warn">● 行情中断 / 不平衡</span><span class="mute">● 暂停</span></div>
+        <input id="watch-q" class="search" placeholder="筛选自选" aria-label="筛选自选"></div>
+      <div class="cempty" id="gempty" hidden><div class="glyph" aria-hidden="true"></div><div class="big">还没有价差</div><div>选两个市场组成一个价差，或者从机会页挑一个加入自选。</div>
+        <div style="display:flex;gap:8px;margin-top:8px"><button class="btn primary" data-act="add-open">+ 添加价差</button><button class="btn" data-act="page" data-v="opps">看看当前机会</button></div></div>
+      <div class="gmain" id="watch-body">
+        <div class="gwrap" id="gwrap"><canvas id="gmap" role="img" aria-label="态势图：横轴距触发，纵轴名义价值或本回合收益"></canvas><div class="xtip" id="gtip"></div></div>
+        <aside class="gside" id="gside" aria-label="最接近触发、需处理与只看行情"></aside>
+      </div>
+    </section>
+    <section class="pane center dov" id="center" aria-label="价差详情"></section>
+  </main>
+  <section class="opage" id="opage" aria-label="机会"></section>
+  <section class="rpage" id="rpage" aria-label="记录"><section class="terminal" id="terminal" aria-label="记录"></section></section>
+  <footer class="statusbar" id="statusbar"></footer>
+  <nav class="mnav" id="mnav"></nav>
+</div>
+<div id="layer"></div>
+<div id="tip" role="tooltip"></div>
+<div id="toasts" aria-live="polite"></div>
+<script src="prototype-a-data.js?v=20261014f"></script>
+<script src="prototype-a.js?v=20261014f"></script>
+<script src="prototype-a-ui.js?v=20261014f"></script>
+<script src="prototype-g.js?v=20261014f"></script>
+</body>
+</html>

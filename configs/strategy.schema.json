@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arbitern/schemas/strategy.schema.json",
+  "title": "arbitern fixed pair strategy configuration",
+  "oneOf": [
+    {
+      "type": "null",
+      "description": "Do not start a fixed pair monitor."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "opportunity_id", "first", "second"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "opportunity_id": { "type": "string", "minLength": 1 },
+        "first": { "$ref": "#/$defs/market" },
+        "second": { "$ref": "#/$defs/market" }
+      }
+    }
+  ],
+  "$defs": {
+    "market": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["venue", "market_type", "instrument"],
+      "properties": {
+        "venue": {
+          "enum": ["okx", "binance", "bybit", "bitget", "gate", "gate_cross_ex", "hyperliquid", "kraken"]
+        },
+        "market_type": {
+          "enum": ["spot", "cross_margin", "swap", "usdm_futures", "futures", "stock"]
+        },
+        "instrument": { "type": "string", "minLength": 1 },
+        "slippage_ticks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295,
+          "default": 5,
+          "description": "IOC limit-price tolerance in instrument price ticks"
+        }
+      }
+    }
+  }
+}

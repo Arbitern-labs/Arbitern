@@ -1,0 +1,1513 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>截面比值监控</title>
+<script>try { if (new URLSearchParams(location.search).get('theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) { /* 首帧按 URL 主题，避免深色闪屏 */ }</script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0d10; --panel: #13161b; --raised: #191d23; --line: rgba(255,255,255,0.08); --line-2: rgba(255,255,255,0.14);
+    --ink: #eef0f3; --ink-2: #a9b1bd; --muted: #6f7885; --grid: #22262d; --axis: #3a4049;
+    --accent: #3987e5; --accent-bg: rgba(57,135,229,0.14); --band: rgba(57,135,229,0.07);
+    --good: #2bb673; --good-bg: rgba(43,182,115,0.12); --bad: #e66767; --bad-bg: rgba(230,103,103,0.12);
+    --warn: #fab219; --warn-bg: rgba(250,178,25,0.11);
+    --s-mu: #3987e5; --s-sndk: #d95926; --s-skhy: #199e70; --s-wdc: #c98500; --s-muu: #6f7885; --s-snxx: #6f7885;
+    --accent-ink: #9cc4f5; --float: rgba(19,22,27,0.8); --float-2: rgba(19,22,27,0.96); --env: rgba(169,177,189,0.16); --env-line: rgba(169,177,189,0.5); --ovline: rgba(169,177,189,0.45); --ovband: rgba(57,135,229,0.08); --drop: rgba(0,0,0,0.4);
+  }
+  /* 浅色：跟随工作台整体主题（URL ?theme= 与 postMessage 下发） */
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #e9ecf0; --panel: #ffffff; --raised: #f5f6f8; --line: rgba(20,24,29,0.09); --line-2: rgba(20,24,29,0.16);
+    --ink: #13171c; --ink-2: #4a525d; --muted: #77808c; --grid: #edf0f3; --axis: #d2d7de;
+    --accent: #2a72c9; --accent-bg: rgba(42,114,201,0.10); --band: rgba(42,114,201,0.06);
+    --good: #0d9a60; --good-bg: rgba(13,154,96,0.10); --bad: #d3333b; --bad-bg: rgba(211,51,59,0.09);
+    --warn: #b07400; --warn-bg: rgba(176,116,0,0.10);
+    --accent-ink: #1f5fae; --float: rgba(255,255,255,0.85); --float-2: rgba(255,255,255,0.97); --env: rgba(74,82,93,0.10); --env-line: rgba(74,82,93,0.4); --ovline: rgba(74,82,93,0.35); --ovband: rgba(42,114,201,0.07); --drop: rgba(20,24,29,0.18);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  html:lang(zh-Hant) body { font-family: system-ui, -apple-system, "PingFang TC", "Heiti TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
+  html:lang(zh-Hans) body { font-family: system-ui, -apple-system, "PingFang SC", "Heiti SC", "Microsoft YaHei", "Noto Sans SC", sans-serif; }
+  button, input { font: inherit; color: inherit; }
+  .num { font-variant-numeric: tabular-nums; }
+  .pos { color: var(--good); } .neg { color: var(--bad); } .dim { color: var(--muted); } .wtxt { color: var(--warn); }
+  .app { height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+
+  /* ---- top bar ---- */
+  .top { display: flex; align-items: center; gap: 18px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); min-width: 0; }
+  .brand { font-weight: 650; font-size: 14px; white-space: nowrap; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 3px 10px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line); white-space: nowrap; }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .pill.live .dot { background: var(--good); box-shadow: 0 0 0 3px var(--good-bg); animation: pulse 2s infinite; }
+  .pill.stale .dot, .pill.replay .dot { background: var(--warn); } .pill.off .dot { background: var(--bad); }
+  .pill b { font-weight: 650; letter-spacing: 0.04em; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 5px rgba(43,182,115,0.04); } }
+  .tb { display: flex; flex-direction: column; line-height: 1.2; white-space: nowrap; }
+  .tb span { font-size: 11px; color: var(--muted); } .tb b { font-weight: 600; }
+  .group { padding: 3px 10px; border-radius: 7px; background: var(--raised); border: 1px solid var(--line); white-space: nowrap; font-weight: 600; }
+  .grow { flex: 1; }
+  #status { color: var(--muted); font-size: 12px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #status .err { color: var(--bad); }
+  .tbtn { padding: 4px 11px; border-radius: 7px; background: var(--raised); border: 1px solid var(--line-2); cursor: pointer; white-space: nowrap; }
+  .tbtn:hover { border-color: var(--accent); }
+  .seg { display: inline-flex; background: var(--raised); border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+  .seg button { border: 0; background: none; padding: 2px 8px; border-radius: 5px; cursor: pointer; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+  .seg button.on { background: var(--panel); color: var(--ink); box-shadow: 0 0 0 1px var(--line-2); }
+
+  /* ---- rule strip ---- */
+  .strip { margin: 8px 10px 0; padding: 8px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
+  .strip.nolive { border-color: rgba(250,178,25,0.55); }
+  .strip.alert { border-color: rgba(250,178,25,0.7); box-shadow: inset 3px 0 0 var(--warn); }
+  .srow { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .vword { font-size: 18px; font-weight: 750; white-space: nowrap; letter-spacing: 0.01em; }
+  .vword.widen, .vword.nolive { color: var(--warn); } .vword.close { color: var(--good); } .vword.flat, .vword.idle { color: var(--ink); }
+  .sinfo { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+  #stripSum { font-size: 13px; } #stripSum b { font-weight: 650; }
+  .vsub { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .vsub b { color: var(--ink); font-weight: 600; }
+  .st-valid { color: var(--good); } .st-weak { color: var(--warn); } .st-broken { color: var(--bad); } .st-unknown { color: var(--muted); }
+  #stripMore { display: grid; gap: 6px; margin-top: 6px; }
+  #stripMore > div:empty { display: none; }
+  .strip .pr { cursor: pointer; white-space: nowrap; } .strip .pr:hover { text-decoration: underline; text-decoration-color: var(--line-2); }
+  .vsub { white-space: normal; } .vsub .pr.over { color: var(--ink); } .vsub .pr.over b { color: var(--warn); } .vsub .dir { font-size: 12px; }
+  .note { font-size: 12.5px; color: var(--ink-2); }
+  .warnbox { padding: 7px 11px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
+
+  /* ---- main grid：配对榜 + 成员强弱 | 偏离走势 + 关系有效性 | 两腿 K 线；一屏内不滚动 ---- */
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 8px; padding: 8px 10px 10px; min-height: 0; overflow: hidden; }
+  #colL { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .ph { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px 0; flex-wrap: wrap; }
+  .pt { font-size: 11px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; color: var(--ink-2); }
+  .ps { font-size: 11.5px; color: var(--muted); padding: 1px 12px 0; }
+  #candleGrid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 8px; }
+  .ccell { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .chead { display: flex; align-items: baseline; gap: 8px; padding: 5px 8px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+  .chead .sym { font-weight: 700; color: var(--ink); font-size: 13px; } .chead .sym i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+  .chead > b { color: var(--ink); font-size: 13px; } .chead .hl b { font-weight: 600; }
+  .chead .links { margin-left: auto; } .chead .links a { color: var(--muted); text-decoration: none; margin-left: 8px; } .chead .links a:hover { color: var(--accent); }
+  .cbox { position: relative; flex: 1; min-height: 0; }
+  .cchart { position: absolute; inset: 0; }
+  .ov { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+  .ovband { position: absolute; top: 0; background: var(--ovband); }
+  .ovline { position: absolute; top: 0; width: 0; border-left: 1px solid var(--ovline); }
+  .ovline.ses { border-left-style: dashed; } .ovline.ses span { top: auto; bottom: 2px; font-size: 10px; color: var(--muted); }
+  .ovline span { position: absolute; top: 2px; left: 4px; font-size: 10.5px; color: var(--ink-2); white-space: nowrap; background: var(--float); padding: 0 3px; border-radius: 3px; }
+
+  #rsPanel { flex: none; max-height: 50%; overflow-y: auto; }
+  #rsBody { padding: 6px 12px 10px; display: grid; gap: 4px; }
+  .rsrow { display: grid; grid-template-columns: 62px 1fr 52px 74px 50px; align-items: center; gap: 8px; font-size: 13px; }
+  .rsrow .nm { font-weight: 650; } .rsrow .nm i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+  .track { position: relative; height: 12px; background: var(--raised); border-radius: 3px; }
+  .track .zero { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--axis); }
+  .track .fill { position: absolute; top: 0; bottom: 0; border-radius: 3px; opacity: 0.85; }
+  .rsrow .val { text-align: right; font-weight: 650; }
+  .d30 { font-size: 12px; color: var(--muted); } .d30.up { color: var(--accent-ink); } .d30.down { color: var(--ink-2); }
+  .tag { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 0 6px; border-radius: 5px; background: var(--raised); color: var(--ink-2); text-align: center; }
+  .tag.rich { background: var(--bad-bg); color: var(--bad); } .tag.cheap { background: var(--good-bg); color: var(--good); }
+  .tag.go { background: var(--accent-bg); color: var(--accent-ink); } .tag.good { background: var(--good-bg); color: var(--good); } .tag.bad { background: var(--bad-bg); color: var(--bad); }
+  .rsraw { font-size: 11.5px; color: var(--muted); margin-top: 4px; } .rsraw b { font-weight: 600; }
+
+  .dir { font-size: 12px; font-weight: 650; } .dir.widen { color: var(--warn); } .dir.close { color: var(--good); } .dir.flat { color: var(--ink-2); }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; padding: 3px 12px 0; font-size: 11.5px; color: var(--ink-2); }
+  .legend i { display: inline-block; width: 12px; height: 2px; vertical-align: middle; margin-right: 5px; border-radius: 1px; }
+  #devChart { position: relative; flex: 1; min-height: 140px; margin: 2px 4px 6px; }
+  #devChart svg { display: block; width: 100%; height: 100%; }
+  #devChart text { font: 10.5px system-ui, -apple-system, sans-serif; fill: var(--muted); } #devChart text.lbl { fill: var(--ink-2); } #devChart text.val { fill: var(--ink); font-weight: 600; }
+  #devChart text.sess { fill: var(--muted); font-size: 11px; letter-spacing: .02em; } #devChart text.sess.live { fill: var(--ink); font-weight: 600; }
+  #devChart text.halo { paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+  .thrchip { padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
+  .thrchip:hover { color: var(--ink-2); } .thrchip.on { color: var(--ink); border-color: rgba(250,178,25,0.55); background: var(--warn-bg); }
+  .thrchip:disabled { opacity: .45; cursor: not-allowed; border-style: dashed; background: transparent; color: var(--muted); }
+  .devpair { font-size: 14px !important; letter-spacing: 0 !important; text-transform: none !important; color: var(--ink) !important; }
+  .info { color: var(--muted); font-style: normal; cursor: help; }
+  .tip { position: absolute; pointer-events: none; background: var(--float-2); border: 1px solid var(--line-2); border-radius: 7px; padding: 6px 8px; font-size: 12px; white-space: nowrap; display: none; z-index: 3; }
+  .tip div { display: flex; justify-content: space-between; gap: 14px; } .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+
+  #valPanel { flex: none; margin: 0 10px 10px; border-radius: 10px; background: var(--raised); }
+  .chip { font-size: 11px; font-weight: 750; letter-spacing: 0.06em; padding: 2px 9px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line); }
+  .chip.st-valid { color: var(--good); border-color: rgba(43,182,115,0.4); background: var(--good-bg); } .chip.st-weak { color: var(--warn); border-color: rgba(250,178,25,0.4); background: var(--warn-bg); }
+  .chip.st-broken { color: var(--bad); border-color: rgba(230,103,103,0.4); background: var(--bad-bg); }
+  #valBody { padding: 4px 12px 9px; } .vline { font-size: 12.5px; color: var(--ink-2); padding: 2px 0; } .vline b { color: var(--ink); font-weight: 600; }
+  .dots { display: inline-flex; gap: 2px; vertical-align: middle; } .dots i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .dots i.ok { background: var(--good); } .dots i.no { background: var(--bad); opacity: 0.8; } .dots i.st { box-shadow: 0 0 0 1px var(--ink); }
+
+  /* ---- About drawer ---- */
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 100vw); background: var(--panel); border-left: 1px solid var(--line-2);
+    overflow: auto; padding: 14px 18px 30px; z-index: 10; transform: translateX(100%); transition: transform 0.18s ease; }
+  .drawer.open { transform: none; box-shadow: -20px 0 40px var(--drop); }
+  .drawer h3 { font-size: 11px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; color: var(--ink-2); margin: 18px 0 8px; }
+  .dhead { display: flex; justify-content: space-between; align-items: center; }
+  table { border-collapse: collapse; width: 100%; }
+  .data th { text-align: left; font-size: 11px; font-weight: 600; color: var(--muted); padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .data td { padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; font-size: 12.5px; }
+  .data td.n, .data th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .cal td { padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; vertical-align: top; } .cal td:first-child { white-space: nowrap; padding-right: 12px; } .cal td.f { color: var(--ink-2); }
+  .ticks td { padding: 5px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .ticks td.s { font-weight: 600; } .ticks td.s i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 8px; }
+  .ticks td.p { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .ticks td.a { text-align: right; width: 64px; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .ticks td.a.ok::before, .ticks td.a.st::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+  .ticks td.a.ok::before { background: var(--good); } .ticks td.a.st::before { background: var(--warn); }
+  .ticks td.l { text-align: right; width: 24px; } .ticks a { color: var(--muted); text-decoration: none; } .ticks a:hover { color: var(--accent); }
+  .kv { margin-top: 8px; display: grid; gap: 5px; }
+  .kv div { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; } .kv span { color: var(--muted); } .kv b { font-weight: 600; text-align: right; }
+  .btn { margin-top: 10px; width: 100%; padding: 7px 10px; border-radius: 7px; background: var(--raised); border: 1px solid var(--line-2); cursor: pointer; }
+  .btn:hover { border-color: var(--accent); } .btn:disabled { opacity: 0.5; cursor: default; }
+  #checkResult, #gapCheck { margin-top: 6px; font-size: 12px; color: var(--ink-2); }
+  .how { color: var(--ink-2); font-size: 12.5px; } .how p { margin: 0 0 9px; } .how b { color: var(--ink); }
+  .set { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--ink-2); padding: 4px 0; }
+  .set input { width: 90px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 6px; padding: 2px 7px; text-align: right; }
+
+  /* ---- cross-section additions: member colours beyond four, pair board, add-to-watchlist ---- */
+  .rsrow { cursor: pointer; border-radius: 6px; grid-template-columns: 76px minmax(24px, 1fr) 40px 56px 46px; padding: 1px 4px; } .rsrow:hover { background: var(--raised); } .rsrow.pick { box-shadow: 0 0 0 1px var(--accent); background: var(--accent-bg); }
+  .rsrow .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .addw { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .addw .tbtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 650; padding: 6px 14px; }
+  .addmsg { padding: 2px 12px 0; font-size: 11.5px; color: var(--muted); } .addmsg.err { color: var(--bad); }
+  .legend .lines { display: flex; gap: 2px 12px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
+  .legend .thrs { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; margin-left: auto; white-space: nowrap; }
+  .mbr td.v { color: var(--muted); font-size: 12px; }
+  select.tbtn { font-weight: 650; max-width: 220px; }
+  /* 配对榜：每行一个配对，卖出腿（偏贵）在前、买入腿（偏便宜）在后；条的竖线是当前时段阈值 */
+  #pairPanel { flex: 1 1 0; }
+  #pairList { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 6px; }
+  .pcols { display: grid; grid-template-columns: minmax(0, 1fr) 64px 44px; align-items: center; gap: 1px 8px; }
+  .phd { padding: 4px 14px 2px; font-size: 11px; color: var(--muted); } .phd .r, .prow .r { text-align: right; }
+  .prow { width: 100%; min-height: 42px; padding: 4px 8px; border: 0; border-radius: 8px; background: none; text-align: left; cursor: pointer; }
+  .prow:hover { background: var(--raised); } .prow.sel { background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent); }
+  .prow .nm { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: 5px; font-weight: 650; white-space: nowrap; overflow: hidden; }
+  .prow .sub { grid-column: 1; grid-row: 2; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prow .dv { grid-row: 1; font-weight: 650; } .prow .pc { grid-row: 1; font-size: 12px; font-weight: 700; color: var(--ink-2); } .prow .pc.over { color: var(--warn); }
+  .pbar { position: relative; height: 6px; border-radius: 3px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); }
+  .prow .pbar { grid-column: 2 / 4; grid-row: 2; }
+  .pbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--accent); opacity: .7; } .pbar i.over { background: var(--warn); opacity: 1; }
+  .pbar u { position: absolute; left: 66.6%; top: -3px; bottom: -3px; width: 2px; background: var(--ink-2); }
+  .sd { font-size: 10px; font-weight: 700; padding: 0 3px; border-radius: 3px; line-height: 14px; font-style: normal; } .sd.s { background: var(--bad-bg); color: var(--bad); } .sd.b { background: var(--good-bg); color: var(--good); }
+  .intag { font-size: 10.5px; font-weight: 700; padding: 0 5px; border-radius: 4px; background: var(--accent-bg); color: var(--accent-ink); }
+  .pfilt { display: flex; align-items: center; gap: 8px; margin: 4px 10px 0; padding: 3px 8px; border-radius: 7px; background: var(--accent-bg); color: var(--accent-ink); font-size: 12px; }
+  .pfilt button { border: 0; background: none; color: var(--accent-ink); text-decoration: underline; margin-left: auto; cursor: pointer; }
+  .pempty { padding: 18px 10px; text-align: center; color: var(--muted); }
+  /* 偏离走势卡：页签（走势 / 本配对超阈值记录）、显示范围与窗口 */
+  .tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 2px 12px 0; border-bottom: 1px solid var(--line); }
+  .tabs > button { border: 0; background: none; padding: 5px 10px; font-weight: 600; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+  .tabs > button.on { color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+  .tabs .ctl { margin-left: auto; display: flex; align-items: center; gap: 8px; padding-bottom: 3px; }
+  #pairRec, #pairHold { flex: 1; min-height: 140px; overflow: auto; margin: 2px 12px 6px; } #pairRec th, #pairHold th { position: sticky; top: 0; background: var(--panel); }
+  #pairHold .note { margin: 8px 0; } .vline.wtxt { color: var(--warn); }
+  /* 第一层：监控组总览 */
+  .app.home .gonly, .app:not(.home) .honly { display: none !important; }
+  #home { min-height: 0; overflow-y: auto; padding: 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 8px; align-content: start; grid-row: 2 / span 2; }
+  .gcard { padding: 10px; gap: 4px; }
+  .ghead { display: flex; flex-direction: column; gap: 2px; border: 0; background: none; text-align: left; padding: 2px 4px; border-radius: 7px; cursor: pointer; }
+  .ghead:hover, .grow3:hover { background: var(--raised); }
+  .ghead .gl { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .ghead b { font-size: 15px; font-weight: 700; } .ghead b span { font-weight: 500; color: var(--muted); font-size: 12px; }
+  .gbadge { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 5px; white-space: nowrap; background: var(--raised); color: var(--ink-2); } .gbadge.over { background: var(--warn-bg); color: var(--warn); }
+  .gsub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .grow3 { display: grid; grid-template-columns: minmax(0, 1fr) 62px 56px 40px; align-items: center; gap: 8px; width: 100%; padding: 5px 4px; border: 0; border-radius: 6px; background: none; text-align: left; cursor: pointer; }
+  .grow3 .nm { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .grow3 .r { text-align: right; }
+  .gnew { border: 1px dashed var(--line-2); background: none; border-radius: 12px; min-height: 110px; color: var(--ink-2); font-size: 14px; cursor: pointer; } .gnew:hover { border-color: var(--accent); }
+
+  @media (max-width: 1100px) {
+    .app { height: auto; } .main { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; overflow: visible; }
+    #pairPanel { flex: none; } #pairList { max-height: 320px; } #rsPanel { max-height: none; }
+    #candleGrid { grid-template-rows: none; grid-auto-rows: 240px; } #devChart { flex: none; height: 300px; } #pairRec, #pairHold { flex: none; max-height: 320px; }
+    .top { flex-wrap: wrap; gap: 8px 14px; } #status { text-align: left; }
+    .srow { flex-wrap: wrap; gap: 8px; } .sinfo { flex-basis: 100%; order: 3; }
+    .seg { flex-wrap: wrap; } .chead .links { margin-left: 0; }
+    .main, .strip { min-width: 0; } body { overflow-x: hidden; } #home { grid-row: auto; }
+  }
+</style>
+</head>
+<body>
+<div class="app home" id="app">
+  <header class="top">
+    <div class="brand honly" data-i18n="brand">截面比值监控</div>
+    <span class="gbadge honly" id="homeCnt"></span>
+    <button class="tbtn gonly" id="backHome" type="button" data-i18n="backHome">‹ 监控组</button>
+    <select class="tbtn gonly" id="groupSel" aria-label="group"></select>
+    <button class="tbtn gonly" id="editGroup" type="button" data-i18n="editGroup">编辑组</button>
+    <button class="tbtn" id="newGroup" type="button" data-i18n="newGroup">＋ 新建组</button>
+    <div class="pill gonly" id="pill"><span class="dot"></span><span id="pillText">Connecting…</span></div>
+    <div class="tb"><span data-i18n="yourTime">Your time</span><b class="num" id="clockLocal">--:--:--</b></div>
+    <div class="tb"><span data-i18n="newYork">New York</span><b class="num" id="clockNy">--:--</b></div>
+    <div class="grow"></div>
+    <div id="status">Loading…</div>
+    <span class="honly" style="display:flex;align-items:center;gap:8px"><span class="dim" data-i18n="dev_win" style="font-size:11.5px">窗口</span><span class="seg" id="homeWin"><button data-h="1">1h</button><button data-h="4">4h</button><button data-h="8">8h</button><button data-h="24">24h</button></span><span class="seg" id="homeUnit"><button data-u="pct">%</button><button data-u="bps">bps</button></span></span>
+    <button class="tbtn gonly" id="detailsBtn" type="button" data-i18n="about">About this group</button>
+  </header>
+
+  <section id="home" class="honly"></section>
+
+  <section class="strip gonly" id="answer">
+    <div class="srow">
+      <div class="vword" id="vWord" data-i18n="loading">Loading…</div>
+      <div class="sinfo"><div id="stripSum"></div><div class="vsub" id="vSub" data-i18n="loadingSub">正在读取分钟线…</div></div>
+      <button class="tbtn" id="stripBtn" type="button">▾</button>
+    </div>
+    <div id="stripMore" style="display:none"><div id="warn"></div></div>
+  </section>
+
+  <main class="main gonly">
+    <div id="colL">
+      <section class="panel" id="pairPanel">
+        <div class="ph"><span class="pt" id="pairTitle"></span><span class="seg" id="pairFilter"></span></div>
+        <div id="pairNote"></div>
+        <div class="pcols phd"><span id="pairHdr"></span><span class="r" data-i18n="pb_dev">比值偏离</span><span class="r" id="pairHdrThr" data-i18n="pb_thr">对阈值</span></div>
+        <div id="pairList"></div>
+      </section>
+      <section class="panel" id="rsPanel">
+        <div class="ph"><span class="pt" data-i18n="p_rs">Relative strength vs the group</span><span class="dim" id="rsPick" style="font-size:11.5px"></span></div>
+        <div class="ps" id="rsSub"></div>
+        <div id="rsBody"></div>
+      </section>
+    </div>
+
+    <section class="panel" id="devPanel">
+      <div class="ph" style="flex-wrap:nowrap"><span style="display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap;min-width:0"><span class="pt devpair" id="devPair"></span><span class="dir" id="devDir"></span>
+        <button class="tbtn" id="pairReset" type="button" data-i18n="dev4_reset" style="display:none">回到最接近阈值的配对</button></span>
+        <span class="addw" id="addBtn" style="flex:none"></span></div>
+      <div class="addmsg" id="addw"></div>
+      <div class="tabs"><button type="button" data-tab="trend" id="tabTrend" data-i18n="p_dev">偏离走势</button><button type="button" data-tab="rec" id="tabRec"></button><button type="button" data-tab="hold" id="tabHold" data-i18n="tab_hold">回归时间</button>
+        <span class="ctl"><span class="dim" data-i18n="dev_span" style="font-size:11.5px">范围</span><span class="seg" id="spanSw"><button data-d="1"></button><button data-d="3"></button></span>
+          <span class="dim" data-i18n="dev_win" style="font-size:11.5px">窗口</span><span class="seg" id="devSw"><button data-h="1">1h</button><button data-h="4">4h</button><button data-h="8">8h</button><button data-h="24">24h</button></span><span class="seg" id="unitSw"><button data-u="pct">%</button><button data-u="bps">bps</button></span></span></div>
+      <div class="legend" id="devLegend"></div>
+      <div id="devChart"></div>
+      <div id="pairRec" style="display:none"><table class="data"><thead><tr><th data-i18n="xr_time">超过时间（本地）</th><th data-i18n="xr_session">时段</th><th class="n" data-i18n="xr_spread">比值偏离</th>
+        <th class="n" data-i18n="xr_thr">阈值</th><th class="n" data-i18n="xr_peak">之后最宽</th><th data-i18n="xr_back">回到阈值以下</th></tr></thead><tbody id="pairRecBody"></tbody></table></div>
+      <div id="pairHold" style="display:none"></div>
+      <div id="valPanel">
+        <div class="ph"><span class="pt" data-i18n="p_val">Relationship validity</span><span class="chip" id="valStatus">–</span></div>
+        <div id="valBody"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="candlePanel">
+      <div class="ph"><span class="pt" data-i18n="p_candles">Candlesticks</span>
+        <span style="display:flex;gap:8px;align-items:center"><span class="seg" id="ivSw"><button data-iv="5">5m</button><button data-iv="15">15m</button><button data-iv="60">1h</button></span>
+        <button class="tbtn" id="tonightBtn" type="button" data-i18n="tonightBtn">最近窗口</button></span></div>
+      <div id="candleGrid"></div>
+    </section>
+  </main>
+</div>
+
+<aside class="drawer" id="drawer">
+  <div class="dhead"><b data-i18n="about">About this group</b><button class="tbtn" id="closeDrawer" type="button" data-i18n="close">Close</button></div>
+  <div class="how" style="margin-top:10px"><p data-i18n-html="about_why"></p></div>
+  <h3 data-i18n="about_members">成员</h3>
+  <table class="data mbr"><thead><tr><th data-i18n="th_member">成员</th><th data-i18n="th_market">交易所 · 品种</th><th class="n">β</th></tr></thead><tbody id="members"></tbody></table>
+  <h3 data-i18n="about_rec">超过阈值的记录</h3>
+  <div class="note" id="recSum"></div>
+  <table class="data"><thead><tr><th data-i18n="xr_time">超过时间（本地）</th><th data-i18n="th_pair">配对</th><th data-i18n="xr_session">时段</th><th class="n" data-i18n="xr_spread">比值偏离</th>
+    <th class="n" data-i18n="xr_thr">阈值</th><th class="n" data-i18n="xr_peak">之后最宽</th><th data-i18n="xr_back">回到阈值以下</th></tr></thead><tbody id="record"></tbody></table>
+  <h3><span data-i18n="about_data">Data checks</span> <span class="dim" id="feedSrc" style="text-transform:none;letter-spacing:0;font-weight:500"></span></h3>
+  <table class="ticks"><tbody id="ticks"></tbody></table>
+  <div class="kv" id="health"></div>
+  <h3 data-i18n="about_set">Settings</h3>
+  <div class="set"><span data-i18n="lookLabel">回看（β 与阈值）</span><span class="seg" id="lookSw"><button data-d="14">14d</button><button data-d="28">28d</button><button data-d="42">42d</button></span></div>
+  <div id="cfgBox">
+    <div class="set"><span data-i18n="cfg_k">σ 倍数 k</span><input id="cfg-k" data-k="k" type="number" step="0.1" min="0" max="5"></div>
+    <div class="set"><span data-i18n="cfg_q">分位数 q</span><input id="cfg-q" data-k="q" type="number" step="0.01" min="0.75" max="0.99"></div>
+    <div class="set"><span data-i18n="cfg_fee">每次成交手续费（%）</span><input id="cfg-fee" data-k="fee" type="number" step="0.005" min="0" max="0.5"></div>
+    <div class="set"><span data-i18n="cfg_edge">扣成本后最低利润（%）</span><input id="cfg-edge" data-k="edge" type="number" step="0.05" min="0" max="5"></div>
+    <div class="note" data-i18n="cfg_note"></div>
+  </div>
+  <h3 data-i18n="about_rule">The rule</h3>
+  <div class="how"><p data-i18n-html="how1"></p><p data-i18n-html="how2"></p><p data-i18n-html="how3"></p><p data-i18n-html="how4"></p></div>
+</aside>
+
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+// 截面价差监控（由 market-monitors 的 Memory Gap Monitor 改写，界面与计算对齐其最终版 v5「中性监控」）。
+// 监控组由工作台（父页面）保存和编辑，经 postMessage 发来；本页按组读取后端 /api/v1/markets/minute-candles?interval=5m
+// 的 5 分钟线（由闭合 1 分钟线聚合，任意交易所 / 产品），放进 5 分钟网格后计算：
+//   成员偏离 = 窗口涨跌 − β × 组内其他成员平均涨跌（去组均值），只用于“相对组内强弱”；
+//   配对按比值计算（两腿不是同一标的，不做价差）：比值偏离 = (A/B)(t) ÷ (A/B)(t − 窗口) − 1，单位 %，不做 β 调整；
+//   按纽约时间划分时段（隔夜 / 盘前 / 盘中 / 盘后，周末或美股假日合为一段），每个时段、每个配对一条阈值 =
+//   max(成本下限, k × σ, q 分位)：σ 与分位只用前 20 个同类已结束时段的收盘点（至少 10 个，周末至少 3 个），
+//   成本下限 = 4 次成交手续费 + 最低利润；当前读数再用实时盘口的一次开平滑点抬高下限（参考上游 Memory Gap Monitor 2026-11-24 版）；
+//   方向 = |比值偏离| 30 分钟内的变化（±0.10% 以内为持平）。
+// 所选配对另给出：扣成本净价差估算（盘口与资金费来自后端 /opportunity-feed，手续费为页面参数）、
+//   按本配对历史超阈值事件统计的偏离收窄 50% / 80% / 归零所需时间，以及相关性骤降、单腿放量、单边漂移的风险提示。
+// k、q、手续费与最低利润可在“关于本组 → 设置”中调整，存本浏览器。
+// 页面分两层：第一层是监控组总览（每组一张卡片，列出最接近阈值的配对，后台为所有组读取分钟线）；
+// 第二层是单个组：左列配对榜 + 相对组内强弱，中列该配对的偏离走势、超阈值记录、回归时间与关系有效性，右列所选配对两条腿的 K 线。
+// 配对总是“比值走高的一腿在前”：加入自选时它是卖出腿，另一腿是买入腿；本页没有反向开仓的入口。
+// 本页不给开平仓或数量；净价差、回归时间与风险提示只是描述性估算；“加入自选”由父页面创建只看行情的组合；本页不下单、不写后端。
+(function () {
+  const STEP = 300000, MIN = 60000, HOUR = 3600000, DAY = 86400000, REFRESH_MS = 30000;
+  const API = '/api/v1';
+  // ---------- languages ----------
+  const I18N = {
+    en: {
+      brand: 'Cross-sectional ratio monitor', yourTime: 'Your time', newYork: 'New York', loading: 'Loading…', loadingSub: 'Loading minute candles…',
+      editGroup: 'Edit group', newGroup: '+ New group', about: 'About this group', close: 'Close',
+      p_candles: 'Candlesticks', tonightBtn: 'Recent window', p_rs: 'Relative strength vs the group', p_dev: 'Deviation', p_val: 'Relationship validity', dev_win: 'window',
+      about_why: '<b>What this page does.</b> The members of a group are instruments you expect to move together (any exchange, spot or contract, coins or stock perps). For every pair of members it shows how far their price ratio has moved over the window, compares that with the usual size for the current New York session, and shows whether it is widening or narrowing. It gives no entries, exits or sizes.',
+      about_members: 'Members', th_member: 'Member', th_market: 'Exchange · instrument', about_data: 'Data checks', about_set: 'Settings', about_rule: 'The rule', about_rec: 'Threshold crossings',
+      lookLabel: 'Lookback (β and thresholds)',
+      how1: '<b>Sessions.</b> Four sessions a day by New York time: overnight (until 04:00), pre-market (04:00–09:30), regular hours (09:30–16:00) and after-hours (16:00–20:00). A weekend or US holiday is one session. Every member uses the same sessions, coins included.',
+      how2: '<b>Ratio deviation.</b> The members are different instruments, so a pair is measured by its price ratio A/B, not a price difference. At each 5-minute close: ratio now ÷ ratio at the start of the chosen window (1, 4, 8 or 24 hours) − 1, in %. No β adjustment; this matches the ratio cards in the watchlist. The relative-strength panel still shows each member against the group, β-adjusted.',
+      how3: '<b>Threshold and direction.</b> Each session has one threshold per pair, the largest of: the cost floor (4 fills of fees + minimum profit); k × σ, where σ is the typical size of that pair\'s ratio deviation in each of the previous 20 sessions of the same type, weighted toward recent ones; and the q percentile of |ratio deviation| over all their closes (at least 10 sessions; weekends 3). For the current reading the floor also includes one round trip of the live bid/ask. A pair past it is highlighted on the strip and named in the tab title. Widening or narrowing is the change of |ratio deviation| over the last 30 minutes; within ±0.10% it is steady.',
+      how4: '<b>What it doesn\'t do.</b> No entries, exits or order sizes. The after-cost estimate, reversion times and risk notes describe the selected pair from history and the live bid/ask; they are not trade advice. “Add to watchlist” creates a watch-only card; rules are set there. Deviations use candle closes; only the cost estimate uses bid/ask.',
+      over: 'Overnight', pre: 'US pre-market', rth: 'US regular hours', post: 'US after-hours', closed: 'Weekend / holiday',
+      nw_widen: 'WIDENING', nw_narrow: 'NARROWING', nw_steady: 'STEADY', w_nolive: 'DATA DELAYED', w_nodata: 'No data', w_loading: 'Loading…',
+      nd_widen: '▲ widening {x} in 30 min', nd_narrow: '▼ narrowing {x} in 30 min', nd_steady: 'steady (within ±{x} in 30 min)',
+      nd_over: '<b class="wtxt">past its {session} threshold of ±{thr}</b>', nd_under: '{pct}% of its {session} threshold (±{thr})', nd_nothr: 'no threshold yet (too little history)',
+      strip_more: 'More ▾', strip_less: 'Less ▴',
+      add: 'Add to watchlist', added: 'In watchlist → open', adding: 'Adding…', addHint: 'Buy leg {cheap}, sell leg {rich}; watch only, rules are set in the watchlist.',
+      w_missing: '{list}: no minute candles. Check the instrument, or remove it from the group.', w_corr: 'The members barely move together now (median correlation {x}); the ratios may not revert.',
+      rs_sub: 'Over the last {win} · β-adjusted, group mean removed, bp',
+      rs_rich: 'RICH', rs_cheap: 'CHEAP', rs_tip: '{s}: {p0} → {p1} ({r}); others {o}; β {b}; deviation {g} bp', rs_raw: 'Raw change over {win}:',
+      dir_widen: 'widening ▲ {x} in 30 min', dir_close: 'narrowing ▼ {x} in 30 min', dir_flat: 'steady (within ±{x} in 30 min)',
+      dev4_spread: '{a} / {b} ratio change over {w}', dev4_thr: '{a} / {b} threshold (±)', dev_ratio: 'ratio', dev_dev: 'change over {w}', dev_leg: '{s} {w} change', dev_thrWait: 'threshold after the lookback finishes loading', dev_thr: 'Thresholds:', dev_trig: 'threshold', dev4_reset: 'back to the pair nearest its threshold',
+      st_valid: 'VALID', st_weak: 'WEAK', st_broken: 'BROKEN', st_unknown: 'TOO EARLY',
+      val4_l1: 'Co-movement <b>{co}</b> now · <b>{norm}</b> usual · β now / usual: {beta}',
+      val_back: 'Back under the threshold within the session {dots} <b>{share}</b> (last {n} finished crossings)',
+      val_rule: 'VALID when at least 60% of finished crossings fell back under the threshold within their session, WEAK at 50–60%, BROKEN below; needs 5 crossings. Information only.',
+      xr_time: 'Crossed (your time)', th_pair: 'Pair', xr_session: 'Session', xr_spread: 'Ratio deviation', xr_thr: 'Threshold', xr_peak: 'Widest after', xr_back: 'Back under the threshold',
+      xr_after: 'after {d}', xr_still: 'still over', xr_never: 'not in that session', rec_none: 'No threshold crossings in the loaded history yet.',
+      xr_sum: '{n} threshold crossings in the loaded history ({w} window); the ratio deviation fell back under the threshold within the same session in {p}% of them.',
+      hdr_line: '{win} {a}', lc_missing: 'The chart library did not load (cdn.jsdelivr.net).',
+      kv_src: 'Source', srcVal: 'backend 5-minute candles (from closed 1-minute), refreshed every 30 s', kv_hist: 'History', histVal: '{d} days, {n} requests',
+      pill_live: '<b>LIVE</b> · newest candle {ago}', pill_quiet: '<b>DELAYED</b> · newest candle {ago}', pill_off: '<b>NO DATA</b>', ago: '{m} min ago',
+      st_loadingHist: 'Loading candles {done}/{total}…', st_backfill: 'Recent day shown; loading the rest of the lookback {done}/{total}…', st_live: 'Up to date · {t}', st_fail: 'Load failed: {msg}', st_displayErr: 'Display error: {msg}', st_nogroup: 'No group selected',
+      backHome: '‹ Groups', pb_title: 'Pairs · {w}', pb_all: 'All {n}', pb_over: 'Past threshold {n}', pb_hdr: 'Sell / Buy', pb_dev: 'Ratio dev.', pb_thr: 'vs thr.',
+      pb_hdrTip: 'The leg whose ratio rose is rich and becomes the sell leg when added to the watchlist; the other is cheap and becomes the buy leg. The sides swap when the ratio deviation changes sign.',
+      pb_thrTip: 'Deviation ÷ this session\'s threshold. The tick on the bar is the threshold.', pb_sell: 'S', pb_buy: 'B', pb_back: 'back {k}/{n}', pb_in: 'watching', card_dev: 'card basis', card_tip: 'Change from the fixed regression ratio {r} saved when this pair was added to the watchlist; same basis as the card. The pair list and chart measure change over the last {w}, so their baseline keeps moving. This uses 5-minute closes, the card uses order-book prices, so the two differ slightly.', pb_none: 'No pair is past its threshold right now.',
+      pb_only: 'Only pairs with <b>{x}</b>', pb_clear: 'clear', rs_filter: 'click a member to filter pairs', dev_span: 'range', span_d: '{d}d', tab_rec: 'Crossings {n}',
+      sd_widen: '▲ widening', sd_narrow: '▼ narrowing', sd_steady: 'steady', strip_cnt: '{k} / {n} pairs past threshold', leg_sell: 'sell leg (rich)', leg_buy: 'buy leg (cheap)',
+      val_pair: 'Co-movement of the two legs <b>{co}</b> now · <b>{norm}</b> usual (group {gco} / {gnorm}) · β now / usual: {beta}',
+      val_backPair: 'Back under the threshold within the session {dots} <b>{share}</b> (this pair, last {n} finished crossings; group {gshare} over {gn})',
+      val_few: 'This pair has only {n} finished crossings (5 needed), so the status uses the whole group.',
+      home_cnt: '{g} groups · {k} pairs past threshold', home_members: '{m} members · {p} pairs', home_over: '{k} past threshold', home_top: 'top {p}%', home_loading: 'loading…', home_nothr: 'no threshold yet', home_nodata: 'no data', home_new: '+ New group',
+      tab_hold: 'Reversion time', h_target: 'Deviation narrowed', h_rate: 'Reached', h_med: 'Median', h_50: 'by 50%', h_80: 'by 80%', h_100: 'back to 0',
+      h_few: 'Too few finished crossings for this pair ({n}; 5 needed). Each crossing is tracked for up to {h} h.',
+      h_srcSame: 'From this pair\'s last {n} crossings in {session} sessions, each tracked for up to {h} h from the crossing. Times are from the crossing; window changes roll the baseline, so part of the narrowing is the window moving.',
+      h_srcAll: 'Fewer than 5 crossings in this session type, so all {n} of this pair\'s crossings are used, each tracked for up to {h} h from the crossing. Times are from the crossing; window changes roll the baseline, so part of the narrowing is the window moving.',
+      h_tail: '90% of the crossings that narrowed 80% did so within <b>{t90}</b>. Before reaching 0, the deviation widened by up to <b>{mae}</b> more (85th percentile). Historical, information only.',
+      rk_corr: 'The two legs barely move together now (15-min correlation {x}); the ratio may not revert.',
+      rk_vol: '{s} volume is {x}× its usual for this session; one-sided news can move the ratio away.',
+      rk_drift: '{a} / {b} has drifted the same way over the last 10 sessions of this type ({x}σ); the current deviation runs with that drift.',
+      cost_net: 'After costs ≈ {net}', cost_parts: '(deviation {d} − fees {fee} − bid/ask {slip}, one round trip)', cost_noBook: '(deviation {d} − fees {fee}; no live bid/ask: {why})',
+      cost_noFeed: 'opportunity feed not connected', cost_noLeg: 'the feed has no recent quote for a leg', cost_fund: 'funding (sell leg receives − buy leg pays) {f} per 8 h',
+      thr_parts: 'threshold ±{thr} set by {by} (cost floor {floor}{kv}, P{q} {qv})', thr_kv: ', {k}σ {kv}', by_live: 'live bid/ask + fees + minimum profit', by_cost: 'the cost floor', by_sigma: 'k × σ', by_q: 'the percentile',
+      cfg_k: 'σ multiplier k (0 = off)', cfg_q: 'Percentile q', cfg_fee: 'Fee per fill (%)', cfg_edge: 'Minimum profit after costs (%)',
+      cfg_note: 'Threshold = the largest of: 4 fills of fees + minimum profit; k × σ; the q percentile. σ and the percentile use the previous 20 sessions of the same type. Fees are not read from your account; set the rate you pay. Saved in this browser.',
+      noGroup: 'No group yet. Create one with “+ New group”.', dur_dh: '{d}d {h}h', dur_hm: '{h}h {m}m', dur_m: '{m} min', wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+    },
+    'zh-Hans': {
+      brand: '截面比值监控', yourTime: '你的时间', newYork: '纽约', loading: '加载中…', loadingSub: '正在读取分钟线…',
+      editGroup: '编辑组', newGroup: '＋ 新建组', about: '关于本组', close: '关闭',
+      p_candles: 'K 线', tonightBtn: '最近窗口', p_rs: '相对组内强弱', p_dev: '偏离走势', p_val: '关系有效性', dev_win: '窗口',
+      about_why: '<b>这页做什么。</b>监控组里是你认为会一起波动的品种（任意交易所、现货或合约、币或股票永续都可以）。每两个成员组成一个配对，页面显示它们的价格比值在窗口内变了多少，和当前纽约时段的常见幅度相比处在什么位置，以及偏离在扩大还是收窄。不给开仓、平仓或数量。',
+      about_members: '成员', th_member: '成员', th_market: '交易所 · 品种', about_data: '数据检查', about_set: '设置', about_rule: '规则', about_rec: '超过阈值的记录',
+      lookLabel: '回看（β 与阈值）',
+      how1: '<b>时段。</b>按纽约时间每天分四个时段：隔夜（至 04:00）、盘前（04:00–09:30）、盘中（09:30–16:00）、盘后（16:00–20:00）。周末或美股假日算一个时段。所有成员用同一套时段，币也一样。',
+      how2: '<b>比值偏离。</b>组内成员不是同一标的，配对按价格比值 A/B 衡量，不做价差。每个 5 分钟收盘时：当前比值 ÷ 所选窗口（1、4、8 或 24 小时）起点的比值 − 1，单位 %。不做 β 调整，与自选里的比值卡片口径一致。“相对组内强弱”仍显示各成员相对全组、经 β 调整的偏离。',
+      how3: '<b>阈值与方向。</b>每个时段、每个配对各有一条阈值，取三者最大：成本下限（4 次成交手续费 + 最低利润）；k × σ，σ 为前 20 个同类时段里该配对比值偏离的常见幅度，越近的时段权重越大；前 20 个同类时段所有收盘点 |比值偏离| 的 q 分位（至少 10 个时段；周末 3 个）。当前读数的成本下限再加上实时盘口一次开平的滑点。超过阈值的配对会在顶部状态栏标示，并显示在标签页标题。扩大或收窄看的是 |比值偏离| 过去 30 分钟的变化；在 ±0.10% 以内为持平。',
+      how4: '<b>不做的事。</b>不提供开仓、平仓或下单数量。扣成本净价差、回归时间与风险提示只按历史与实时盘口描述所选配对，不是交易建议。“加入自选”只创建只看行情的组合，规则在自选里设置。偏离用 K 线收盘价，只有成本估算用盘口买卖价。',
+      over: '隔夜时段', pre: '美股盘前', rth: '美股盘中', post: '美股盘后', closed: '周末／休市',
+      nw_widen: '偏离扩大', nw_narrow: '偏离收窄', nw_steady: '偏离持平', w_nolive: '数据延迟', w_nodata: '没有数据', w_loading: '加载中…',
+      nd_widen: '▲ 扩大中，30 分钟 {x}', nd_narrow: '▼ 收窄中，30 分钟 {x}', nd_steady: '持平（30 分钟内 ±{x}）',
+      nd_over: '<b class="wtxt">已超过{session}阈值 ±{thr}</b>', nd_under: '为{session}阈值（±{thr}）的 {pct}%', nd_nothr: '尚无阈值（历史不足）',
+      strip_more: '展开 ▾', strip_less: '收起 ▴',
+      add: '加入自选', added: '已在自选 → 打开', adding: '加入中…', addHint: '买入腿 {cheap}、卖出腿 {rich}；只看行情，规则在自选里设置。',
+      w_missing: '{list}：没有分钟线。请检查品种，或从组里移除。', w_corr: '成员现在几乎不同步波动（中位相关 {x}），比值未必会回归。',
+      rs_sub: '过去 {win}・经 β 调整、扣除组平均，bp',
+      rs_rich: '最贵', rs_cheap: '最便宜', rs_tip: '{s}：{p0} → {p1}（{r}）；其他成员 {o}；β {b}；偏离 {g} bp', rs_raw: '{win} 原始涨跌：',
+      dir_widen: '扩大中 ▲ 30 分钟 {x}', dir_close: '收窄中 ▼ 30 分钟 {x}', dir_flat: '持平（30 分钟内 ±{x}）',
+      dev4_spread: '{a} / {b} 比值 {w} 变化', dev4_thr: '{a} / {b} 阈值（±）', dev_ratio: '比值', dev_dev: '{w} 变化', dev_leg: '{s} {w} 涨跌', dev_thrWait: '阈值待回看历史补齐后显示', dev_thr: '阈值：', dev_trig: '阈值', dev4_reset: '回到最接近阈值的配对',
+      st_valid: '有效', st_weak: '转弱', st_broken: '失效', st_unknown: '样本不足',
+      val4_l1: '同步程度 当前 <b>{co}</b>・平常 <b>{norm}</b>・β 当前／平常：{beta}',
+      val_back: '超过阈值后同一时段内回落 {dots} <b>{share}</b>（最近 {n} 次已结束的超阈值）',
+      val_rule: '已结束的超阈值中，至少 60% 在同一时段内回到阈值以下为有效，50–60% 转弱，低于 50% 失效；至少需要 5 次。仅供参考。',
+      xr_time: '超过时间（本地）', th_pair: '配对', xr_session: '时段', xr_spread: '比值偏离', xr_thr: '阈值', xr_peak: '之后最宽', xr_back: '回到阈值以下',
+      xr_after: '{d} 后', xr_still: '仍在阈值以上', xr_never: '该时段内没有', rec_none: '已载入的历史里还没有超过阈值的记录。',
+      xr_sum: '已载入历史中共 {n} 次超过阈值（{w} 窗口）；其中 {p}% 在同一时段内回到阈值以下。',
+      hdr_line: '{win} {a}', lc_missing: '图表库没有加载（cdn.jsdelivr.net）。',
+      kv_src: '来源', srcVal: '后端 5 分钟线（由闭合 1 分钟线聚合），每 30 秒刷新', kv_hist: '历史', histVal: '{d} 天，{n} 次请求',
+      pill_live: '<b>实时</b> · 最新 K 线 {ago}', pill_quiet: '<b>延迟</b> · 最新 K 线 {ago}', pill_off: '<b>无数据</b>', ago: '{m} 分钟前',
+      st_loadingHist: '正在读取 K 线 {done}/{total}…', st_backfill: '已显示最近一天，正在补齐回看期 {done}/{total}…', st_live: '已更新 · {t}', st_fail: '读取失败：{msg}', st_displayErr: '显示出错：{msg}', st_nogroup: '没有选中的监控组',
+      backHome: '‹ 监控组', pb_title: '配对榜 · {w}', pb_all: '全部 {n}', pb_over: '超阈值 {n}', pb_hdr: '卖出 / 买入', pb_dev: '比值偏离', pb_thr: '对阈值',
+      pb_hdrTip: '比值走高的一腿偏贵，加入自选时作卖出腿；另一腿偏便宜，作买入腿。比值偏离变号时两腿自动对调。',
+      pb_thrTip: '偏离 ÷ 当前时段阈值。条上的竖线是阈值，越过即超阈值。', pb_sell: '卖', pb_buy: '买', pb_back: '回落 {k}/{n}', pb_in: '已自选', card_dev: '卡片口径', card_tip: '相对加入自选时固定的回归比例 {r} 的偏离，与卡片同一口径；配对榜与偏离图是近 {w} 的变化，基准随时间滚动。这里用 5 分钟收盘价、卡片用盘口价，数值会有小差。', pb_none: '现在没有超过阈值的配对。',
+      pb_only: '只看含 <b>{x}</b> 的配对', pb_clear: '清除', rs_filter: '点成员筛选配对', dev_span: '范围', span_d: '{d} 天', tab_rec: '超阈值记录 {n}',
+      sd_widen: '▲ 扩大', sd_narrow: '▼ 收窄', sd_steady: '持平', strip_cnt: '{k} / {n} 个配对超阈值', leg_sell: '卖出腿（偏贵）', leg_buy: '买入腿（偏便宜）',
+      val_pair: '两腿同步程度 当前 <b>{co}</b>・平常 <b>{norm}</b>（全组 {gco} / {gnorm}）・β 当前／平常：{beta}',
+      val_backPair: '超过阈值后同一时段内回落 {dots} <b>{share}</b>（本配对最近 {n} 次已结束的超阈值；全组 {gshare}，最近 {gn} 次）',
+      val_few: '本配对只有 {n} 次已结束的超阈值（满 5 次才单独判定），状态按全组判定。',
+      home_cnt: '{g} 个组 · {k} 个配对超阈值', home_members: '{m} 个成员 · {p} 个配对', home_over: '{k} 超阈值', home_top: '最高 {p}%', home_loading: '读取中…', home_nothr: '尚无阈值', home_nodata: '没有数据', home_new: '＋ 新建监控组',
+      tab_hold: '回归时间', h_target: '偏离收窄', h_rate: '达到比例', h_med: '中位', h_50: '收窄 50%', h_80: '收窄 80%', h_100: '回到 0',
+      h_few: '本配对已结束的超阈值事件不足（{n} 次，满 5 次才统计）。每次事件从超阈值起最多跟踪 {h} 小时。',
+      h_srcSame: '按本配对在{session}的最近 {n} 次超阈值统计，每次从超阈值起最多跟踪 {h} 小时。时间从超过阈值算起；窗口基准随时间滚动，收窄中有一部分来自窗口移动。',
+      h_srcAll: '{session}的超阈值不足 5 次，改用本配对全部 {n} 次超阈值，每次从超阈值起最多跟踪 {h} 小时。时间从超过阈值算起；窗口基准随时间滚动，收窄中有一部分来自窗口移动。',
+      h_tail: '收窄 80% 的事件中，90% 在 <b>{t90}</b> 内达到。回到 0 之前，偏离最多继续扩大 <b>{mae}</b>（85 分位）。均为历史统计，仅供参考。',
+      rk_corr: '两腿现在几乎不同步（15 分钟相关 {x}），比值未必会回归。',
+      rk_vol: '{s} 成交额为本时段平常的 {x} 倍，单边消息可能让比值继续偏离。',
+      rk_drift: '{a} / {b} 近 10 个同类时段持续同向漂移（{x}σ），当前偏离与漂移同向。',
+      cost_net: '扣成本净价差 ≈ {net}', cost_parts: '（偏离 {d} − 手续费 {fee} − 盘口 {slip}，一次开平）', cost_noBook: '（偏离 {d} − 手续费 {fee}；没有实时盘口：{why}）',
+      cost_noFeed: '机会源未接入', cost_noLeg: '机会源没有某条腿的最新报价', cost_fund: '资金费（卖腿收 − 买腿付）每 8 小时 {f}',
+      thr_parts: '阈值 ±{thr} 取自{by}（成本下限 {floor}{kv}、P{q} {qv}）', thr_kv: '、{k}σ {kv}', by_live: '实时盘口 + 手续费 + 最低利润', by_cost: '成本下限', by_sigma: 'k × σ', by_q: '分位数',
+      cfg_k: 'σ 倍数 k（0 = 不用）', cfg_q: '分位数 q', cfg_fee: '每次成交手续费（%）', cfg_edge: '扣成本后最低利润（%）',
+      cfg_note: '阈值取三者最大：4 次成交手续费 + 最低利润；k × σ；q 分位。σ 与分位都用前 20 个同类时段。手续费不读取账户费率，请填你的实际费率。保存在本浏览器。',
+      noGroup: '还没有监控组，点“＋ 新建组”创建。', dur_dh: '{d} 天 {h} 小时', dur_hm: '{h} 小时 {m} 分', dur_m: '{m} 分钟', wd: ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+    }
+  };
+  let LANG = (() => {
+    try { const q = new URLSearchParams(location.search).get('lang'); if (q && I18N[q]) return q; } catch (e) { /* no URL */ }
+    return 'zh-Hans';
+  })();
+  const tr = (key, p) => {
+    let s = (I18N[LANG] && I18N[LANG][key] !== undefined) ? I18N[LANG][key] : I18N.en[key];
+    if (typeof s !== 'string') return s === undefined ? key : s;
+    if (p) s = s.replace(/\{(\w+)\}/g, (m, k) => (p[k] !== undefined ? p[k] : m));
+    return s;
+  };
+  const PALETTE = ['#3987e5', '#d95926', '#199e70', '#c98500', '#9b6bd6', '#d14d8b', '#4fb3bf', '#8a9a5b'];
+
+  const now = () => Date.now();
+  const el = id => document.getElementById(id);
+  const pad = v => String(v).padStart(2, '0');
+  const zhDate = (m, d, w) => `${m}/${d} ${tr('wd')[w]}`;
+  const lt = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+  const ld = t => { const d = new Date(t); return LANG === 'en' ? d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' }) : zhDate(d.getMonth() + 1, d.getDate(), d.getDay()); };
+  const quant = (a, p) => { const s = a.filter(isFinite).sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : NaN; };
+  const dur = ms => { const m = Math.max(0, Math.round(ms / MIN)), h = Math.floor(m / 60); return m < 60 ? tr('dur_m', { m }) : h < 24 ? tr('dur_hm', { h, m: m % 60 }) : tr('dur_dh', { d: Math.floor(h / 24), h: h % 24 }); };
+  const winTxt = h => (LANG === 'en' ? h + 'h' : h + ' 小时');
+  const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* no storage */ } } };
+  const med = a => { const s = a.filter(isFinite).sort((x, y) => x - y), m = s.length; return m ? (m % 2 ? s[(m - 1) / 2] : (s[m / 2 - 1] + s[m / 2]) / 2) : NaN; };
+  const fmtPx = p => !isFinite(p) ? '–' : p >= 1000 ? p.toFixed(1) : p >= 100 ? p.toFixed(2) : p >= 10 ? p.toFixed(3) : p >= 1 ? p.toFixed(4) : p.toPrecision(4);
+  const pctS = v => !isFinite(v) ? '–' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + '%';
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const status = html => { el('status').innerHTML = html; };
+
+  // ---------- New York sessions (from Memory Gap Monitor's GapEngine) ----------
+  // 隔夜（UTC 0 点或前一交易日 20:00 起至纽约 04:00）、盘前 04:00–09:30、盘中 09:30–16:00、盘后 16:00–20:00；
+  // 周末或美股假日合为一段 closed。时段首尾相接，一个收盘点 t 属于 start < t ≤ end 的时段。
+  const NY = 'America/New_York';
+  const HOL = new Set(['2026-01-01', '2026-01-19', '2026-02-16', '2026-04-03', '2026-05-25', '2026-06-19', '2026-07-03', '2026-09-07',
+    '2026-11-26', '2026-12-25', '2027-01-01', '2027-01-18', '2027-02-15', '2027-03-26', '2027-05-31', '2027-06-18', '2027-07-05',
+    '2027-09-06', '2027-11-25', '2027-12-24']);                                      // NYSE holidays
+  const nyFmt = new Intl.DateTimeFormat('en-US', { timeZone: NY, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  function nyParts(ms) { const p = {}; nyFmt.formatToParts(new Date(ms)).forEach(x => { p[x.type] = x.value; }); return { date: `${p.year}-${p.month}-${p.day}`, hh: +p.hour, mm: +p.minute }; }
+  function ny(date, hh, mm) {                      // UTC ms of a New York wall-clock time
+    const [y, m, d] = date.split('-').map(Number);
+    for (const off of [4, 5]) { const t = Date.UTC(y, m - 1, d, hh + off, mm), p = nyParts(t); if (p.date === date && p.hh === hh && p.mm === mm) return t; }
+    throw new Error('No New York time ' + date + ' ' + hh + ':' + mm);
+  }
+  const utc = (date, hh, mm) => { const [y, m, d] = date.split('-').map(Number); return Date.UTC(y, m - 1, d, hh, mm); };
+  const addDays = (date, k) => { const [y, m, d] = date.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + k)).toISOString().slice(0, 10); };
+  const isTrading = date => { const w = new Date(date + 'T12:00:00Z').getUTCDay(); return w >= 1 && w <= 5 && !HOL.has(date); };
+  function sessions(from, to) {
+    const td = []; for (let d = addDays(from, -10); d <= addDays(to, 10); d = addDays(d, 1)) if (isTrading(d)) td.push(d);
+    const out = [];
+    for (let i = 1; i < td.length - 1; i++) {
+      const p = td[i - 1], d = td[i], n = td[i + 1];
+      out.push(addDays(p, 1) === d ? { type: 'over', day: d, start: utc(d, 0, 0), end: ny(d, 4, 0) } : { type: 'closed', day: d, start: ny(p, 20, 0), end: ny(d, 4, 0) });
+      out.push({ type: 'pre', day: d, start: ny(d, 4, 0), end: ny(d, 9, 30) });
+      out.push({ type: 'rth', day: d, start: ny(d, 9, 30), end: ny(d, 16, 0) });
+      out.push({ type: 'post', day: d, start: ny(d, 16, 0), end: addDays(d, 1) === n ? Math.min(ny(d, 20, 0), utc(n, 0, 0)) : ny(d, 20, 0) });
+    }
+    return out.filter(x => x.day >= from && x.day <= to);
+  }
+
+  // ---------- state ----------
+  // members: [{ key, market, instrument, venue, label, venueLabel, product }]，由父页面给出；NAMES 是成员 key。
+  let groups = [], group = null, watched = {}, bases = {}, NAMES = [], COLOR = {}, LABEL = {}, MEM = {};
+  let mins = {}, G = null, views = null, loadedFrom = 0, requestsMade = 0, loadSeq = 0, loadErr = null, lastLoad = 0;
+  let hoverT = null, stripOpen = null, addMsg = null, addBusy = false, backfilling = false;
+  // 偏离图上画的配对：selPair 为手动选中的两成员（null = 最接近阈值的配对）；memFilter 为配对榜只看含某成员、onlyOver 为只看超阈值。
+  let selPair = null, memFilter = null, onlyOver = false, PAIRS = [], crossings = [];
+  // view：'home' 监控组总览 / 'group' 单个组；ctxKey 区分不同组的阈值缓存；loadedSig 为已读完整历史的组；pendingPair 为从总览点进来要选中的配对（成员 id）。
+  let view = store.get('xsec.view') === 'group' ? 'group' : 'home', ctxKey = '', loadedSig = '', pendingPair = null, devTab = 'trend', candleNames = [], candleKey = '';
+  let devDays = +store.get('xsec.span') === 3 ? 3 : 1;                 // 偏离走势显示过去 1 天或 3 天
+  const summaries = new Map(); let homeSeq = 0, homeBusy = false, homeSig = '';   // 总览：每组的配对摘要与读取状态
+  let unit = store.get('xsec.unit') === 'bps' ? 'bps' : 'pct';
+  let rsWin = [1, 4, 8, 24].includes(+store.get('xsec.win')) ? +store.get('xsec.win') : 4;
+  let lookDays = [14, 28, 42].includes(+store.get('xsec.days')) ? +store.get('xsec.days') : 28;
+  let ivMin = [5, 15, 60].includes(+store.get('xsec.iv')) ? +store.get('xsec.iv') : 5;
+  // 偏离图显示哪些时段的阈值线；null = 只显示当前时段类型。
+  let thrShow = (() => { try { const v = JSON.parse(store.get('xsec.thrShow') || 'null'); return Array.isArray(v) ? v : null; } catch (e) { return null; } })();
+  const toParent = msg => { try { window.parent.postMessage(msg, location.origin); } catch (e) { /* standalone */ } };
+  // 阈值与成本参数（存本浏览器）：k = σ 倍数（0 = 不用 σ）、q = 分位数、fee = 每次成交手续费 %、edge = 扣成本后至少留的 %。
+  const CFG_DEF = { k: 2, q: 0.9, fee: 0.05, edge: 0.2 }, CFG_LIM = { k: [0, 5], q: [0.75, 0.99], fee: [0, 0.5], edge: [0, 5] };
+  const cfg = (() => {
+    const c = { ...CFG_DEF };
+    try { const p = JSON.parse(store.get('xsec.cfg') || '{}'); Object.keys(CFG_DEF).forEach(k => { const v = +p[k]; if (p[k] != null && isFinite(v) && v >= CFG_LIM[k][0] && v <= CFG_LIM[k][1]) c[k] = v; }); } catch (e) { /* defaults */ }
+    return c;
+  })();
+  const cfgSig = () => `${cfg.k}|${cfg.q}|${cfg.fee}|${cfg.edge}`;
+  const feeRt = () => 4 * cfg.fee;                 // 两腿开平共 4 次成交的手续费，相对单腿名义，%
+  // 实时盘口与资金费：后端机会源 /opportunity-feed（与机会页同源），按交易所 + 市场类型 + 品种匹配成员，只用 2 分钟内的。
+  // 机会源未接入或不含该品种时没有盘口，成本只按手续费估算。
+  const books = new Map(), BOOK_AGE = 2 * MIN; let booksOk = null;
+  const bookKey = (venue, type, inst) => `${venue}|${type}|${inst}`;
+  async function loadBooks() {
+    try {
+      const r = await fetch(`${API}/opportunity-feed`, { cache: 'no-store', credentials: 'same-origin' });
+      if (r.status === 404) { booksOk = false; books.clear(); return; }
+      if (!r.ok) return;
+      const j = await r.json(); books.clear();
+      (j.coins || []).forEach(c => (c.legs || []).forEach(l => {
+        const bid = +l.bid, ask = +l.ask;
+        if (bid > 0 && ask >= bid) books.set(bookKey(l.venue, l.market_type, l.instrument), { bid, ask, f: l.funding_rate == null ? null : +l.funding_rate, fh: +l.funding_interval_hours, spot: l.kind === 'spot', t: +c.observed_at });
+      }));
+      booksOk = true;
+    } catch (e) { /* 保留上一次 */ }
+  }
+  // 一个成员的盘口：买卖价差（%，相对中间价）与按 8 小时折算的资金费率（%；现货为 0，未知为 NaN）
+  function quoteOf(s) {
+    const m = MEM[s], q = m && books.get(bookKey(m.venue, m.marketType, m.instrument));
+    if (!q || !(now() - q.t < BOOK_AGE)) return null;
+    return { spr: (q.ask - q.bid) / ((q.ask + q.bid) / 2) * 100, f8: q.spot ? 0 : q.f != null && q.fh > 0 ? q.f * 100 * 8 / q.fh : NaN };
+  }
+  // 卖出 a、买入 b 的成本：一次开平两腿各付一次完整买卖价差（相对单腿名义 = 两腿价差之和）；资金费 = 卖腿收 − 买腿付（每 8 小时）
+  function costOf(a, b) {
+    const qa = quoteOf(a), qb = quoteOf(b);
+    return { slip: qa && qb ? qa.spr + qb.spr : null, fund: qa && qb ? qa.f8 - qb.f8 : NaN };
+  }
+
+  // ---------- data: backend 5-minute candles (aggregated from closed 1m), any exchange ----------
+  // 行情按真实市场（成员 id）缓存在本页内存，切组 / 改回看只补缺的部分；mins[s] 指向当前成员的缓存 K 线。
+  // 每个缓存项：bars（5m 桶起点 → OHLC）、from（已请求覆盖的起点）、last（最新一根闭合 1m 的开盘时间）、failed（待重试的切片）。
+  const CACHE = new Map(), CACHE_MAX = 24;
+  const entry = m => {
+    let c = CACHE.get(m.id);
+    if (!c) { c = { bars: new Map(), from: Infinity, last: -Infinity, failed: [], used: 0 }; CACHE.set(m.id, c); }
+    c.used = Date.now();
+    return c;
+  };
+  // 只保留最近用过的 CACHE_MAX 个市场；当前组与总览里所有组的成员总在其中。
+  function pruneCache() {
+    if (CACHE.size <= CACHE_MAX) return;
+    const live = new Set(NAMES.map(s => MEM[s].id)); groups.forEach(g => g.members.forEach(m => live.add(m.id)));
+    [...CACHE.entries()].filter(([k]) => !live.has(k)).sort((x, y) => x[1].used - y[1].used)
+      .slice(0, CACHE.size - CACHE_MAX).forEach(([k]) => CACHE.delete(k));
+  }
+  async function candles(m, from, to) {
+    requestsMade++;
+    const q = new URLSearchParams({ market: m.market, pair: m.instrument, from: String(from), to: String(to), interval: '5m' });
+    const r = await fetch(`${API}/markets/minute-candles?${q}`, { cache: 'no-store', credentials: 'same-origin' });
+    if (!r.ok) { let msg = 'HTTP ' + r.status; try { const j = await r.json(); msg = (j.error && j.error.message) || msg; } catch (e) { /* not json */ } throw new Error(`${m.base}: ${msg}`); }
+    return r.json();
+  }
+  const putAll = (c, j) => {
+    // 第 5 项为成交额（计价币，交易所未提供时为 0 或缺失），只用于单腿放量提示
+    (j.candles || []).forEach(x => { const v = [+x.open, +x.high, +x.low, +x.close]; if (v.every(y => isFinite(y) && y > 0)) c.bars.set(x.timestamp, v.concat(+x.volume || 0)); });
+    if (isFinite(j.last_minute) && j.last_minute > c.last) c.last = j.last_minute;
+  };
+  const newestOf = c => { let m = -Infinity; for (const t of c.bars.keys()) if (t > m) m = t; return m; };
+  const newestBar = s => newestOf(entry(MEM[s]));
+  const lastMin = s => CACHE.get(MEM[s].id)?.last ?? -Infinity;
+  // 回看期 + 最长窗口（24h）+ 15 分钟：保证回看期起点也能算出 24 小时窗口的偏离。
+  const keepFrom = () => Math.floor((now() - lookDays * DAY - 24 * HOUR - 15 * MIN) / STEP) * STEP;
+  // 一段缺口切片，从新到旧：最新一片 24h 先出图，其余每片 5 天（后端 5m 单次上限 7 天；
+  // Gate 1m 只能回溯约 7 天，5 天一片让第二片仍落在可读范围内）。切片带成员本身（[m, 起, 止]），与当前选中的组无关。
+  const SLICE = 5 * DAY;
+  const slices = (m, a, b) => { const out = []; for (let t = b; t > a;) { const u = Math.max(a, t - (out.length ? SLICE : DAY)); out.push([m, u, t]); t = u; } return out; };
+  // 一个成员缺的部分：尾部（最新一桶到现在）、回看起点前缺的部分、此前失败或被作废的切片。
+  function gaps(m, start, end) {
+    const c = entry(m), newest = c.bars.size ? newestOf(c) : -Infinity, out = [];
+    if (!isFinite(newest) || !isFinite(c.from)) { c.failed = []; return { recent: slices(m, start, end), rest: [] }; }
+    out.push(...slices(m, Math.max(start, newest), end));
+    const rest = c.from > start ? slices(m, start, c.from) : [];
+    c.failed.splice(0).forEach(([a, b]) => { if (b > start) rest.push(...slices(m, Math.max(a, start), b)); });
+    return { recent: out, rest };
+  }
+  // 还没读就被作废（切组、回总览）的切片记为待重试：from 已前移，不记下来这些切片就不会再被读取。
+  const park = jobs => { jobs.splice(0).forEach(([m, a, b]) => entry(m).failed.push([a, b])); };
+  // 执行读取：切片按“新到旧、成员交替”排队，4 路并发（同一品种在后端串行，不同成员并行回源）；结果写进市场缓存（与当前视图无关，所以切组后迟到的响应不会串组）。
+  async function runJobs(jobs, alive, onDone) {
+    const errs = {};
+    const worker = async () => { while (jobs.length && alive()) {
+      const [m, a, b] = jobs.shift(), c = entry(m);
+      try { putAll(c, await candles(m, a, b)); } catch (e) { errs[m.id] = e.message; c.failed.push([a, b]); }
+      onDone && onDone();
+    } };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    park(jobs);
+    return errs;
+  }
+  const interleave = lists => { const out = []; for (let i = 0; lists.some(l => i < l.length); i++) lists.forEach(l => { if (i < l.length) out.push(l[i]); }); return out; };
+  // 首屏：先读每个成员最近的一片（约 24h）出图，再在后台补齐回看期；已缓存的部分不再读取。
+  async function loadHistory(seq) {
+    const end = now(), start = keepFrom(), alive = () => seq === loadSeq;
+    loadedFrom = start;
+    const g = NAMES.map(s => gaps(MEM[s], start, end));
+    NAMES.forEach(s => { const c = entry(MEM[s]); c.from = Math.min(c.from, start); });
+    const first = interleave(g.map(x => x.recent.slice(0, 1))), later = interleave(g.map(x => x.recent.slice(1).concat(x.rest)));
+    const total = first.length + later.length; let done = 0;
+    const errs = await runJobs(first, alive, () => status(tr('st_loadingHist', { done: ++done, total })));
+    if (!alive()) { park(later); return { errs, pending: null }; }
+    return { errs, pending: later.length ? runJobs(later, alive, () => status(tr('st_backfill', { done: ++done, total }))) : null };
+  }
+  // 刷新：每个成员从最新一桶起读到现在（覆盖未完整的桶），重试失败的切片，并丢掉回看期以外的旧数据。
+  // 断线较久时缺口会切成多片；上一轮未结束不会开始下一轮。
+  let refreshing = false;
+  async function refresh(seq) {
+    if (refreshing) return false;
+    refreshing = true;
+    try {
+      const end = now(), keep = keepFrom(), g = NAMES.map(s => gaps(MEM[s], keep, end));
+      await runJobs(interleave(g.map(x => x.recent.concat(x.rest))), () => seq === loadSeq);
+      if (seq !== loadSeq) return false;
+      NAMES.forEach(s => { for (const t of mins[s].keys()) if (t < keep) mins[s].delete(t); entry(MEM[s]).from = Math.max(entry(MEM[s]).from, keep); });
+      loadedFrom = keep;
+      return true;
+    } finally { refreshing = false; }
+  }
+
+  // ---------- grid: 5-minute bars ----------
+  function rebuild() {
+    const t0 = loadedFrom, n = Math.floor((now() - t0) / STEP) + 1, px = {}, bar = {}, r = {}, vol = {};
+    NAMES.forEach(s => {
+      const c = new Float64Array(n).fill(NaN), last = new Float64Array(n).fill(-1), b = new Array(n).fill(null), vv = new Float64Array(n);
+      for (const [t, v] of mins[s]) {
+        const k = Math.floor((t - t0) / STEP); if (k < 0 || k >= n) continue;
+        vv[k] += v[4] || 0;
+        const x = b[k];
+        if (!x) b[k] = { t: t0 + k * STEP, o: v[0], h: v[1], l: v[2], c: v[3], first: t, last: t };
+        else { if (t < x.first) { x.o = v[0]; x.first = t; } if (t > x.last) { x.c = v[3]; x.last = t; } x.h = Math.max(x.h, v[1]); x.l = Math.min(x.l, v[2]); }
+        if (t > last[k]) { last[k] = t; c[k] = v[3]; }
+      }
+      // 计算用的收盘价向前沿用最多 3 根（15 分钟），K 线只画真实有成交的根。
+      let gap = 0;
+      for (let k = 1; k < n; k++) { if (c[k] > 0) gap = 0; else if (c[k - 1] > 0 && ++gap <= 3) c[k] = c[k - 1]; }
+      px[s] = c; bar[s] = b; vol[s] = vv;
+      const rr = new Float64Array(n).fill(NaN); for (let k = 1; k < n; k++) if (c[k] > 0 && c[k - 1] > 0) rr[k] = Math.log(c[k] / c[k - 1]);
+      r[s] = rr;
+    });
+    G = { t0, n, px, bar, r, vol };
+  }
+  const lastK = s => { for (let k = G.n - 1; k >= 0; k--) if (G.px[s][k] > 0) return k; return -1; };
+  const others = (x) => NAMES.filter(y => y !== x);
+  function betaOver(x, k0, k1) {
+    const xs = [], ys = [];
+    for (let k = Math.max(1, k0); k <= k1; k++) {
+      const y = G.r[x][k]; if (isNaN(y)) continue;
+      const o = others(x).map(z => G.r[z][k]); if (o.some(isNaN)) continue;
+      xs.push(o.reduce((a, b) => a + b, 0) / o.length); ys.push(y);
+    }
+    if (xs.length < 36) return { b: NaN, n: xs.length };
+    const mx = xs.reduce((a, b) => a + b, 0) / xs.length, my = ys.reduce((a, b) => a + b, 0) / ys.length;
+    let sxx = 0, sxy = 0; for (let i = 0; i < xs.length; i++) { sxx += (xs[i] - mx) ** 2; sxy += (xs[i] - mx) * (ys[i] - my); }
+    if (!(sxx > 0)) return { b: NaN, n: xs.length };
+    const b = sxy / sxx; let sse = 0; for (let i = 0; i < xs.length; i++) sse += (ys[i] - my - b * (xs[i] - mx)) ** 2;
+    return { b, n: xs.length, se: Math.sqrt(sse / Math.max(1, xs.length - 2) / sxx) };
+  }
+  // 窗口 W 根内的去均值偏离（bp）；任一成员缺价格时为 null。
+  function gapsAt(beta, k, W) {
+    if (k - W < 0) return null;
+    const R = {};
+    for (const x of NAMES) { const a = G.px[x][k - W], b = G.px[x][k]; if (!(a > 0 && b > 0)) return null; R[x] = Math.log(b / a); }
+    const res = {}; NAMES.forEach(x => { const o = others(x); res[x] = R[x] - beta[x] * o.reduce((a, y) => a + R[y], 0) / o.length; });
+    const m = NAMES.reduce((a, x) => a + res[x], 0) / NAMES.length, g = {};
+    NAMES.forEach(x => { g[x] = (res[x] - m) * 1e4; });
+    return { g, R };
+  }
+  // 两个成员 5 分钟收益的相关系数；有效点不足 12 个时为 NaN。
+  function corrPair(a, b, k0, k1) {
+    let m = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (let k = Math.max(1, k0); k <= k1; k++) { const x = G.r[a][k], y = G.r[b][k]; if (isNaN(x) || isNaN(y)) continue; m++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; }
+    if (m < 12) return NaN;
+    return (sxy - sx * sy / m) / Math.sqrt((sxx - sx * sx / m) * (syy - sy * sy / m));
+  }
+  const corrMed = (k0, k1) => med(PAIRS.map(([a, b]) => corrPair(a, b, k0, k1)));
+  // ---------- the numbers behind the strip and the four panels ----------
+  const NIGHTS_N = 20, NIGHTS_MIN = 10, WEEKEND_MIN = 3;
+  // 已算过的时段阈值：键为“组|时段起点|窗口根数|前序时段数”。换组、改窗口 / 回看或补齐历史后清空。
+  const thrCache = new Map();
+  // 配对比值偏离（%）：(A/B) 在窗口内的变化，p.R 是各成员窗口内的对数涨跌
+  const rdev = (p, a, b) => (Math.exp(p.R[a] - p.R[b]) - 1) * 100;
+  // 比值偏离的显示单位：% 或 bps（1% = 100 bps），只换显示，计算仍以 % 为单位
+  const mag = v => unit === 'bps' ? Math.round(Math.abs(v) * 100) + ' bps' : Math.abs(v).toFixed(2) + '%';
+  const pc = v => !isFinite(v) ? '–' : (v >= 0 ? '+' : '−') + mag(v);
+  const pa = v => !isFinite(v) ? '–' : mag(v);
+  // 已自选配对按卡片口径的偏离：相对卡片固定回归比例 R，r 为当前买入腿 / 卖出腿比值；公式同 src/futuresRatio.ts 的 ratioToRegressionPercent。
+  // 这里用 5 分钟收盘价，卡片用盘口价，数值会有小差；没有回归比例（差价卡片等）时为 NaN。
+  const cardDev = (A, B) => { const R = +bases[MEM[B].id + '|' + MEM[A].id], r = views ? G.px[B][views.kNow] / G.px[A][views.kNow] : NaN; return R > 0 && r > 0 ? 200 * (R - r) / (R + r) : NaN; };
+  const cardPct = v => v.toFixed(2) + '%'; // 与卡片显示格式一致，不随本页 % / bps 单位切换
+  const cardTip = (A, B) => tr('card_tip', { r: ratioTxt(+bases[MEM[B].id + '|' + MEM[A].id]), w: winTxt(rsWin) });
+  const ratioTxt = r => !isFinite(r) ? '–' : r >= 100 ? r.toFixed(2) : r >= 1 ? r.toFixed(4) : r.toPrecision(4);
+  const pairKey = (x, y) => NAMES.indexOf(x) < NAMES.indexOf(y) ? x + '/' + y : y + '/' + x;
+  const statusOf = (n, share) => n < 5 ? 'unknown' : share >= 0.6 ? 'valid' : share >= 0.5 ? 'weak' : 'broken';
+  const HALF_LIFE = 5, DRIFT_N = 10;
+  // 一个已结束时段上某配对的统计（缓存在时段对象上）：|比值偏离| 升序、尺度（½ RMS + ½ × 1.4826 × |偏离| 中位，抗单根毛刺）、带符号均值。
+  function sessStat(m, a, b) {
+    const pk = a + '/' + b; m.st = m.st || {};
+    if (m.st[pk]) return m.st[pk];
+    const v = m.pts.map(p => rdev(p, a, b)), n = v.length, abs = v.map(Math.abs).sort((x, y) => x - y);
+    const rms = Math.sqrt(v.reduce((t, x) => t + x * x, 0) / n);
+    return (m.st[pk] = { abs, scale: n >= 4 ? 0.5 * rms + 0.5 * 1.4826 * abs[Math.floor(n / 2)] : NaN, mean: v.reduce((t, x) => t + x, 0) / n });
+  }
+  // 一个时段的阈值 = max(成本下限, k × σ, q 分位)。σ = 前序时段尺度按半衰期 5 个时段指数加权（越近权重越大）；
+  // q 分位取前序时段所有收盘点的 |比值偏离|；drift = 最近 10 个前序时段的带符号均值 ÷ σ，用于单边漂移提示。
+  function thrOf(prior, a, b, floor) {
+    const st = prior.map(m => sessStat(m, a, b));
+    let ws = 0, ss = 0;
+    st.forEach((x, i) => { const w = Math.pow(0.5, (st.length - 1 - i) / HALF_LIFE); if (isFinite(x.scale)) { ws += w; ss += w * x.scale; } });
+    const sigma = ws > 0 ? ss / ws : NaN, len = st.reduce((t, x) => t + x.abs.length, 0), all = new Float64Array(len);
+    let i = 0; st.forEach(x => { all.set(x.abs, i); i += x.abs.length; }); all.sort();
+    const qv = len ? all[Math.min(len - 1, Math.floor(cfg.q * len))] : NaN, kv = cfg.k > 0 ? cfg.k * sigma : NaN;
+    let thr = floor, driver = 'cost';
+    if (kv > thr) { thr = kv; driver = 'sigma'; }
+    if (qv > thr) { thr = qv; driver = 'q'; }
+    const dr = st.slice(-DRIFT_N).filter(x => isFinite(x.mean));
+    return { thr, driver, floor, sigma, kv, qv, drift: dr.length && sigma > 0 ? dr.reduce((t, x) => t + x.mean, 0) / dr.length / sigma : 0 };
+  }
+  function computeViews() {
+    views = null; crossings = [];
+    if (!G || NAMES.length < 2) return;
+    const W = Math.round(rsWin * HOUR / STEP), kNow = Math.min(...NAMES.map(lastK));
+    if (kNow < W) return;
+    const kLook = Math.max(W, kNow - Math.round(lookDays * DAY / STEP));
+    const beta = {}, bInfo = {};
+    NAMES.forEach(x => { const b = betaOver(x, kLook, kNow); bInfo[x] = b; beta[x] = isFinite(b.b) ? b.b : 1; });
+    // 每个收盘点的成员偏离（回看期内每 5 分钟一个点，t 为该根的收盘时间）
+    const ser = [];
+    for (let k = kLook; k <= kNow; k++) { const z = gapsAt(beta, k, W); ser.push(z ? { k, t: G.t0 + (k + 1) * STEP, g: z.g, R: z.R } : null); }
+    const cur = ser[ser.length - 1]; if (!cur) return;
+    // 收盘点归入时段（start < t ≤ end）
+    const pts = ser.filter(Boolean), list = sessions(addDays(nyParts(pts[0].t).date, -1), addDays(nyParts(cur.t).date, 1)).map(s => ({ s, pts: [], forming: cur.t < s.end }));
+    let j = 0;
+    for (const p of pts) { while (j < list.length && p.t > list[j].s.end) j++; if (j >= list.length) break; if (p.t > list[j].s.start) { list[j].pts.push(p); p.x = list[j]; } }
+    const sess = list.filter(x => x.pts.length);
+    // 每个时段、每个配对的阈值 = max(成本下限, k × σ, q 分位)，只用前 20 个同类已结束时段（见 thrOf）
+    const byType = {}, floor = feeRt() + cfg.edge, sig = cfgSig();
+    sess.forEach(x => {
+      const prior = (byType[x.s.type] || []).slice(-NIGHTS_N), min = x.s.type === 'closed' ? WEEKEND_MIN : NIGHTS_MIN, key = `${ctxKey}|${x.s.start}|${W}|${prior.length}|${sig}`;
+      let c = thrCache.get(key);
+      if (!c) {
+        c = { thr: {}, why: {} };
+        PAIRS.forEach(([a, b]) => {
+          const pk = a + '/' + b;
+          if (prior.length < min) { c.thr[pk] = NaN; c.why[pk] = null; return; }
+          c.why[pk] = thrOf(prior, a, b, floor); c.thr[pk] = c.why[pk].thr;
+        });
+        thrCache.set(key, c);
+      }
+      x.thr = c.thr; x.why = c.why; x.nPrior = prior.length;
+      if (!x.forming) (byType[x.s.type] = byType[x.s.type] || []).push(x);
+    });
+    // 超过阈值的记录：每个配对在一个时段内第一次达到阈值的收盘点、之后最宽、何时回到阈值以下
+    sess.forEach(x => PAIRS.forEach(([a, b]) => {
+      const th = x.thr[a + '/' + b]; if (!isFinite(th)) return;
+      const P = x.pts, e = P.findIndex(p => Math.abs(rdev(p, a, b)) >= th); if (e < 0) return;
+      const d0 = rdev(P[e], a, b), A = d0 >= 0 ? a : b, B = A === a ? b : a;
+      let peak = Math.abs(d0), peakT = P[e].t, backT = null;
+      for (let i = e + 1; i < P.length; i++) { const d = Math.abs(rdev(P[i], a, b)); if (d > peak) { peak = d; peakT = P[i].t; } if (backT == null && d < th) backT = P[i].t; }
+      crossings.push({ s: x.s, A, B, spread: Math.abs(d0), threshold: th, t: P[e].t, k: P[e].k, peak, peakT, backT, forming: x.forming });
+    }));
+    crossings.sort((p, q) => p.t - q.t);
+    // 30 分钟前的偏离，用于方向
+    const prev = ser[ser.length - 7] || null;
+    const raw = {}; NAMES.forEach(x => { raw[x] = (G.px[x][kNow] / G.px[x][kNow - W] - 1) * 100; });
+    const z = gapsAt(beta, kNow, W);
+    // 关系有效性：同步程度、β 漂移、超阈值后同一时段内回落的比例
+    const coNow = corrMed(Math.max(1, kNow - Math.max(W, 12)), kNow), coNorm = corrMed(kLook, kNow);
+    const k24 = Math.max(1, kNow - Math.round(DAY / STEP)), bNow = {};
+    NAMES.forEach(x => { const b = betaOver(x, k24, kNow); bNow[x] = isFinite(b.b) ? { now: b.b, usual: beta[x], se: b.se, flag: Math.abs(b.b - beta[x]) > 2 * b.se } : { early: true, usual: beta[x] }; });
+    const done = crossings.filter(c => !c.forming).slice(-NIGHTS_N);
+    const share = done.length ? done.filter(c => c.backT != null).length / done.length : NaN;
+    const statusKey = statusOf(done.length, share);
+    // 每个配对自己的有效性：它最近 20 次已结束的超阈值与回落比例、两腿当前 / 平常的相关系数
+    const kCo = Math.max(1, kNow - Math.max(W, 12)), pstat = {};
+    PAIRS.forEach(([a, b]) => {
+      const dn = crossings.filter(c => !c.forming && pairKey(c.A, c.B) === a + '/' + b).slice(-NIGHTS_N);
+      pstat[a + '/' + b] = { done: dn, share: dn.length ? dn.filter(c => c.backT != null).length / dn.length : NaN, coNow: corrPair(a, b, kCo, kNow), coNorm: corrPair(a, b, kLook, kNow) };
+    });
+    views = { W, kNow, kLook, beta, bInfo, ser, cur, prev, raw, R: z.R, coNow, coNorm, bNow, sess, curS: cur.x, done, share, statusKey, pstat,
+      tNow: cur.t, tAnchor: G.t0 + (kNow - W + 1) * STEP };
+  }
+  // 一个配对现在的比值偏离（带符号，x / y）、当前时段阈值、|比值偏离| 30 分钟变化（+ 扩大，− 收窄）。
+  // 当前读数的阈值至少覆盖实时盘口一次开平的滑点 + 手续费 + 最低利润；历史时段没有盘口，只用手续费 + 最低利润。
+  function pairState(x, y) {
+    const v = views; if (!v) return { d: NaN, thr: NaN, d30: NaN };
+    const d = rdev(v.cur, x, y), base = v.curS ? v.curS.thr[pairKey(x, y)] : NaN, slip = costOf(x, y).slip;
+    const live = isFinite(base) && slip != null ? slip + feeRt() + cfg.edge : NaN;
+    return { d, thr: live > base ? live : base, base, live, d30: v.prev ? Math.abs(d) - Math.abs(rdev(v.prev, x, y)) : NaN };
+  }
+  // 持仓时间：本配对历史超阈值事件之后，偏离（按进入时方向）收窄 50%、80%、归零所需的分钟数，以及归零前继续扩大的最大幅度。
+  // 每个时段每个配对只取第一次超阈值（事件互相独立）；跟踪 max(6h, 3 × 窗口)、最多 24h，可跨时段；还没到期又没归零的事件不计入。
+  // 当前同类时段的事件满 5 个只用它们，否则用全部时段，仍不足 5 个则返回样本不足。
+  function holdStats(A, B) {
+    const v = views, H = Math.round(Math.min(24, Math.max(6, 3 * rsWin)) * HOUR / STEP), pk = pairKey(A, B);
+    const ev = crossings.filter(c => pairKey(c.A, c.B) === pk).map(c => {
+      const e = { type: c.s.type, h50: null, h80: null, h100: null, mae: 0 }, end = Math.min(c.k + H, v.kNow);
+      for (let k = c.k + 1; k <= end; k++) {
+        const p = v.ser[k - v.kLook]; if (!p) continue;
+        const d = rdev(p, c.A, c.B), m = (p.t - c.t) / MIN;
+        if (e.h50 == null && d <= 0.5 * c.spread) e.h50 = m;
+        if (e.h80 == null && d <= 0.2 * c.spread) e.h80 = m;
+        if (d <= 0) { e.h100 = m; break; }
+        e.mae = Math.max(e.mae, d - c.spread);
+      }
+      e.done = e.h100 != null || c.k + H <= v.kNow;
+      return e;
+    }).filter(e => e.done);
+    const cur = v.curS ? v.curS.s.type : null, same = ev.filter(e => e.type === cur), use = same.length >= 5 ? same : ev.length >= 5 ? ev : null;
+    if (!use) return { n: ev.length, few: true, hours: H * STEP / HOUR };
+    const row = f => { const h = use.map(e => e[f]).filter(x => x != null); return { rate: h.length / use.length, n: h.length, p25: quant(h, 0.25), p50: quant(h, 0.5), p75: quant(h, 0.75) }; };
+    const h80 = use.map(e => e.h80).filter(x => x != null);
+    return { n: use.length, sameType: use === same, type: cur, hours: H * STEP / HOUR, rows: [['h_50', row('h50')], ['h_80', row('h80')], ['h_100', row('h100')]],
+      t90: h80.length >= 4 ? quant(h80, 0.9) : NaN, mae85: quant(use.map(e => e.mae), 0.85) };
+  }
+  // 一个成员最近 1 小时成交额 ÷ 当前同类时段平常每小时成交额（前 20 个已结束的同类时段）；成交额缺失时为 NaN。
+  function volRatio(s) {
+    const v = views, cur = v.curS; if (!cur) return NaN;
+    let recent = 0; for (let k = Math.max(0, v.kNow - 11); k <= v.kNow; k++) recent += G.vol[s][k];
+    let sum = 0, n = 0;
+    v.sess.filter(m => !m.forming && m.s.type === cur.s.type).slice(-NIGHTS_N).forEach(m => m.pts.forEach(p => { sum += G.vol[s][p.k]; n++; }));
+    return sum > 0 && n ? recent / (12 * sum / n) : NaN;
+  }
+  // 所选配对的风险提示：两腿 15 分钟相关性骤降、单腿放量（一腿 ≥ 2.2 倍平常且 ≥ 另一腿 1.8 倍）、当前偏离与近 10 个同类时段的单边漂移同向（≥ 0.65σ）。
+  function risksOf(A, B) {
+    const v = views, pk = pairKey(A, B), out = [], co = v.pstat[pk].coNow;
+    if (co < 0.35) out.push(tr('rk_corr', { x: co.toFixed(2) }));
+    const ra = volRatio(A), rb = volRatio(B);
+    [[A, ra, rb], [B, rb, ra]].forEach(([s, r, o]) => { if (r >= 2.2 && (!isFinite(o) || r / Math.max(0.2, o) >= 1.8)) out.push(tr('rk_vol', { s: esc(LABEL[s]), x: r.toFixed(1) })); });
+    const why = v.curS && v.curS.why ? v.curS.why[pk] : null, dr = why ? (pk === A + '/' + B ? why.drift : -why.drift) : 0;
+    if (dr >= 0.65) out.push(tr('rk_drift', { a: esc(LABEL[A]), b: esc(LABEL[B]), x: dr.toFixed(1) }));
+    return { out, ra, rb };
+  }
+  // 所有配对，最接近（或超过）阈值的在前；比值走高的成员在前，偏离读作正数
+  function pairRows() {
+    if (!views) return [];
+    return PAIRS.map(([x, y]) => { const st = pairState(x, y), up = !(st.d < 0), d = Math.abs(st.d);
+      return { A: up ? x : y, B: up ? y : x, d, thr: st.thr, d30: st.d30, over: d >= st.thr, r: d / st.thr }; })
+      .filter(r => isFinite(r.d)).sort((a, b) => (isFinite(b.r) ? b.r : -1) - (isFinite(a.r) ? a.r : -1) || b.d - a.d);
+  }
+  const FLAT = 0.1; // 30 分钟内 |比值偏离| 变化在 ±0.10% 以内算持平
+  const dirOf = d30 => !isFinite(d30) ? '' : d30 > FLAT ? 'widen' : d30 < -FLAT ? 'close' : 'flat';
+  // 偏离图画的配对：手动选的，否则最接近阈值的；偏贵的在前
+  function chartPair() {
+    if (selPair && selPair.every(x => NAMES.includes(x))) { const st = pairState(selPair[0], selPair[1]); return st.d < 0 ? [selPair[1], selPair[0]] : selPair; }
+    const r = pairRows()[0]; return r ? [r.A, r.B] : NAMES.slice(0, 2);
+  }
+
+  // ---------- ② pair board and relative strength ----------
+  const kids = id => { const e = el(id); return e && e.children ? [...e.children] : []; };
+  const sideTag = k => `<i class="sd ${k}">${tr(k === 's' ? 'pb_sell' : 'pb_buy')}</i>`;
+  const shortDir = d30 => { const c = dirOf(d30); return !c ? '' : `<span class="dir ${c}">${tr(c === 'widen' ? 'sd_widen' : c === 'close' ? 'sd_narrow' : 'sd_steady')}</span>`; };
+  const barHtml = r => `<span class="pbar"><i class="${r.over ? 'over' : ''}" style="width:${isFinite(r.r) ? Math.min(100, r.r * 66.6).toFixed(1) : 0}%"></i><u></u></span>`;
+  const pctTxt = r => isFinite(r.r) ? Math.round(100 * r.r) + '%' : '–';
+  // 一个配对相对当前时段阈值的位置（文字）
+  const vsThr = r => { const cur = views && views.curS; return !isFinite(r.thr) || !cur ? tr('nd_nothr') : r.over ? tr('nd_over', { session: tr(cur.s.type), thr: pa(r.thr) }) : tr('nd_under', { session: tr(cur.s.type), thr: pa(r.thr), pct: Math.round(100 * r.r) }); };
+  const shownRows = all => all.filter(r => (!memFilter || r.A === memFilter || r.B === memFilter) && (!onlyOver || r.over));
+  // 配对榜：所有配对按“偏离 ÷ 阈值”从高到低；卖出腿（比值走高、偏贵）在前，买入腿在后。点一行即选中该配对。
+  function renderPairs() {
+    el('pairTitle').textContent = tr('pb_title', { w: winTxt(rsWin) });
+    el('pairHdr').textContent = tr('pb_hdr'); el('pairHdr').title = tr('pb_hdrTip'); el('pairHdrThr').title = tr('pb_thrTip');
+    const all = pairRows();
+    if (memFilter && !NAMES.includes(memFilter)) memFilter = null;
+    el('pairFilter').innerHTML = `<button type="button" data-f="all" class="${onlyOver ? '' : 'on'}">${tr('pb_all', { n: all.length })}</button><button type="button" data-f="over" class="${onlyOver ? 'on' : ''}">${tr('pb_over', { n: all.filter(r => r.over).length })}</button>`;
+    el('pairNote').innerHTML = memFilter ? `<div class="pfilt"><span>${tr('pb_only', { x: esc(LABEL[memFilter]) })}</span><button type="button" data-clear="1">${tr('pb_clear')}</button></div>` : '';
+    const rows = shownRows(all), cur = views ? chartPair() : [];
+    el('pairList').innerHTML = rows.length ? rows.map(r => {
+      const st = views.pstat[pairKey(r.A, r.B)], back = st.done.filter(c => c.backT != null).length, card = watched[MEM[r.B].id + '|' + MEM[r.A].id];
+      return `<button type="button" class="prow pcols${cur[0] === r.A && cur[1] === r.B ? ' sel' : ''}" data-a="${r.A}" data-b="${r.B}" title="${esc(vsThr(r).replace(/<[^>]+>/g, ''))}">
+        <span class="nm">${sideTag('s')}${esc(LABEL[r.A])}<span class="dim">/</span>${sideTag('b')}${esc(LABEL[r.B])}${card ? `<span class="intag" title="${esc(isFinite(cardDev(r.A, r.B)) ? cardTip(r.A, r.B) : '')}">${tr('pb_in')}${isFinite(cardDev(r.A, r.B)) ? ' ' + cardPct(cardDev(r.A, r.B)) : ''}</span>` : ''}</span>
+        <span class="dv num r">${pc(r.d)}</span><span class="pc num r${r.over ? ' over' : ''}">${pctTxt(r)}</span>
+        <span class="sub">${shortDir(r.d30)}${st.done.length ? (dirOf(r.d30) ? ' · ' : '') + tr('pb_back', { k: back, n: st.done.length }) : ''}</span>${barHtml(r)}</button>`;
+    }).join('') : `<div class="pempty">${views ? tr('pb_none') : ''}</div>`;
+  }
+  function renderRS() {
+    if (!views) { el('rsBody').innerHTML = ''; el('rsSub').textContent = ''; el('rsPick').textContent = ''; return; }
+    const v = views, names = NAMES.slice().sort((x, y) => v.cur.g[y] - v.cur.g[x]);
+    const scale = Math.max(50, ...names.map(x => Math.abs(v.cur.g[x])));
+    el('rsSub').textContent = tr('rs_sub', { win: winTxt(rsWin) });
+    el('rsPick').textContent = tr('rs_filter');
+    el('rsBody').innerHTML = names.map((x, i) => {
+      const g = v.cur.g[x], w = 50 * Math.abs(g) / scale, d = v.prev ? g - v.prev.g[x] : NaN;
+      const o = others(x), oAvg = o.reduce((a, y) => a + v.R[y], 0) / o.length;
+      const tip = tr('rs_tip', { s: LABEL[x], p0: fmtPx(G.px[x][v.kNow - v.W]), p1: fmtPx(G.px[x][v.kNow]), r: pctS(v.R[x] * 100), o: pctS(oAvg * 100), b: v.beta[x].toFixed(2), g: Math.round(g) });
+      const tag = i === 0 ? `<span class="tag rich">${tr('rs_rich')}</span>` : i === names.length - 1 ? `<span class="tag cheap">${tr('rs_cheap')}</span>` : '<span></span>';
+      return `<div class="rsrow${memFilter === x ? ' pick' : ''}" data-m="${x}" title="${esc(tip)}"><span class="nm"><i style="background:${COLOR[x]}"></i>${esc(LABEL[x])}</span>
+        <span class="track"><span class="zero"></span><span class="fill" style="background:${COLOR[x]};${g >= 0 ? `left:50%;width:${w}%` : `left:${50 - w}%;width:${w}%`}"></span></span>
+        <span class="val num">${g >= 0 ? '+' : '−'}${Math.abs(Math.round(g))}</span>
+        <span class="d30 num ${!isFinite(d) ? '' : d > 0 ? 'up' : 'down'}">${!isFinite(d) ? '' : (d > 0 ? '▲ +' : '▼ −') + Math.abs(Math.round(d))}</span>${tag}</div>`;
+    }).join('') + `<div class="rsraw">${tr('rs_raw', { win: winTxt(rsWin) })} ${names.map(x => `${esc(LABEL[x])} <b class="num ${v.raw[x] >= 0 ? 'pos' : 'neg'}">${pctS(v.raw[x])}</b>`).join(' · ')}</div>`;
+  }
+
+  // ---------- ③ deviation: one pair over the last 1 or 3 days, one threshold per session; second tab lists that pair's crossings ----------
+  function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x || 1))); return [1, 2, 2.5, 5, 10].map(k => k * p).find(v => v >= x) || 10 * p; }
+  const SESSION_TINT = { over: 'rgba(122,132,214,0.07)', pre: 'rgba(250,178,25,0.055)', rth: 'rgba(43,182,115,0.055)', post: 'rgba(230,103,103,0.055)', closed: 'rgba(160,160,170,0.05)' };
+  let devGeo = null, devHover = [];
+  function renderAdd() {
+    if (!views) { el('addw').innerHTML = ''; el('addBtn').innerHTML = ''; return; }
+    const [A, B] = chartPair(), key = MEM[B].id + '|' + MEM[A].id, card = watched[key];
+    const btn = card ? `<button class="tbtn" type="button" data-act="open" data-card="${esc(card)}">${tr('added')}</button>`
+      : `<button class="tbtn primary" type="button" data-act="add" ${addBusy ? 'disabled' : ''}>${addBusy ? tr('adding') : tr('add')}</button>`;
+    el('addBtn').innerHTML = btn;
+    el('addw').className = 'addmsg' + (addMsg && addMsg.err ? ' err' : '');
+    el('addw').textContent = addMsg ? addMsg.text : tr('addHint', { cheap: LABEL[B], rich: LABEL[A] });
+  }
+  // 回归时间页签：本配对历史超阈值事件之后偏离收窄所需时间（见 holdStats）
+  function holdHtml(A, B) {
+    const h = holdStats(A, B), mm = m => isFinite(m) ? dur(m * MIN) : '–';
+    if (h.few) return `<div class="note">${tr('h_few', { n: h.n, h: h.hours })}</div>`;
+    return `<div class="note">${tr(h.sameType ? 'h_srcSame' : 'h_srcAll', { n: h.n, session: tr(h.type), h: h.hours })}</div>
+      <table class="data"><thead><tr><th>${tr('h_target')}</th><th class="n">${tr('h_rate')}</th><th class="n">P25</th><th class="n">${tr('h_med')}</th><th class="n">P75</th></tr></thead><tbody>`
+      + h.rows.map(([k, r]) => `<tr><td>${tr(k)}</td><td class="n">${Math.round(100 * r.rate)}% <span class="dim">${r.n}/${h.n}</span></td><td class="n">${r.n >= 3 ? mm(r.p25) : '–'}</td><td class="n">${r.n >= 3 ? mm(r.p50) : '–'}</td><td class="n">${r.n >= 3 ? mm(r.p75) : '–'}</td></tr>`).join('')
+      + `</tbody></table><div class="note">${tr('h_tail', { t90: mm(h.t90), mae: pa(h.mae85) })}</div>`;
+  }
+  function renderDev() {
+    const box = el('devChart');
+    kids('devSw').forEach(b => { b.className = +b.dataset.h === rsWin ? 'on' : ''; });
+    kids('unitSw').forEach(b => { b.className = b.dataset.u === unit ? 'on' : ''; });
+    kids('spanSw').forEach(b => { b.className = +b.dataset.d === devDays ? 'on' : ''; b.textContent = tr('span_d', { d: b.dataset.d }); });
+    const rec = devTab === 'rec', hold = devTab === 'hold', trend = !rec && !hold;
+    el('tabTrend').className = trend ? 'on' : ''; el('tabRec').className = rec ? 'on' : ''; el('tabHold').className = hold ? 'on' : '';
+    el('devChart').style.display = trend ? '' : 'none'; el('devLegend').style.display = trend ? '' : 'none';
+    el('pairRec').style.display = rec ? '' : 'none'; el('pairHold').style.display = hold ? '' : 'none';
+    renderAdd();
+    if (!views) { box.innerHTML = ''; el('devLegend').innerHTML = ''; el('devDir').textContent = ''; el('devPair').innerHTML = ''; el('pairReset').style.display = 'none'; el('tabRec').textContent = tr('tab_rec', { n: 0 }); el('pairRecBody').innerHTML = ''; el('pairHold').innerHTML = ''; devHover = []; return; }
+    const v = views, [A, B] = chartPair(), k = pairKey(A, B), x1 = v.tNow, x0 = x1 - devDays * DAY, tNow = now(), la = esc(LABEL[A]), lb = esc(LABEL[B]);
+    const show = new Set(thrShow || (v.curS ? [v.curS.s.type] : [])), inView = v.sess.filter(m => m.s.end > x0 && m.s.start < x1);
+    // 本配对的超阈值记录（第二个页签）
+    const mine = crossings.filter(c => pairKey(c.A, c.B) === k).reverse();
+    el('tabRec').textContent = tr('tab_rec', { n: mine.length });
+    el('pairRecBody').innerHTML = mine.length ? mine.slice(0, 200).map(g => recRow(g, false)).join('') : `<tr><td colspan="6" class="dim">${tr('rec_none')}</td></tr>`;
+    el('pairHold').innerHTML = holdHtml(A, B);
+    el('devPair').innerHTML = `${sideTag('s')} <span style="color:${COLOR[A]}">${la}</span> / ${sideTag('b')} <span style="color:${COLOR[B]}">${lb}</span> <span class="dim" style="font-weight:500">${tr('dev_ratio')} <b class="num" style="color:var(--ink)">${ratioTxt(G.px[A][v.kNow] / G.px[B][v.kNow])}</b></span>${isFinite(cardDev(A, B)) ? ` <span class="dim" style="font-weight:500" title="${esc(cardTip(A, B))}">${tr('card_dev')} <b class="num" style="color:var(--ink)">${cardPct(cardDev(A, B))}</b></span>` : ''}`;
+    el('pairReset').style.display = selPair ? '' : 'none';
+    // 粗线：比值偏离（A/B 比窗口起点高为正）；细线：两腿各自在窗口内的涨跌，粗线约等于两者之差
+    const pts = v.ser.filter(p => p && p.t >= x0 && p.x).map(p => ({ t: p.t, d: rdev(p, A, B), a: (Math.exp(p.R[A]) - 1) * 100, b: (Math.exp(p.R[B]) - 1) * 100, r: G.px[A][p.k] / G.px[B][p.k], thr: p.x.thr[k], m: p.x }));
+    devHover = pts;
+    const d = pairState(A, B).d30, c = dirOf(d);
+    el('devDir').className = 'dir ' + c;
+    el('devDir').textContent = !c ? '' : c === 'widen' ? tr('dir_widen', { x: pc(d) }) : c === 'close' ? tr('dir_close', { x: pc(d) }) : tr('dir_flat', { x: pa(FLAT) });
+    let lo = 0, hi = 0;
+    pts.forEach(p => { lo = Math.min(lo, p.d, p.a, p.b); hi = Math.max(hi, p.d, p.a, p.b); });
+    inView.forEach(m => { const th = m.thr[k]; if (show.has(m.s.type) && isFinite(th)) { hi = Math.max(hi, th); lo = Math.min(lo, -th); } });
+    const W = Math.max(320, box.clientWidth || 640), H = Math.max(160, box.clientHeight || 260), M = { l: 52, r: 58, t: 30, b: 22 };
+    const step = niceStep((hi - lo) / 5 || 0.5); lo = Math.floor(lo * 1.04 / step) * step; hi = Math.ceil(hi * 1.04 / step) * step; if (hi <= lo) hi = lo + step;
+    const dp = step < 0.1 ? 2 : step < 1 ? 1 : 0, axis = val => { const z = Math.abs(val) < 1e-9 ? 0 : val; return unit === 'bps' ? (z * 100).toFixed(Math.max(0, dp - 2)) + 'bps' : z.toFixed(dp) + '%'; };
+    const X = t => M.l + (t - x0) / (x1 - x0) * (W - M.l - M.r), Y = val => M.t + (hi - val) / (hi - lo) * (H - M.t - M.b), P = (t, val) => X(t).toFixed(1) + ' ' + Y(val).toFixed(1);
+    let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+    inView.forEach(m => {
+      const a = Math.max(x0, m.s.start), b = Math.min(x1, m.s.end), live = m.s.start <= tNow && tNow < m.s.end, w = Math.max(0, X(b) - X(a));
+      s += `<rect x="${X(a)}" y="${M.t - 24}" width="${w}" height="${H - M.t - M.b + 24}" style="fill:${SESSION_TINT[m.s.type] || 'transparent'}"/>`;
+      if (m.s.start > x0) s += `<line x1="${X(m.s.start)}" x2="${X(m.s.start)}" y1="${M.t - 24}" y2="${H - M.b}" style="stroke:var(--line-2);stroke-width:1"/>`;
+      if (w > 60) s += `<text x="${X(a) + 6}" y="${M.t - 9}" class="${live ? 'sess live' : 'sess'}">${tr(m.s.type)}${w > 160 ? ' ' + lt(m.s.start) + '–' + lt(m.s.end) : ''}</text>`;
+    });
+    for (let val = lo; val <= hi + 1e-9; val += step) s += `<line x1="${M.l}" x2="${W - M.r}" y1="${Y(val)}" y2="${Y(val)}" style="stroke:var(--grid);stroke-width:1"/><text x="${M.l - 7}" y="${Y(val) + 4}" text-anchor="end" class="num">${axis(val)}</text>`;
+    // 时间刻度按本地整点：1 天每 2 小时一个，3 天每 6 小时一个并在零点标日期
+    const tick = (devDays > 1 ? 6 : 2) * HOUR, off = new Date(x0).getTimezoneOffset() * MIN;
+    for (let t = Math.ceil((x0 - off) / tick) * tick + off; t <= x1; t += tick) { const d = new Date(t); s += `<text x="${X(t)}" y="${H - 5}" text-anchor="middle">${devDays > 1 && d.getHours() === 0 ? (d.getMonth() + 1) + '/' + d.getDate() : lt(t)}</text>`; }
+    s += `<line x1="${M.l}" x2="${W - M.r}" y1="${Y(0)}" y2="${Y(0)}" style="stroke:var(--ink-2);stroke-width:1;opacity:.45"/>`;
+    // 每个时段一条阈值，画在 0 的上下两侧（比值偏离任一方向超过都算）；显示 3 天时数值只标每类时段最近的一段
+    const lastSeg = {}; inView.forEach(m => { lastSeg[m.s.type] = m; });
+    inView.forEach(m => {
+      const th = m.thr[k]; if (!show.has(m.s.type) || !isFinite(th)) return;
+      const a = X(Math.max(x0, m.s.start)), b = X(Math.min(x1, m.s.end));
+      [th, -th].forEach(val => { s += `<line x1="${a}" x2="${b}" y1="${Y(val)}" y2="${Y(val)}" style="stroke:var(--warn);stroke-width:1.4;stroke-dasharray:6 4"/>`; });
+      if (devDays === 1 || lastSeg[m.s.type] === m) s += `<text x="${Math.min(b + 4, W - M.r + 4)}" y="${Y(th) + 4}" style="fill:var(--warn)"><title>${la} / ${lb} ${tr(m.s.type)} ±${pa(th)}</title>±${pa(th)}</text>`;
+    });
+    const line = f => 'M' + pts.map(p => P(p.t, f(p))).join('L');
+    if (pts.length > 1) {
+      s += `<path d="${line(p => p.a)}" style="fill:none;stroke:${COLOR[A]};stroke-width:1.2;opacity:.75"/><path d="${line(p => p.b)}" style="fill:none;stroke:${COLOR[B]};stroke-width:1.2;opacity:.75"/>`;
+      s += `<path d="${line(p => p.d)}" style="fill:none;stroke:var(--ink);stroke-width:2.3;stroke-linejoin:round"/>`;
+    }
+    const e = pts[pts.length - 1];
+    if (e) { const lab = `${LABEL[A]} / ${LABEL[B]} ${pc(e.d)}`, right = X(e.t) + 8 + lab.length * 6.6 < W;
+      s += `<circle cx="${X(e.t)}" cy="${Y(e.d)}" r="4.5" style="fill:var(--ink);stroke:var(--panel);stroke-width:2"/><text x="${right ? X(e.t) + 8 : X(e.t) - 8}" y="${Y(e.d) - 8}" text-anchor="${right ? 'start' : 'end'}" class="val num halo">${esc(lab)}</text>`; }
+    s += `<line id="dhx" x1="0" x2="0" y1="${M.t}" y2="${H - M.b}" style="stroke:var(--ink-2);stroke-width:1" opacity="0"/>`;
+    box.innerHTML = s + `</svg><div class="tip" id="devTip"></div>`;
+    devGeo = { X, M, W, H, x0, x1 };
+    const ORDER = ['pre', 'rth', 'post', 'over', 'closed'], types = ORDER.filter(t => inView.some(m => m.s.type === t)),
+      hasThr = new Set(inView.filter(m => isFinite(m.thr[k])).map(m => m.s.type)), noThr = tr(backfilling ? 'dev_thrWait' : 'nd_nothr');
+    el('devLegend').innerHTML = `<span class="lines"><span><i style="background:var(--ink);height:3px"></i>${tr('dev4_spread', { a: la, b: lb, w: winTxt(rsWin) })}</span>`
+      + `<span><i style="background:${COLOR[A]}"></i>${tr('dev_leg', { s: la, w: winTxt(rsWin) })}</span><span><i style="background:${COLOR[B]}"></i>${tr('dev_leg', { s: lb, w: winTxt(rsWin) })}</span>`
+      + `<span><i style="height:0;border-top:2px dashed var(--warn)"></i>${tr('dev4_thr', { a: la, b: lb })}</span>`
+      + (v.curS && !isFinite(v.curS.thr[k]) ? `<span class="dim">${tr(backfilling ? 'dev_thrWait' : 'nd_nothr')}</span>` : '')
+      + `</span><span class="thrs"><span class="dim">${tr('dev_thr')}</span>` + types.map(t => hasThr.has(t) ? `<button type="button" class="thrchip${show.has(t) ? ' on' : ''}" data-thr="${t}">${tr(t)}</button>` : `<button type="button" class="thrchip" disabled title="${esc(noThr)}">${tr(t)}</button>`).join('') + '</span>';
+    if (hoverT != null) drawDevHover();
+  }
+  function drawDevHover() {
+    const g = devGeo, tip = el('devTip'), hx = el('dhx');
+    if (!g || !tip || !hx || !devHover.length) return;
+    if (hoverT == null || hoverT < devHover[0].t - STEP || hoverT > devHover[devHover.length - 1].t + STEP) { tip.style.display = 'none'; hx.setAttribute('opacity', 0); return; }
+    let i = 0; while (i < devHover.length - 1 && devHover[i + 1].t <= hoverT + STEP / 2) i++;
+    const p = devHover[i], x = g.X(p.t), [A, B] = chartPair();
+    hx.setAttribute('x1', x); hx.setAttribute('x2', x); hx.setAttribute('opacity', 0.6);
+    tip.innerHTML = `<div class="dim">${tr(p.m.s.type)} · ${ld(p.t)} ${lt(p.t)}</div>`
+      + `<div><span>${esc(LABEL[A])} / ${esc(LABEL[B])} ${tr('dev_ratio')}</span><b class="num">${ratioTxt(p.r)}</b></div>`
+      + `<div><span><i style="background:var(--ink)"></i>${tr('dev_dev', { w: winTxt(rsWin) })}</span><b class="num">${pc(p.d)}</b></div>`
+      + `<div><span><i style="background:${COLOR[A]}"></i>${esc(LABEL[A])}</span><b class="num">${pc(p.a)}</b></div><div><span><i style="background:${COLOR[B]}"></i>${esc(LABEL[B])}</span><b class="num">${pc(p.b)}</b></div>`
+      + (isFinite(p.thr) ? `<div><span><i style="background:var(--warn)"></i>${tr('dev_trig')}</span><b class="num">±${pa(p.thr)}</b></div>` : '');
+    tip.style.display = 'block';
+    const bw = el('devChart').clientWidth, tw = tip.offsetWidth;
+    tip.style.left = (x + 12 + tw > bw ? x - tw - 12 : x + 12) + 'px'; tip.style.top = (g.M.t + 4) + 'px';
+  }
+
+  // ---------- ④ relationship validity of the selected pair ----------
+  // 回落比例与同步程度用所选配对自己的记录；它已结束的超阈值不足 5 次时，状态改用全组的判定并说明。β 仍列出全部成员。
+  function renderVal() {
+    if (!views) { el('valBody').innerHTML = ''; el('valStatus').className = 'chip'; el('valStatus').textContent = '–'; return; }
+    const v = views, f2 = x => isFinite(x) ? x.toFixed(2) : '–', pctOf = x => isFinite(x) ? Math.round(100 * x) + '%' : '–';
+    const [A, B] = chartPair(), ps = v.pstat[pairKey(A, B)], own = ps.done.length >= 5, key = own ? statusOf(ps.done.length, ps.share) : v.statusKey;
+    el('valStatus').className = 'chip st-' + key; el('valStatus').textContent = tr('st_' + key);
+    const beta = NAMES.map(x => { const b = v.bNow[x]; return `<span class="${b.flag ? 'wtxt' : ''}">${esc(LABEL[x])} <b>${b.early ? '–' : f2(b.now)}</b><span class="dim"> / ${f2(b.usual)}</span>${b.flag ? ' !' : ''}</span>`; }).join(' · ');
+    const dots = ps.done.map(c => `<i class="${c.backT != null ? 'ok' : 'no'}" title="${ld(c.t)} ${lt(c.t)}"></i>`).join('');
+    el('valBody').innerHTML = `<div class="vline">${tr('val_pair', { co: f2(ps.coNow), norm: f2(ps.coNorm), gco: f2(v.coNow), gnorm: f2(v.coNorm), beta })}</div>
+      <div class="vline">${tr('val_backPair', { dots: `<span class="dots">${dots}</span>`, share: pctOf(ps.share), n: ps.done.length, gshare: pctOf(v.share), gn: v.done.length })} <i class="info" title="${esc(tr('val_rule'))}">ⓘ</i></div>`
+      + (own ? '' : `<div class="vline">${tr('val_few', { n: ps.done.length })}</div>`)
+      + costLine(A, B) + risksOf(A, B).out.map(x => `<div class="vline wtxt">⚠ ${x}</div>`).join('');
+  }
+  // 扣成本净价差估算：|比值偏离| − 4 次手续费 − 两腿一次开平的盘口滑点；附阈值构成与资金费（卖腿收 − 买腿付，每 8 小时）
+  function costLine(A, B) {
+    const st = pairState(A, B), c = costOf(A, B), d = Math.abs(st.d), fee = feeRt(), why = views.curS && views.curS.why ? views.curS.why[pairKey(A, B)] : null;
+    const net = d - fee - (c.slip == null ? 0 : c.slip);
+    const parts = tr(c.slip == null ? 'cost_noBook' : 'cost_parts', { d: pa(d), fee: pa(fee), slip: c.slip == null ? '' : pa(c.slip), why: tr(booksOk === false ? 'cost_noFeed' : 'cost_noLeg') });
+    const thr = !why ? '' : ' · ' + tr('thr_parts', { thr: pa(st.thr), by: tr(st.live > st.base ? 'by_live' : 'by_' + why.driver), floor: pa(why.floor), kv: cfg.k > 0 ? tr('thr_kv', { k: cfg.k, kv: pa(why.kv) }) : '', qv: pa(why.qv), q: Math.round(100 * cfg.q) });
+    return `<div class="vline">${tr('cost_net', { net: `<b class="num ${net >= 0 ? 'pos' : 'neg'}">${pc(net)}</b>` })} ${parts}${isFinite(c.fund) ? ' · ' + tr('cost_fund', { f: pc(c.fund) }) : ''}${thr}</div>`;
+  }
+
+  // ---------- ① candlesticks of the selected pair's two legs (TradingView Lightweight Charts) ----------
+  const LCH = typeof window !== 'undefined' ? window.LightweightCharts : null;
+  let charts = {}, syncing = false, syncingX = false, candlesReady = false, candleData = false;
+  const cssv = n => { try { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); } catch (e) { return '#888'; } };
+  const chartTheme = () => ({
+    layout: { background: { type: 'solid', color: cssv('--panel') }, textColor: cssv('--muted') },
+    grid: { vertLines: { color: cssv('--grid') }, horzLines: { color: cssv('--grid') } },
+    rightPriceScale: { borderColor: cssv('--axis') }, timeScale: { borderColor: cssv('--axis') },
+  });
+  const candleColors = () => { const up = cssv('--good'), down = cssv('--bad'); return { upColor: up, downColor: down, wickUpColor: up, wickDownColor: down }; };
+  // 主题与工作台一致：初值来自 URL ?theme=，之后随 xsec:state 切换；已建的 K 线就地换色，不重建。
+  let THEME = (() => { try { return new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } })();
+  function applyTheme(next) {
+    THEME = next === 'light' ? 'light' : 'dark';
+    try { document.documentElement.dataset.theme = THEME; } catch (e) { /* no DOM */ }
+    const th = chartTheme(), cc = candleColors();
+    Object.values(charts).forEach(c => { try { c.chart.applyOptions(th); c.candle.applyOptions(cc); } catch (e) { /* gone */ } });
+  }
+  function aggBars(s) {                             // 所选周期的 K 线，由 5 分钟根合成
+    const step = ivMin * MIN, out = []; let cur = null;
+    for (const b of G.bar[s]) {
+      if (!b) continue;
+      const t = Math.floor(b.t / step) * step;
+      if (!cur || cur.t !== t) { if (cur) out.push(cur); cur = { t, o: b.o, h: b.h, l: b.l, c: b.c }; }
+      else { cur.h = Math.max(cur.h, b.h); cur.l = Math.min(cur.l, b.l); cur.c = b.c; }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+  function initCandles() {
+    Object.values(charts).forEach(c => { try { c.chart.remove(); } catch (e) { /* gone */ } });
+    charts = {}; candlesReady = false;
+    const grid = el('candleGrid');
+    candleNames = chartPair(); candleKey = candleNames.join('|');   // 卖出腿在上、买入腿在下
+    grid.innerHTML = candleNames.map(s => `<div class="ccell"><div class="chead" id="h-${s}"></div><div class="cbox"><div class="cchart" id="c-${s}"></div><div class="ov" id="ov-${s}"></div></div></div>`).join('');
+    if (!LCH) { grid.innerHTML = `<div class="note" style="padding:16px">${tr('lc_missing')}</div>`; return; }
+    candleNames.forEach(s => {
+      const box = el('c-' + s);
+      const th = chartTheme();
+      const chart = LCH.createChart(box, {
+        autoSize: true,
+        layout: { ...th.layout, fontSize: 11, fontFamily: 'system-ui, -apple-system, sans-serif', attributionLogo: false },
+        grid: th.grid,
+        rightPriceScale: { ...th.rightPriceScale, scaleMargins: { top: 0.08, bottom: 0.08 } },
+        timeScale: { ...th.timeScale, timeVisible: true, secondsVisible: false, rightOffset: 4,
+          tickMarkFormatter: (t, type) => (type <= 2 ? ld(t * 1000) : lt(t * 1000)) },
+        localization: { timeFormatter: t => `${ld(t * 1000)} ${lt(t * 1000)}`, priceFormatter: p => fmtPx(p) },
+        crosshair: { mode: 0 }
+      });
+      const candle = chart.addCandlestickSeries({ ...candleColors(), borderVisible: false });
+      charts[s] = { s, chart, candle, box, bars: [] };
+    });
+    // 所有 K 线共用时间轴与十字光标，并联动偏离图
+    Object.values(charts).forEach(c => {
+      c.chart.timeScale().subscribeVisibleTimeRangeChange(r => {
+        if (!syncing && r && candleData) { syncing = true; Object.values(charts).forEach(o => { if (o !== c) { try { o.chart.timeScale().setVisibleRange(r); } catch (e) { /* no bars there */ } } }); syncing = false; }
+        drawOverlays();
+      });
+      c.chart.subscribeCrosshairMove(p => {
+        if (syncingX) return; syncingX = true;
+        const t = p && p.time;
+        Object.values(charts).forEach(o => {
+          if (o === c) return;
+          const b = t ? o.bars.find(x => x.t === t * 1000) : null;
+          try { if (b) o.chart.setCrosshairPosition(b.c, t, o.candle); else o.chart.clearCrosshairPosition(); } catch (e) { /* ignore */ }
+        });
+        hoverT = t ? t * 1000 + ivMin * MIN : null; drawDevHover();
+        syncingX = false;
+      });
+    });
+    candlesReady = true;
+    setCandleData(true);
+  }
+  // 所选配对（或其买卖方向）变了就重建两张 K 线
+  function syncCandles() { if (chartPair().join('|') !== candleKey) initCandles(); }
+  function setCandleData(resetView) {
+    if (!candlesReady || !G) return;
+    candleData = false;
+    candleNames.forEach(s => { const c = charts[s]; if (!c) return; c.bars = aggBars(s); c.candle.setData(c.bars.map(b => ({ time: b.t / 1000, open: b.o, high: b.h, low: b.l, close: b.c }))); });
+    candleData = true;
+    if (resetView) showRecent();
+    drawOverlays();
+  }
+  function showRecent() {
+    const c = charts[candleNames[0]]; if (!candlesReady || !c) return;
+    const from = (now() - Math.max(2 * rsWin, 6) * HOUR) / 1000, to = (now() + HOUR / 2) / 1000;
+    try { c.chart.timeScale().setVisibleRange({ from, to }); } catch (e) { /* range outside the data */ }
+  }
+  function xOf(c, t) {
+    const bars = c.bars; if (!bars.length) return null;
+    const step = ivMin * MIN; let lo = 0, hi = bars.length - 1;
+    if (t < bars[0].t) return null;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (bars[m].t <= t) lo = m; else hi = m - 1; }
+    const logical = lo + (t - bars[lo].t) / step - 0.5, ts = c.chart.timeScale(), last = bars.length - 1;
+    const xL = ts.logicalToCoordinate(last), xP = last > 0 ? ts.logicalToCoordinate(last - 1) : null;
+    const sp = xL != null && xP != null && xL > xP ? xL - xP : (ts.options().barSpacing || 6);
+    if (logical <= last) { const fl = Math.max(0, Math.floor(logical)), x0 = ts.logicalToCoordinate(fl); return x0 == null ? null : x0 + (logical - fl) * sp; }
+    return xL == null ? null : xL + (logical - last) * sp;
+  }
+  // 每张 K 线上用色带标出当前窗口，虚线标出各时段起点
+  function drawOverlays() {
+    if (!candlesReady || !views) return;
+    Object.values(charts).forEach(c => { try {
+      const ov = el('ov-' + c.s); if (!ov) return;
+      const w = c.box.clientWidth - (c.chart.priceScale('right').width() || 0), h = c.box.clientHeight - (c.chart.timeScale().height() || 0);
+      const xs = xOf(c, views.tAnchor);
+      const a = Math.max(0, xs == null ? 0 : xs), b = w;
+      let html = b > a ? `<div class="ovband" style="left:${a}px;width:${b - a}px;height:${h}px"></div><div class="ovline" style="left:${a}px;height:${h}px"><span>${winTxt(rsWin)}</span></div>` : '';
+      views.sess.forEach(m => { const x = xOf(c, m.s.start); if (x != null && x >= 0 && x <= w) html += `<div class="ovline ses" style="left:${x}px;height:${h}px"><span>${tr(m.s.type)}</span></div>`; });
+      if (ov.innerHTML !== html) ov.innerHTML = html;
+    } catch (e) { /* chart not laid out yet */ } });
+  }
+  function renderCandleHeaders() {
+    kids('ivSw').forEach(b => { b.className = +b.dataset.iv === ivMin ? 'on' : ''; });
+    if (!G) return;
+    candleNames.forEach((s, i) => {
+      const h = el('h-' + s); if (!h) return;
+      const k = lastK(s), p = k >= 0 ? G.px[s][k] : NaN, a = views ? views.raw[s] : NaN, m = MEM[s];
+      h.innerHTML = `<span class="sym"><i style="background:${COLOR[s]}"></i>${esc(LABEL[s])}</span><b class="num" id="px-${s}">${fmtPx(p)}</b>
+        <span class="hl">${tr('hdr_line', { win: winTxt(rsWin), a: `<b class="num ${a >= 0 ? 'pos' : 'neg'}">${pctS(a)}</b>` })}</span>
+        <span class="links dim">${views && candleNames.length === 2 ? tr(i ? 'leg_buy' : 'leg_sell') + ' · ' : ''}${esc(m.venueLabel)} ${esc(m.product)} · ${esc(m.instrument)}</span>`;
+    });
+  }
+
+  // ---------- data checks (drawer) and the top-bar pill ----------
+  function renderFeed() {
+    const tNow = now();
+    el('members').innerHTML = NAMES.map(s => `<tr><td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:8px;background:${COLOR[s]}"></i>${esc(LABEL[s])}</td>
+      <td class="v">${esc(MEM[s].venueLabel)} ${esc(MEM[s].product)} · ${esc(MEM[s].instrument)}</td><td class="n">${views ? views.beta[s].toFixed(2) : '–'}</td></tr>`).join('');
+    el('ticks').innerHTML = NAMES.map(s => {
+      const t = newestBar(s), p = isFinite(t) ? mins[s].get(t)[3] : NaN, lm = lastMin(s), age = isFinite(lm) ? (tNow - lm - MIN) / MIN : NaN;
+      return `<tr><td class="s"><i style="background:${COLOR[s]}"></i>${esc(LABEL[s])}</td><td class="p">${isFinite(p) ? p.toLocaleString('en-US', { maximumFractionDigits: 6 }) : '–'}</td>
+        <td class="a ${!isFinite(age) ? '' : age < 3 ? 'ok' : 'st'}">${isFinite(age) ? tr('ago', { m: Math.max(0, Math.round(age)) }) : '–'}</td><td class="l"></td></tr>`;
+    }).join('');
+    const kv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
+    el('health').innerHTML = kv(tr('kv_src'), tr('srcVal')) + kv(tr('kv_hist'), tr('histVal', { d: lookDays, n: requestsMade }));
+    el('feedSrc').textContent = '/api/v1/markets/minute-candles';
+    const newest = Math.min(...NAMES.map(lastMin)), age = (tNow - newest - MIN) / MIN, pill = el('pill');
+    if (!G) { pill.className = 'pill'; el('pillText').textContent = tr('loading'); }
+    else if (!isFinite(newest)) { pill.className = 'pill off'; el('pillText').innerHTML = tr('pill_off'); }
+    else if (age < 3) { pill.className = 'pill live'; el('pillText').innerHTML = tr('pill_live', { ago: tr('ago', { m: Math.max(0, Math.round(age)) }) }); }
+    else { pill.className = 'pill stale'; el('pillText').innerHTML = tr('pill_quiet', { ago: tr('ago', { m: Math.round(age) }) }); }
+  }
+
+  // ---------- the strip: the pair nearest its threshold, and how many pairs are past theirs (the full list is the pair board) ----------
+  function renderAnswer() {
+    const rows = pairRows(), top = rows[0], L = x => esc(LABEL[x]);
+    const nm = r => `<b style="color:${COLOR[r.A]}">${L(r.A)}</b> / <b style="color:${COLOR[r.B]}">${L(r.B)}</b>`;
+    const move = r => { const c = dirOf(r.d30); return !c ? '' : `<span class="dir ${c}">${c === 'widen' ? tr('nd_widen', { x: pc(r.d30) }) : c === 'close' ? tr('nd_narrow', { x: pc(r.d30) }) : tr('nd_steady', { x: pa(FLAT) })}</span>`; };
+    let word = tr('w_loading'), cls = 'idle', l1 = '', l2 = '', warn = '', title = tr('brand');
+    if (!group) { word = tr('w_nodata'); l2 = tr('noGroup'); }
+    else if (!views) { word = loadErr ? tr('w_nodata') : tr('w_loading'); l2 = loadErr ? esc(loadErr) : tr('loadingSub'); }
+    else if (top) {
+      const c = dirOf(top.d30);
+      word = c === 'widen' ? tr('nw_widen') : c === 'close' ? tr('nw_narrow') : tr('nw_steady');
+      cls = c || 'flat';
+      l1 = `<span class="pr" data-a="${top.A}" data-b="${top.B}">${nm(top)} <b class="num">${pc(top.d)}</b></span> · ${vsThr(top)} · ${move(top)}`;
+      const over = rows.filter(r => r.over);
+      l2 = tr('strip_cnt', { k: over.length, n: rows.length });
+      if (over.length) title = over.map(r => `${LABEL[r.A]}/${LABEL[r.B]}${dirOf(r.d30) === 'widen' ? ' ▲' : dirOf(r.d30) === 'close' ? ' ▼' : ''}`).join(', ') + ' · ' + title;
+      if (isFinite(views.coNow) && views.coNow < 0.3) warn += `<div class="warnbox">⚠ ${tr('w_corr', { x: views.coNow.toFixed(2) })}</div>`;
+      // 最新闭合分钟晚于 15 分钟视为数据不实时
+      const newest = Math.min(...NAMES.map(lastMin));
+      if (!isFinite(newest) || now() - newest - MIN > 15 * MIN) { word = tr('w_nolive'); cls = 'nolive'; }
+    }
+    const missing = G ? NAMES.filter(s => !mins[s].size) : [];
+    if (missing.length) warn += `<div class="warnbox">⚠ ${tr('w_missing', { list: missing.map(s => esc(LABEL[s])).join('、') })}</div>`;
+    el('vWord').textContent = word; el('vWord').className = 'vword ' + cls;
+    el('stripSum').innerHTML = l1; el('vSub').innerHTML = l2;
+    el('answer').className = 'strip' + (top && top.over ? ' alert' : '') + (cls === 'nolive' ? ' nolive' : '');
+    el('warn').innerHTML = warn;
+    const open = !!warn && stripOpen !== false;
+    el('stripBtn').style.display = warn ? '' : 'none';
+    el('stripMore').style.display = open ? '' : 'none';
+    el('stripBtn').textContent = open ? tr('strip_less') : tr('strip_more');
+    document.title = title;
+  }
+  // 一条超阈值记录；总览抽屉带配对列，偏离走势卡的页签只列所选配对
+  const recRow = (g, withPair) => `<tr><td>${ld(g.t)} ${lt(g.t)}</td>${withPair ? `<td>${esc(LABEL[g.A])} / ${esc(LABEL[g.B])}</td>` : ''}<td>${tr(g.s.type)}</td>
+      <td class="n">${pc(g.spread)}</td><td class="n">±${pa(g.threshold)}</td><td class="n">${pc(g.peak)} <span class="dim">${lt(g.peakT)}</span></td>
+      <td>${g.backT != null ? `${lt(g.backT)} <span class="dim">${tr('xr_after', { d: dur(g.backT - g.t) })}</span>` : g.forming ? `<span class="tag">${tr('xr_still')}</span>` : `<span class="dim">${tr('xr_never')}</span>`}</td></tr>`;
+  function renderRecord() {
+    const rows = crossings.slice().reverse();
+    el('record').innerHTML = rows.length ? rows.slice(0, 200).map(g => recRow(g, true)).join('') : `<tr><td colspan="7" class="dim">${tr('rec_none')}</td></tr>`;
+    const done = rows.filter(g => !g.forming), back = done.filter(g => g.backT != null).length;
+    el('recSum').textContent = rows.length ? tr('xr_sum', { n: rows.length, w: winTxt(rsWin), p: done.length ? Math.round(100 * back / done.length) : '–' }) : '';
+  }
+  function renderTop() {
+    const t = now();
+    el('clockLocal').textContent = lt(t) + ':' + pad(new Date(t).getSeconds()) + ' ' + ld(t);
+    const p = nyParts(t); el('clockNy').textContent = pad(p.hh) + ':' + pad(p.mm);
+  }
+  // 顶栏的组下拉框：切换到别的监控组（只在组列表或选中组变化时重画）。
+  function renderGroups() {
+    el('groupSel').innerHTML = groups.map(g => `<option value="${esc(g.id)}"${group && g.id === group.id ? ' selected' : ''}>${esc(g.name)} (${g.members.length})</option>`).join('');
+    el('editGroup').style.display = group ? '' : 'none';
+  }
+  function applyStatic() {
+    try { document.documentElement.lang = LANG; } catch (e) { /* no DOM */ }
+    document.querySelectorAll('[data-i18n]').forEach(x => { x.textContent = tr(x.getAttribute('data-i18n')); });
+    document.querySelectorAll('[data-i18n-html]').forEach(x => { x.innerHTML = tr(x.getAttribute('data-i18n-html')); });
+    kids('lookSw').forEach(b => { b.className = +b.dataset.d === lookDays ? 'on' : ''; });
+    Object.keys(CFG_DEF).forEach(k => { el('cfg-' + k).value = cfg[k]; });
+  }
+  // 只与所选配对有关的部分：配对榜选中态、两腿 K 线、偏离走势、关系有效性
+  function renderPairViews() { renderPairs(); renderRS(); syncCandles(); renderCandleHeaders(); drawOverlays(); renderDev(); renderVal(); }
+  function renderAll() {
+    renderTop();
+    if (view === 'home') { renderHome(); return; }
+    renderGroups(); renderAnswer(); renderPairViews(); renderRecord(); renderFeed();
+  }
+  function recompute() { rebuild(); computeViews(); renderAll(); }
+  function safeRecompute() { try { recompute(); } catch (e) { status(`<span class="err">${tr('st_displayErr', { msg: esc(e.message) })}</span>`); } }
+
+  // ---------- first level: overview of every monitoring group ----------
+  const sigOf = g => g ? g.id + ':' + g.members.map(m => m.id).join(',') : '';
+  // 把一个组设为当前计算对象：成员键、颜色、显示名、配对列表与各成员的缓存 K 线。
+  function bindGroup(g) {
+    group = g; ctxKey = sigOf(g);
+    if (g) {
+      NAMES = g.members.map((m, i) => 'm' + i); MEM = {}; COLOR = {}; LABEL = {};
+      // 同名成员（同一个币在不同交易所）加交易所区分
+      const count = {}; g.members.forEach(m => { count[m.base] = (count[m.base] || 0) + 1; });
+      g.members.forEach((m, i) => { const s = NAMES[i]; MEM[s] = m; COLOR[s] = PALETTE[i % PALETTE.length]; LABEL[s] = count[m.base] > 1 ? `${m.base} ${m.venueLabel}` : m.base; });
+    } else NAMES = [];
+    PAIRS = []; NAMES.forEach((x, i) => NAMES.slice(i + 1).forEach(y => PAIRS.push([x, y])));
+    mins = {}; NAMES.forEach(s => { mins[s] = entry(MEM[s]).bars; });
+  }
+  // 一个组的配对摘要：临时把它设为计算对象，用与单组页面相同的 rebuild / computeViews / pairRows 计算，再还原当前组。
+  // 中间没有 await，不会与读取回调交错。
+  function summarize(g) {
+    const keep = { group, ctxKey, NAMES, MEM, COLOR, LABEL, PAIRS, mins, G, views, crossings, loadedFrom };
+    try {
+      bindGroup(g); loadedFrom = keepFrom(); rebuild(); computeViews();
+      const rows = pairRows().map(r => ({ a: LABEL[r.A], b: LABEL[r.B], ida: MEM[r.A].id, idb: MEM[r.B].id, d: r.d, thr: r.thr, r: r.r, over: r.over, d30: r.d30 }));
+      return { rows, overN: rows.filter(r => r.over).length, ready: !!views, hasData: NAMES.some(s => mins[s].size) };
+    } catch (e) { return { rows: [], overN: 0, ready: false, hasData: false }; }
+    finally { ({ group, ctxKey, NAMES, MEM, COLOR, LABEL, PAIRS, mins, G, views, crossings, loadedFrom } = keep); }
+  }
+  function recalcHome() {
+    thrCache.clear();
+    groups.forEach(g => { if (g.members.length >= 2) summaries.set(g.id, summarize(g)); });
+    if (view === 'home') renderHome();
+  }
+  // 总览的读取：所有组的成员去重后一起排队，先读每个成员最近一片（出偏离与方向），再补齐回看期（出阈值）；
+  // 离开总览或组列表变化时作废，未读的切片记为待重试。之后每 30 秒只补尾部。
+  async function loadHome() {
+    const seq = ++homeSeq, alive = () => seq === homeSeq && view === 'home';
+    homeBusy = true; homeSig = groups.map(sigOf).join(';');
+    [...summaries.keys()].forEach(k => { if (!groups.some(g => g.id === k)) summaries.delete(k); });
+    try {
+      const uniq = new Map(); groups.forEach(g => { if (g.members.length >= 2) g.members.forEach(m => uniq.set(m.id, m)); });
+      if (!uniq.size) { renderHome(); status(''); return; }
+      const end = now(), start = keepFrom();
+      const gp = [...uniq.values()].map(m => { const c = entry(m); for (const t of c.bars.keys()) if (t < start) c.bars.delete(t); const x = gaps(m, start, end); c.from = start; return x; });
+      pruneCache();
+      const first = interleave(gp.map(x => x.recent.slice(0, 1))), later = interleave(gp.map(x => x.recent.slice(1).concat(x.rest)));
+      const total = first.length + later.length; let done = 0, n = 0;
+      await runJobs(first, alive, () => status(tr('st_loadingHist', { done: ++done, total })));
+      if (!alive()) { park(later); return; }
+      recalcHome();
+      if (later.length) {
+        await runJobs(later, alive, () => { status(tr('st_backfill', { done: ++done, total })); if (++n % 16 === 0 && alive()) recalcHome(); });
+        if (!alive()) return;
+        recalcHome();
+      }
+      status(tr('st_live', { t: lt(now()) }));
+    } finally { if (seq === homeSeq) homeBusy = false; }
+  }
+  function renderHome() {
+    kids('homeWin').forEach(b => { b.className = +b.dataset.h === rsWin ? 'on' : ''; });
+    kids('homeUnit').forEach(b => { b.className = b.dataset.u === unit ? 'on' : ''; });
+    const top = x => (x.s && x.s.rows[0] && isFinite(x.s.rows[0].r) ? x.s.rows[0].r : -1);
+    // 有配对超阈值的组在前，其余按最接近阈值的配对排序
+    const list = groups.map(g => ({ g, s: summaries.get(g.id) })).sort((x, y) => ((y.s && y.s.overN > 0) - (x.s && x.s.overN > 0)) || top(y) - top(x));
+    el('homeCnt').textContent = groups.length ? tr('home_cnt', { g: groups.length, k: list.reduce((a, x) => a + (x.s ? x.s.overN : 0), 0) }) : '';
+    el('homeCnt').className = 'gbadge honly' + (list.some(x => x.s && x.s.overN) ? ' over' : '');
+    el('home').innerHTML = (groups.length ? list.map(({ g, s }) => {
+      const m = g.members.length, ready = s && s.ready, t = ready ? s.rows[0] : null;
+      const badge = !ready ? tr(s && !s.hasData ? 'home_nodata' : 'home_loading') : s.overN ? tr('home_over', { k: s.overN }) : t && isFinite(t.r) ? tr('home_top', { p: Math.round(100 * t.r) }) : tr('home_nothr');
+      return `<div class="panel gcard"><button type="button" class="ghead" data-g="${esc(g.id)}">
+          <span class="gl"><b>${esc(g.name)} <span>${tr('home_members', { m, p: m * (m - 1) / 2 })}</span></b><span class="gbadge${ready && s.overN ? ' over' : ''}">${badge}</span></span>
+          <span class="gsub">${g.members.map(x => esc(x.base)).join(' · ')}</span></button>
+        ${ready ? s.rows.slice(0, 3).map(r => `<button type="button" class="grow3" data-g="${esc(g.id)}" data-a="${esc(r.ida)}" data-b="${esc(r.idb)}">
+          <span class="nm">${esc(r.a)} / ${esc(r.b)} ${shortDir(r.d30)}</span><span class="num r" style="font-weight:650">${pc(r.d)}</span>${barHtml(r)}<span class="num r" style="font-size:12px;font-weight:700;color:${r.over ? 'var(--warn)' : 'var(--ink-2)'}">${pctTxt(r)}</span></button>`).join('') : ''}</div>`;
+    }).join('') : `<div class="note" style="padding:8px">${tr('noGroup')}</div>`) + `<button type="button" class="gnew" data-new="1">${tr('home_new')}</button>`;
+  }
+  function setView(v) { view = v; store.set('xsec.view', v); el('app').className = 'app' + (v === 'home' ? ' home' : ''); }
+  // 从总览点进来要选中的配对（成员 id）换成当前组的成员键
+  function applyPending() {
+    if (!pendingPair) return;
+    const a = NAMES.find(s => MEM[s].id === pendingPair[0]), b = NAMES.find(s => MEM[s].id === pendingPair[1]);
+    pendingPair = null; if (a && b) { selPair = [a, b]; memFilter = null; onlyOver = false; devTab = 'trend'; }
+  }
+  // 进入单个组：作废总览的读取；该组已读完整历史就直接显示，否则读取（缺的部分大多已在总览里缓存）。别的组由父页面切换选中后再读。
+  function enterGroup(id) {
+    homeSeq++; homeBusy = false; setView('group');
+    if (group && group.id === id) {
+      if (loadedSig === sigOf(group) && G) { applyPending(); safeRecompute(); setCandleData(true); status(tr('st_live', { t: lt(lastLoad || now()) })); }
+      else load();
+    } else toParent({ type: 'xsec:select', id });
+  }
+  function goHome() { loadSeq++; setView('home'); renderAll(); loadHome(); }
+
+  // ---------- group lifecycle ----------
+  // 换组或改回看天数：作废进行中的读取，清空数据，重新读历史；之后每 30 秒刷新。
+  async function load() {
+    const seq = ++loadSeq;
+    G = null; views = null; loadErr = null; backfilling = false; selPair = null; addMsg = null; requestsMade = 0; loadedSig = ''; thrCache.clear();
+    mins = {}; NAMES.forEach(s => { mins[s] = entry(MEM[s]).bars; });
+    applyPending();
+    pruneCache();
+    initCandles(); renderAll();
+    if (NAMES.length < 2) { status(tr('st_nogroup')); return; }
+    loadBooks().then(() => { if (seq === loadSeq && views && view === 'group') renderAll(); });
+    const { errs, pending } = await loadHistory(seq);
+    if (seq !== loadSeq) return;
+    const done = errs2 => {
+      const all = { ...errs, ...errs2 };
+      loadErr = Object.keys(all).length === NAMES.length && NAMES.every(s => !mins[s].size) ? Object.values(all)[0] : null;
+      safeRecompute(); lastLoad = now();
+    };
+    backfilling = !!pending; done({}); setCandleData(true);
+    if (pending) {
+      const errs2 = await pending;
+      if (seq !== loadSeq) return;
+      backfilling = false; thrCache.clear(); done(errs2); setCandleData(false);
+    }
+    loadedSig = sigOf(group);
+    status(loadErr ? `<span class="err">${tr('st_fail', { msg: esc(loadErr) })}</span>` : tr('st_live', { t: lt(now()) }));
+  }
+  function setGroup(g) {
+    const same = group && g && sigOf(group) === sigOf(g);
+    bindGroup(g);
+    if (same) { renderAll(); return; }
+    memFilter = null;
+    if (view === 'group') load();
+    else { loadSeq++; G = null; views = null; loadedSig = ''; renderAll(); }   // 在总览里：进入该组时再读
+  }
+  window.addEventListener('message', e => {
+    if (e.origin !== location.origin || !e.data || typeof e.data !== 'object') return;
+    const d = e.data;
+    if (d.type === 'xsec:state') {
+      groups = d.groups || []; watched = d.watched || {}; bases = d.bases || {};
+      if (d.lang && I18N[d.lang] && d.lang !== LANG) { LANG = d.lang; applyStatic(); }
+      if (d.theme && d.theme !== THEME) { applyTheme(d.theme); }
+      if (!groups.length && view !== 'home') setView('home');
+      setGroup(groups.find(g => g.id === d.selected) || groups[0] || null);
+      if (view === 'home' && groups.map(sigOf).join(';') !== homeSig) loadHome();
+    } else if (d.type === 'xsec:watch-result') {
+      addBusy = false; addMsg = { err: !d.ok, text: d.message }; renderAdd();
+    }
+  });
+
+  // ---------- controls ----------
+  const hit = (e, sel) => e.target && e.target.closest && e.target.closest(sel);
+  const pick = (a, b) => { selPair = [a, b]; addMsg = null; renderPairViews(); };
+  // 状态栏或配对榜上点某个配对，K 线、偏离走势与关系有效性都改看它
+  el('answer').addEventListener('click', e => { const p = hit(e, '.pr'); if (p && views) pick(p.dataset.a, p.dataset.b); });
+  el('pairList').addEventListener('click', e => { const p = hit(e, '.prow'); if (p && views) pick(p.dataset.a, p.dataset.b); });
+  // 筛选变了：当前配对不在筛选结果里时，改选结果里的第一名
+  const refilter = () => {
+    const rows = shownRows(pairRows()), cur = chartPair();
+    if (rows.length && !rows.some(r => r.A === cur[0] && r.B === cur[1])) selPair = [rows[0].A, rows[0].B];
+    addMsg = null; renderPairViews();
+  };
+  el('pairFilter').addEventListener('click', e => { const b = hit(e, 'button'); if (!b || !views) return; onlyOver = b.dataset.f === 'over'; refilter(); });
+  el('pairNote').addEventListener('click', e => { if (hit(e, 'button')) { memFilter = null; renderPairViews(); } });
+  // 相对强弱里点一个成员：配对榜只看含它的配对；再点一次取消
+  el('rsBody').addEventListener('click', e => { const r = hit(e, '.rsrow'); if (!r || !views) return; memFilter = memFilter === r.dataset.m ? null : r.dataset.m; refilter(); });
+  el('devPanel').addEventListener('click', e => {
+    const b = hit(e, 'button'); if (!b) return;
+    if (b.dataset.tab) { devTab = b.dataset.tab; renderDev(); return; }
+    if (!views) return;
+    if (b.dataset.thr) {
+      const cur = new Set(thrShow || (views.curS ? [views.curS.s.type] : [])), t = b.dataset.thr;
+      if (cur.has(t)) cur.delete(t); else cur.add(t);
+      thrShow = [...cur]; store.set('xsec.thrShow', JSON.stringify(thrShow)); renderDev(); return;
+    }
+    const [A, B] = chartPair();
+    if (b.dataset.act === 'add') { addBusy = true; addMsg = null; renderAdd(); // anchorRatio：窗口起点的买入腿 / 卖出腿比值，父页面存为卡片的回归比例，卡片的偏离就和这里的比值偏离对得上
+      const k0 = views.kNow - views.W; toParent({ type: 'xsec:add-watch', cheap: MEM[B].id, rich: MEM[A].id, anchorRatio: G.px[B][k0] / G.px[A][k0] }); }
+    else if (b.dataset.act === 'open') toParent({ type: 'xsec:open', id: b.dataset.card });
+  });
+  el('pairReset').addEventListener('click', () => { selPair = null; memFilter = null; onlyOver = false; addMsg = null; renderPairViews(); });
+  el('detailsBtn').addEventListener('click', () => { el('drawer').className = 'drawer open'; });
+  el('closeDrawer').addEventListener('click', () => { el('drawer').className = 'drawer'; });
+  el('devChart').addEventListener('mousemove', e => {
+    const g = devGeo; if (!g) return;
+    const r = el('devChart').getBoundingClientRect(), x = (e.clientX - r.left) * g.W / r.width;
+    hoverT = g.x0 + (x - g.M.l) / (g.W - g.M.l - g.M.r) * (g.x1 - g.x0); drawDevHover();
+  });
+  el('devChart').addEventListener('mouseleave', () => { hoverT = null; drawDevHover(); });
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => { if (G && views && view === 'group' && devTab === 'trend') renderDev(); }).observe(el('devChart'));
+    new ResizeObserver(() => { drawOverlays(); }).observe(el('candleGrid'));
+  }
+  const segClick = (id, fn) => el(id).addEventListener('click', e => { const b = hit(e, 'button'); if (b) fn(b); });
+  const setWin = h => { rsWin = h; store.set('xsec.win', rsWin); thrCache.clear(); };
+  const setUnit = u => { unit = u; store.set('xsec.unit', unit); };
+  segClick('devSw', b => { if (!b.dataset.h) return; setWin(+b.dataset.h); safeRecompute(); });
+  segClick('unitSw', b => { if (!b.dataset.u) return; setUnit(b.dataset.u); if (G) renderAll(); });
+  segClick('homeWin', b => { if (!b.dataset.h) return; setWin(+b.dataset.h); recalcHome(); });
+  segClick('homeUnit', b => { if (!b.dataset.u) return; setUnit(b.dataset.u); renderHome(); });
+  segClick('spanSw', b => { devDays = +b.dataset.d === 3 ? 3 : 1; store.set('xsec.span', devDays); renderDev(); });
+  segClick('ivSw', b => { ivMin = +b.dataset.iv; store.set('xsec.iv', ivMin); renderCandleHeaders(); setCandleData(true); });
+  // 参数改动：超出范围的值退回原值；生效后清空阈值缓存并重算当前视图
+  el('cfgBox').addEventListener('change', e => {
+    const k = e.target && e.target.dataset && e.target.dataset.k; if (!k) return;
+    const v = +e.target.value, [lo, hi] = CFG_LIM[k];
+    if (isFinite(v) && v >= lo && v <= hi && e.target.value !== '') { cfg[k] = v; store.set('xsec.cfg', JSON.stringify(cfg)); thrCache.clear(); if (view === 'home') recalcHome(); else safeRecompute(); }
+    e.target.value = cfg[k];
+  });
+  segClick('lookSw', b => { lookDays = +b.dataset.d; store.set('xsec.days', lookDays); applyStatic(); load(); });
+  el('groupSel').addEventListener('change', e => toParent({ type: 'xsec:select', id: e.target.value }));
+  el('backHome').addEventListener('click', goHome);
+  // 总览：点卡片进入该组，点卡片里的配对直接选中它
+  el('home').addEventListener('click', e => {
+    if (hit(e, '.gnew')) { toParent({ type: 'xsec:new' }); return; }
+    const p = hit(e, '.grow3'), h = p || hit(e, '.ghead'); if (!h) return;
+    pendingPair = p ? [p.dataset.a, p.dataset.b] : null; enterGroup(h.dataset.g);
+  });
+  el('editGroup').addEventListener('click', () => group && toParent({ type: 'xsec:edit', id: group.id }));
+  el('newGroup').addEventListener('click', () => toParent({ type: 'xsec:new' }));
+  el('tonightBtn').addEventListener('click', () => showRecent());
+  el('stripBtn').addEventListener('click', () => { const open = el('stripMore').style.display !== 'none'; stripOpen = !open; renderAnswer(); });
+  applyTheme(THEME);
+  applyStatic();
+  setView(view);
+  setInterval(async () => {
+    if (document.hidden) return;
+    if (view === 'home') { if (!homeBusy && groups.length) loadHome(); return; }
+    if (!G || !NAMES.length) return;
+    const seq = loadSeq; await loadBooks(); if (await refresh(seq) && seq === loadSeq && view === 'group') { safeRecompute(); setCandleData(false); status(tr('st_live', { t: lt(now()) })); }
+  }, REFRESH_MS);
+  setInterval(() => { if (document.hidden) return; try { renderTop(); if (view === 'group') renderFeed(); } catch (e) { /* next tick */ } }, 1000);
+  renderAll();
+  toParent({ type: 'xsec:ready' });
+  window.__monitor = { get views() { return views; }, get group() { return group; }, get crossings() { return crossings; }, get summaries() { return summaries; }, get view() { return view; }, pairRows, recompute };
+})();
+</script>
+</body>
+</html>

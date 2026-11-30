@@ -1,0 +1,17 @@
+[package]
+name = "arb-ports"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+arb-domain.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+rust_decimal.workspace = true
+
+[lints]
+workspace = true

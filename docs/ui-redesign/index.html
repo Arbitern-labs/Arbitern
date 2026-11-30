@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>arbitern · 前端重设计原型</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="prototype.css?v=20261014f">
+<style>
+html,body{overflow:auto}
+main{max-width:920px;margin:0 auto;padding:56px 24px}
+h1{font-size:20px;font-weight:600;margin:0 0 6px;display:flex;align-items:center;gap:10px}
+.lead{color:var(--text-2);margin:0 0 28px}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+a.opt{display:flex;flex-direction:column;gap:10px;padding:18px;border:1px solid var(--line-2);border-radius:6px;background:var(--panel);color:var(--text);text-decoration:none}
+a.opt:hover{border-color:var(--accent)}
+a.opt.final{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.opt .k{font-family:var(--font-num);font-size:12px;color:var(--accent)}
+.opt h2{margin:0;font-size:16px;font-weight:600}
+.opt ul{margin:0;padding-left:18px;color:var(--text-2);line-height:1.8;font-size:13px}
+.foot{margin-top:24px;color:var(--text-3);font-size:12px}
+</style>
+</head>
+<body>
+<main>
+  <h1><span class="mark" aria-hidden="true"></span>arbitern 前端重设计原型</h1>
+  <p class="lead">2026-10-12 定档方案 H（卡片墙 2：平铺 + 浮层详情），作为后续实现版本；其余方案保留为设计参考。所有方案共用同一份模拟数据、机会页、添加流程与规则逻辑。</p>
+  <div class="opts">
+    <a class="opt" href="prototype-a.html"><span class="k">方案 A</span><h2>列表 + 图表</h2>
+      <ul><li>左侧紧凑自选列表，右侧整块图表区</li><li>规则条贴在价差图上方，入场 / 出场线可在图上拖动</li><li>适合逐个深入查看、频繁调参</li></ul></a>
+    <a class="opt" href="prototype-b.html"><span class="k">方案 B</span><h2>卡片墙 + 聚焦详情</h2>
+      <ul><li>每个套利对一张卡片：中位价差、迷你走势、距触发进度、持仓与风险</li><li>不点开就能看到每一组的状态；点卡片在右侧展开完整详情</li><li>适合同时盯多组、按距触发或收益排序</li></ul></a>
+    <a class="opt final" href="prototype-h.html"><span class="k">方案 H · 定档</span><h2>卡片墙 2：平铺 + 浮层详情</h2>
+      <ul><li>卡片只留三层：价差与一句话状态、带入 / 出场区和建平标记的走势、持仓 / 本回合 / 强平</li><li>不分类、位置固定，只在点排序时重排一次</li><li>点卡片时详情浮在卡片墙上方展开，下面的卡片不动</li></ul></a>
+    <a class="opt" href="prototype-i.html"><span class="k">方案 I · 第 9 版（在 B 上优化）</span><h2>卡片墙 3：紧凑卡片 + 右侧详情</h2>
+      <ul><li>保留 B 卡片的全部信息，尺寸小一号；不分类、位置固定，可拖动排列</li><li>顶部汇总：运行、有持仓、需处理、名义与本回合合计、最接近触发</li><li>点卡片在右侧打开详情；底部持仓面板保留，可最小化</li></ul></a>
+    <a class="opt" href="prototype-c.html"><span class="k">方案 C</span><h2>驾驶舱：一次专注一组</h2>
+      <ul><li>左侧按状态分组的窄列表，只有名字和中位价差</li><li>右侧大号价差 + 一句话状态，大图，规则写成一句话、数字可直接改</li><li>记录（持仓 / 订单 / 成交）移到顶部「记录」页</li></ul></a>
+    <a class="opt" href="prototype-d.html"><span class="k">方案 D</span><h2>监控表：一张表看全部</h2>
+      <ul><li>按需处理 → 运行中 → 已暂停 → 只看行情分组，问题永远在最上面</li><li>每行含触发进度、持仓、本回合、资金费差、强平距离</li><li>点一行在下方展开详情，视线只沿一条竖线移动</li></ul></a>
+    <a class="opt" href="prototype-e.html"><span class="k">方案 E</span><h2>泳道时间轴：看每一组的行为</h2>
+      <ul><li>每组一条泳道，共用时间轴：价差走势、入 / 出场区、建平标记、错误</li><li>在任一泳道上移动，所有泳道同步显示同一时刻</li><li>点泳道在右侧滑出详情</li></ul></a>
+    <a class="opt" href="prototype-f.html"><span class="k">方案 F</span><h2>生命周期看板：走到哪一步了</h2>
+      <ul><li>需处理 → 等待入场 → 持仓中 → 平仓中 → 暂停 / 只看行情</li><li>卡片随状态换列并高亮，列头给出该阶段汇总</li><li>点卡片在右侧滑出详情</li></ul></a>
+    <a class="opt" href="prototype-g.html"><span class="k">方案 G</span><h2>态势图：谁快触发、谁风险大</h2>
+      <ul><li>横轴距触发（0 为触发线），纵轴名义价值或本回合收益</li><li>点大小表示持仓，实心有仓，颜色表示出错 / 中断 / 暂停</li><li>右侧列出最接近触发、需处理、只看行情</li></ul></a>
+  </div>
+  <p class="foot">全部为模拟数据，不连接控制 API，不会下单。</p>
+</main>
+</body>
+</html>

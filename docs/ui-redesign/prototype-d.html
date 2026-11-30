@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>arbitern · 方案 D 原型（监控表）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="prototype.css?v=20261014f">
+<style>
+.workspace.dspace{grid-template-columns:minmax(0,1fr)}
+.board{background:var(--bg)}
+.dtool{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+.dtool .pt{font-size:13px}
+.dtool .legend{display:flex;gap:14px;font-size:11.5px;color:var(--text-3);align-items:center}
+.dtool .legend i{display:inline-block;width:2px;height:10px;margin-right:5px;vertical-align:-1px}
+.dtool .search{margin-left:auto;width:180px}
+.dscroll{flex:1;overflow:auto;min-height:0}
+.dboard{min-width:1080px;padding:0 0 24px}
+:root{--dcols:104px minmax(150px,1.2fr) 104px minmax(210px,1.7fr) minmax(170px,1.3fr) 92px 92px 124px 76px 36px}
+.dhead,.drow{display:grid;grid-template-columns:var(--dcols);align-items:center;column-gap:14px;padding:0 16px}
+.dhead{position:sticky;top:0;z-index:3;background:var(--panel);border-bottom:1px solid var(--line);height:30px;font-size:11px;color:var(--text-3)}
+.dhead .r,.drow .r{text-align:right}
+.dg-h{display:flex;align-items:center;gap:8px;padding:16px 16px 6px;font-size:11.5px;letter-spacing:.06em;color:var(--text-3)}
+.dg-h .n{font-family:var(--font-num)}
+.dg-h.attn{color:var(--warn)}
+.dg-h::after{content:"";flex:1;height:1px;background:var(--line);margin-left:6px}
+.drow{min-height:52px;background:var(--panel);border-bottom:1px solid var(--line);cursor:pointer;position:relative}
+.dgroup .drow:first-of-type{border-top:1px solid var(--line)}
+.drow:hover{background:var(--panel-2)}
+.drow.sel{background:var(--accent-weak)}
+.drow.sel::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--accent)}
+.drow.err::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--down)}
+.drow.warn::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--warn)}
+.dname b{font-weight:600;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dname small{display:block;font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dmid{font-family:var(--font-num);font-size:16px;text-align:right;white-space:nowrap}
+.dmid.hit{color:var(--accent)}.dmid.hitx{color:var(--exit)}
+.drow .gauge{padding:0}
+.dpos{font-size:12px;min-width:0}
+.dpos .num{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.dpos small{font-size:11px}
+.dnum{font-family:var(--font-num);font-size:12.5px;text-align:right;white-space:nowrap}
+.dmsg{grid-column:2/-2;grid-row:2;font-size:11.5px;padding:0 0 8px;margin-top:-4px;display:flex;gap:14px}
+.dmsg .err{color:var(--down)}.dmsg .warn{color:var(--warn)}.dmsg .info{color:var(--accent)}
+.drow .wmore{opacity:1}
+.dx.pane.center{height:clamp(420px,58vh,560px);border-bottom:1px solid var(--line);border-left:2px solid var(--accent)}
+@media (max-width:1280px){
+  :root{--dcols:90px minmax(130px,1.1fr) 92px minmax(170px,1.5fr) minmax(130px,1.2fr) 82px 82px 0 66px 32px}
+  .dhead,.drow{column-gap:10px}
+  .dboard{min-width:1000px}
+  .c-carry{visibility:hidden}
+}
+@media (max-width:860px){
+  .workspace>.pane{display:flex!important}
+  .dtool .legend{display:none}
+  .dtool .search{margin-left:0;width:100%}
+}
+</style>
+</head>
+<body data-layout-key="td-layout">
+<div id="app" class="no-term" data-mview="watch">
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><b>arbitern</b></div>
+    <nav class="pages" id="pages" role="tablist" aria-label="页面"></nav>
+    <button class="cmd" data-act="palette" aria-label="打开命令面板"><span>搜索价差或命令</span><kbd>⌘K</kbd></button>
+    <div class="tb-right">
+      <span class="proto" data-tip="全部行情、仓位、订单与交易所品种都是示意数据。&#10;原型不连接控制 API，不会下单。">原型 D</span>
+      <button class="btn ghost" id="demo-toggle" data-act="demo">空工作区</button>
+      <button class="btn ghost icon" data-act="theme" aria-label="切换深浅主题" data-tip="切换深浅主题">◐</button>
+      <button class="btn primary" data-act="add-open">+ 添加价差 <kbd>N</kbd></button>
+    </div>
+  </header>
+  <main class="workspace dspace">
+    <section class="pane watch board" aria-label="自选价差监控表">
+      <div class="dtool"><span class="pt">自选</span>
+        <div class="legend"><span><i style="background:var(--exit)"></i>出场线</span><span><i style="background:var(--accent)"></i>入场线</span><span><i style="background:var(--text)"></i>当前中位价差</span><span>点一行在下方展开详情</span></div>
+        <input id="watch-q" class="search" placeholder="筛选自选" aria-label="筛选自选"></div>
+      <div class="dscroll" id="dscroll"><div class="dboard" id="watch-body"></div></div>
+    </section>
+  </main>
+  <section class="opage" id="opage" aria-label="机会"></section>
+  <section class="rpage" id="rpage" aria-label="记录"><section class="terminal" id="terminal" aria-label="记录"></section></section>
+  <footer class="statusbar" id="statusbar"></footer>
+  <nav class="mnav" id="mnav"></nav>
+</div>
+<div id="layer"></div>
+<div id="tip" role="tooltip"></div>
+<div id="toasts" aria-live="polite"></div>
+<script src="prototype-a-data.js?v=20261014f"></script>
+<script src="prototype-a.js?v=20261014f"></script>
+<script src="prototype-a-ui.js?v=20261014f"></script>
+<script src="prototype-d.js?v=20261014f"></script>
+</body>
+</html>

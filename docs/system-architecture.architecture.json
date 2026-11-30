@@ -1,0 +1,409 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "arbitern · 系统总览",
+    "subtitle": "中间看行情到下单，下方看权威账户事实；仅画主路径，职责组不等于独立服务。2026-09-07 工作树快照。",
+    "output": "system-architecture.html",
+    "animation": "none",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1190,
+      574
+    ],
+    "views": [
+      {
+        "id": "market-to-order",
+        "label": "行情 → 下单",
+        "focus": [
+          "market-pipelines",
+          "market-state",
+          "trading-runtime",
+          "order-adapters",
+          "private-exchange"
+        ],
+        "note": "实时路径读取进程内状态；下单的准入与独立补仓见 execution-architecture.html。"
+      },
+      {
+        "id": "authoritative-facts",
+        "label": "权威账户事实",
+        "focus": [
+          "private-exchange",
+          "account-runtime",
+          "account-mirror",
+          "trading-runtime",
+          "background-persistence",
+          "sqlite"
+        ],
+        "note": "私有流与 REST 事实更新镜像；后台落账成功后再投影 Episode。"
+      },
+      {
+        "id": "control",
+        "label": "控制与后台",
+        "focus": [
+          "control-ui",
+          "control-api",
+          "trading-runtime",
+          "background-persistence",
+          "sqlite"
+        ],
+        "note": "控制面持久化和后台任务不属于 Tick→place 热路径；未画所有旁路调用。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "control-ui",
+      "type": "frontend",
+      "label": "控制台 PWA",
+      "sublabel": "监控 · 策略 · 账户 · 记录",
+      "tag": "WEB",
+      "pos": [
+        56,
+        49
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "control-api",
+      "type": "backend",
+      "label": "Control API",
+      "sublabel": "HTTP / WS · 控制与生命周期",
+      "tag": "APPS",
+      "pos": [
+        336,
+        49
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "private-exchange",
+      "type": "external",
+      "label": "交易所私有接口",
+      "sublabel": "下单请求 / 账户事实",
+      "tag": "EXTERNAL",
+      "pos": [
+        896,
+        49
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "market-pipelines",
+      "type": "security",
+      "label": "公共行情 Adapter",
+      "sublabel": "22 条受支持路由 · 按 owner 启动",
+      "tag": "ADAPTERS",
+      "pos": [
+        56,
+        231
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "market-state",
+      "type": "database",
+      "label": "行情内存状态",
+      "sublabel": "Ingestor · Stores · ChangeHub",
+      "tag": "ENGINE",
+      "pos": [
+        336,
+        231
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "trading-runtime",
+      "type": "backend",
+      "label": "交易运行时",
+      "sublabel": "HedgingRuntime + 独立补仓器",
+      "tag": "ENGINE / APPS",
+      "pos": [
+        616,
+        231
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "order-adapters",
+      "type": "security",
+      "label": "账户绑定订单 Adapter",
+      "sublabel": "20 产品 · 精确账户与市场",
+      "tag": "ADAPTERS",
+      "pos": [
+        896,
+        231
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "SQLite 持久状态",
+      "sublabel": "账本 · 控制状态 · 独立历史库",
+      "tag": "ADAPTERS",
+      "pos": [
+        56,
+        413
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "background-persistence",
+      "type": "backend",
+      "label": "后台持久化职责组",
+      "sublabel": "Ledger / Episode · 历史 · 日志",
+      "tag": "独立任务 · 非交易热路径",
+      "pos": [
+        336,
+        413
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "account-mirror",
+      "type": "database",
+      "label": "AccountMirror",
+      "sublabel": "权威仓位 · 余额 · 订单 / Intent",
+      "tag": "ENGINE",
+      "pos": [
+        616,
+        413
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "account-runtime",
+      "type": "backend",
+      "label": "账户同步",
+      "sublabel": "Adapter · AccountSupervisor",
+      "tag": "APPS / ADAPTERS / ENGINE",
+      "pos": [
+        896,
+        413
+      ],
+      "size": [
+        196,
+        73
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ui-control",
+      "from": "control-ui",
+      "to": "control-api",
+      "label": "HTTP / WS",
+      "variant": "dashed"
+    },
+    {
+      "id": "control-sync",
+      "from": "control-api",
+      "to": "trading-runtime",
+      "label": "启动 / 控制同步",
+      "variant": "dashed",
+      "fromSide": "right",
+      "toSide": "top",
+      "via": [
+        [
+          714,
+          85
+        ]
+      ],
+      "labelAt": [
+        700,
+        154
+      ]
+    },
+    {
+      "id": "market-ingest",
+      "from": "market-pipelines",
+      "to": "market-state",
+      "label": "统一数据",
+      "variant": "emphasis"
+    },
+    {
+      "id": "market-wake",
+      "from": "market-state",
+      "to": "trading-runtime",
+      "label": "Watch",
+      "variant": "emphasis"
+    },
+    {
+      "id": "execute-orders",
+      "from": "trading-runtime",
+      "to": "order-adapters",
+      "label": "调用",
+      "variant": "emphasis"
+    },
+    {
+      "id": "send-orders",
+      "from": "order-adapters",
+      "to": "private-exchange",
+      "label": "下单",
+      "variant": "emphasis",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelAt": [
+        994,
+        172
+      ]
+    },
+    {
+      "id": "exchange-facts",
+      "from": "private-exchange",
+      "to": "account-runtime",
+      "fromSide": "right",
+      "toSide": "right",
+      "via": [
+        [
+          1134,
+          85
+        ],
+        [
+          1134,
+          449
+        ]
+      ]
+    },
+    {
+      "id": "apply-facts",
+      "from": "account-runtime",
+      "to": "account-mirror",
+      "label": "权威事实"
+    },
+    {
+      "id": "read-mirror",
+      "from": "account-mirror",
+      "to": "trading-runtime",
+      "label": "内存快照",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelAt": [
+        714,
+        361
+      ]
+    },
+    {
+      "id": "archive-facts",
+      "from": "account-mirror",
+      "to": "background-persistence",
+      "label": "交易事实"
+    },
+    {
+      "id": "archive-spreads",
+      "from": "market-state",
+      "to": "background-persistence",
+      "label": "按需逐帧流",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelAt": [
+        434,
+        361
+      ]
+    },
+    {
+      "id": "persist-background",
+      "from": "background-persistence",
+      "to": "sqlite",
+      "label": "Port"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "读图与分层",
+      "items": [
+        "实线表示主数据流或执行调用，虚线表示控制调用；省略的旁路在卡片说明，不代表没有依赖。",
+        "Domain 统一业务模型；Ports 定义契约；Engine 实现交易所无关行为；Adapters 转换协议；Apps 装配与管理生命周期。职责组不是新增模块。",
+        "Application 先配置与存储，再按 owner 启动行情、账户与控制任务；取消后按依赖 join，队列排空，日志最后停止。无 owner 时不启动实时行情。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "行情 · 按需、内存、两条入口",
+      "items": [
+        "configured ∪ watched 是公共行情 owner；watched 来自明确监控与 active Hedging。账户和 Episode 不拥有公共行情。",
+        "每个活动 Adapter：内部单一 subscription watch → WS / REST；统一 MarketFrame[192B] → 容量 8192 MPSC → 唯一 Consumer → MarketIngestor。",
+        "MarketIngestor 先原子提交唯一 TickStore，再发 Watch 版本通知；ReferenceData 经 MarketStoreWriter 写唯一 MarketStore，不走实时队列。",
+        "TickStore 每 PairId 有 19 个 Tick 槽；MarketStore 保存 Instrument / KlineSeries / HistoricalRateSeries，K 线最多 100 条、历史费率最多 20 条，按时间倒序、同键到达覆盖。",
+        "独立 9 个 PairCatalog Adapter / 19 个范围每 5 分钟刷新目录：LKG 缓存、只 upsert 返回项、不产生 Tick。PairStrategyWorker 仅监控价差，TTL 2 秒，不下单。"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "22 条受支持行情路由 · 不等于全部启动",
+      "items": [
+        "OKX Swap · OKX Spot · OKX Cross Margin",
+        "Binance Spot · Binance Cross Margin · Binance USDⓈ-M · Binance Stock",
+        "Bybit Futures · Bybit Spot；Bitget Futures · Bitget Spot",
+        "Gate Futures · Gate Spot · Gate Stock；Gate CrossEx Futures · Gate CrossEx Spot",
+        "Hyperliquid Futures · Hyperliquid Spot；Kraken Futures · Kraken Spot；Aster Futures · Aster Spot",
+        "Gate CrossEx 仅公共协议独立，在账户层归属 Gate；暂不接入 Coin-M / inverse。",
+        "各产品字段能力不同，以 Adapter 数据契约为准；总览不宣称所有路由都有完整 BBO 或 LastPrice。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "控制面 · 只负责控制与查询",
+      "items": [
+        "默认 127.0.0.1:8787；非 loopback 需 ARBITERN_AUTH_REQUIRED=true。部署入口由 Tunnel 校验 Cloudflare Access，不声称应用自行校验 Access JWT。",
+        "TOTP 可选；绑定后使用 HttpOnly arbitern_session 与 CSRF。凭据加密保存；不展示 Secret。arbitern_ 访问令牌资源与 TOTP 是不同机制。",
+        "ControlStatePort 在启动 / 控制同步时恢复 Hedging / Strategy；动态目标存 RuntimeHedgingStore，Formula 在 Worker 内预编译，不在 Tick 中访问 SQLite。",
+        "WS 先 snapshot、后 revision 增量。控制面也经 Port 查询 / 更新 SQLite；这些旁路未逐条画线，不提供通用 HTTP 下单端点。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "账户与执行 · 权威事实优先",
+      "items": [
+        "8 个逻辑 Venue / arbitern 20 个产品；AccountRuntimeManager 为启用产品启动 Supervisor，首次快照成功后才注册同账户的执行与历史端口。",
+        "私有流 / 产品轮询 + REST 对账更新 AccountMirror；一般 30 秒，Hyperliquid 5 秒。Binance / Gate Stock 终态订单另按 3 秒轮询。",
+        "订单 Adapter 实现 prepare/place/query/cancel/history；ExecutionHistoryResolverPort 按精确账户与 MarketType 解析。Intent 为 Indeterminate 时保留到权威事实覆盖。",
+        "账户事实先更新镜像，实时 Fill 先发 ExchangeEventHub，再由 LedgerService 写 control/ledger.sqlite3；成功后 EpisodeProjector 才折叠。多匹配不选首条，隔离告警。"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "后台三条独立分支 · 不是一个热路径服务",
+      "items": [
+        "事实：LedgerService 经 PersistencePort 持久化不可变事实；EpisodeSettler / Reconciler 独立推进收敛与历史重建，EpisodeStatePort 保存投影。",
+        "历史：SpreadHistoryRuntime 消费按需逐帧流，TTL 2 秒，初始 / 滞后回退 TickStore；每秒批写独立 control/spread-history.sqlite3，保留 30 天。API 经 SpreadHistoryPort 查询。",
+        "日志：由交易运行时在执行 Future 返回后提交一次非阻塞批次 try_send；图中省略此旁路。后台 200 条或 5 秒批写，只保留 3 天；日志不是交易事实源。",
+        "通知与访问令牌也在后台 / 控制面；Threshold.notify 每 5 秒评估内存，NotificationService 经 Port 投递 Lark/Bark/Telegram，不驱动订单。",
+        "这是当前工作树职责图，不是线上部署证明或交易安全验收；已知未修复项见 project-status.md。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,157 @@
+.position-ladder-fields {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.position-ladder-fields__side {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.position-ladder-fields__side + .position-ladder-fields__side {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.position-ladder-fields__toggles {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.config-form.strategy-card-form .position-ladder-fields__toggles .ant-checkbox-wrapper {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.position-ladder-fields__direction {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.position-ladder-fields__direction strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.position-ladder-fields__rows {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.position-ladder-fields__row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 44px minmax(0, 1fr) minmax(0, 1.6fr) 24px;
+  align-items: center;
+  gap: 6px;
+}
+
+.position-ladder-fields__stage {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.config-form.strategy-card-form label.position-ladder-fields__amount {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.position-ladder-fields__row .unit-field {
+  width: 100%;
+  min-width: 0;
+}
+
+.position-ladder-fields__row .ant-input {
+  min-width: 0;
+  height: 28px;
+  font-size: 11px;
+}
+
+.position-ladder-fields__row .position-ladder-fields__remove.ant-btn {
+  min-width: 24px;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  color: var(--danger, #d65050);
+  font-size: 19px;
+}
+
+.position-ladder-fields__actions {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.position-ladder-fields__actions .ant-btn {
+  height: 26px;
+  min-height: 26px;
+  padding-inline: 8px;
+  border-style: dashed;
+  font-size: 11px;
+}
+
+.position-ladder-fields__actions small,
+.position-ladder-fields__hint {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.position-ladder-fields__single {
+  min-width: 0;
+  margin-left: calc(var(--strategy-label-width, 76px) + 6px);
+}
+
+.position-ladder-fields__single > .strategy-form-row__control {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+@container strategy-card-form (max-width: 390px) {
+  .position-ladder-fields__row {
+    grid-template-columns: 40px minmax(0, 1fr) 24px;
+    gap: 4px 6px;
+  }
+
+  .position-ladder-fields__row > .unit-field {
+    grid-column: 2;
+  }
+
+  .config-form.strategy-card-form label.position-ladder-fields__amount {
+    grid-column: 2;
+  }
+
+  .position-ladder-fields__remove {
+    grid-column: 3;
+    grid-row: 1 / 3;
+  }
+
+  .position-ladder-fields__stage {
+    grid-row: 1 / 3;
+  }
+}

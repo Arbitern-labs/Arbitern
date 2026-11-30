@@ -1,0 +1,55 @@
+# 系統架構
+
+本項目是 Rust 2024 Cargo workspace，使用 Domain、Ports、Engine、Adapters、Apps 六邊形邊界。架構圖 JSON/HTML 是用戶手動維護的輸入和產物；本文件是自然語言執行邊界，代碼和測試優先於舊圖。
+
+## 運行時邊界
+
+```text
+Public WS/REST ─→ Market pipeline ─→ TickStore/MarketStore
+                                      ↓ Watch
+                           HedgingRuntime + pair lock
+                                      ↓
+                          product prepare/place Adapter
+
+Private WS/REST ─→ AccountSupervisor ─→ AccountMirror ─→ Ledger/Episode consumers
+                                      ↑
+                     RepairCoordinator (333ms query / forced-fill compensation / explicit reduce)
+```
+
+Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴異步 I/O 或交易所。Ports 表達快照、私有流、歷史和執行能力。Engine 負責行情狀態、策略數學、數量和方向、訂單身份及純內存收斂。Adapters 只處理外部協議、認證、簽名、原生單位和產品生命週期。Apps 負責裝配、Supervisor、配置和停機 join。
+
+## 正常 Tick
+
+每個 Hedging Worker 訂閱兩腿行情 Watch。兩腿更新後讀取內存快照，按 source time、BBO、賬戶狀態、風險和當前信號取得精確兩腿組合鎖；Tick→place 不讀 ControlStatePort、SQLite 或日誌隊列，也不創建修復任務。SF/FF/FS/SS、FR/SR 的數量規劃在 Engine 分開實現，SF/SS 的 AB/pre-trade 與 Gate/Bitget 產品 pre-trade 通過共享執行端口進入原生 Adapter。
+
+舊雙腿 `Ready` 總 gate、Episode 放行、`single_round` 目標鎖存、固定目標/網格/Formula 自動交易和週期正常下單不屬於當前架構。執行 Future 返回後釋放組合鎖，日誌和控制面只消費後續內存/賬本事實。
+
+## 賬戶、修復和卡片
+
+AccountMirror 保存精確賬戶產品的權威倉位、餘額、風險、訂單及 pending Intent。請求可能已發出的未知單保留原 client ID；RepairCoordinator 每 333ms 掃描，發送後至少 4.8 秒查詢原 locator，不能換 ID 重發。Tick pending 超過 8 秒的 Astro 重調使用原數量和新 ID，普通最多 2 次，風險減倉最多 12 次；兩個 pending 或次數耗盡進入 stopTrade。 已取得終態的 Intent 保留爲已確認增量，直到權威倉位覆蓋：版本更新的私有流倉位幀，或一次 REST 快照——該快照須在結果確認至少一個查單間隔之後發起、請求期間該倉位 Intent 未變且數量與權威倉位一致（Binance/Aster 的 REST 倉位版本是 `updateTime`，不大於私有流事件時間，不能按版本比較覆蓋）。修復器按查單間隔重複請求快照直至覆蓋；未知訂單不受影響。
+
+修復器不按全局目標創建普通策略批次，只執行凍結的 LIQ/ADL 剩餘腿補償及明確 close-only/reduce-only。人工全平（只減倉、目標 0）優先由此 owner 獨佔執行：Tick 不再重調原開倉，兩腿獨立減倉，後臺撤查本卡原單；舊開倉 pending 不阻塞已確認持倉，未知平倉僅阻止本腿重複發單。全平期間保護卡片分賬免受延遲 reset，風險補償不能停用或重複處理同一卡片。合約真實倉位已由外部平倉歸零但分賬殘留時，僅在人工全平的掛單檢查與新 REST 空倉覈驗後，複用持久 reset 清理本卡分賬並停用；不將未歸屬成交強行分配給卡片。缺少源時間 BBO、賬戶事實、產品能力或可執行數量時保持阻塞。卡片 reset 延遲 2.5 秒，只改變賬務投影並保留真實訂單、成交、倉位、賬本和 Episode。
+
+跨賬號請求限流在內存中按 Venue/產品共享 key：Spot/Futures 爲 10/1000ms，Binance Stock 爲 2/1000ms，Gate CrossEx 共用 key。風險一次恢復可以 supersede 舊 pending 並清除 stopTrade/singleLeg；舊 ID 仍由原單查詢和賬本關聯，控制 active/update 不會清除 stopTrade。
+
+## 時鐘與行情
+
+每腿保留最近 100 個遞增交易所 source-time 樣本，按樣本間隔計算自適應 freshness 和跨腿 skew。應用啓動前 1200ms 不計算正常策略，NTP/交易所校準獨立異步啓動；聚合偏差絕對值超過 2222ms 會取消應用。NTP/HTTP 臨時失敗不僞造時鐘值，最終訂單仍受當前有效 BBO 和產品規則約束。
+
+## 生命週期與維護例外
+
+賬戶和行情管線由 Apps 統一啓動、取消和 join；停止順序先停止正常 Worker、333ms 修復器和賬戶寫入者，再等待 Future 返回。顯式「全部平倉並重置」讀取所有已配置賬戶產品的完整掛單、倉位和餘額，使用一次性 reduce-only 用例；只有全量成功並且寫入者退出後才清除本地交易狀態重啓，配置保留、策略停用。普通交易不使用該維護例外。
+
+風險和止損配置通過控制面進入共享卡片狀態；Adapter 只提供統一風險事實，不決定訂單。
+
+Gate CrossEx 查詢年齡和重查間隔使用 600ms，其餘產品爲 4.8 秒。
+
+## 卡片控制的分層
+
+Domain 的 AstroCardOptions/Checkpoint/Profit 保存配置和控制值；ControlStatePort 由 SQLite 實現定時參數消費、緩存和手工收益。Engine 保留獨立策略累計開倉均價、positionRate、單腿再平衡規劃和提醒公式。Apps 的 HTTP 適配只調用這些用例；命令在 Worker 的內存狀態中消費，持久化與通知由後臺任務負責。停用卡片繼續運行風險判斷，顯式再平衡也在普通狀態門禁之前執行。
+
+Binance Spot、Bybit Spot 與 Bybit Futures 共用無狀態協議配置的 WS RPC 傳輸實現，但每個產品實例擁有自己的連接、認證、隊列、重連和生命週期；不會共享交易運行狀態。發送後斷線返回不確定結果，不在傳輸層自動重放。Hyperliquid Adapter 每次提交讀取實時 mids，再應用源 10% IOC 保護價；不把策略時刻 BBO 作爲重調的永久基準。
+
+LIQ/ADL 的源 Fill、卡片分配與補償命令分別由 Domain 事實、Engine 內存規劃和 Apps 掃描器承載。真實分配寫入不可變賬本並進入 Episode 審計；補償不從 Tick 發起。卡片後臺持久化與查詢掃描並行，二者在同一所有者取消後 join，慢 SQLite 不延遲查單。
+
+全局風險使用獨立 ControlState 配置，Engine 在內存緩存跨卡成本並統一計算有效閾值。整點資金費由 `AstroFundingRuntime` 擁有快照、重試和持久化生命週期，Engine 只負責選腿與估算公式，MarketDataAdapter 只解析各交易所歷史 rate/mark。一次性查詢複用既有 Pipeline 工廠，不啓動新行情管線。資金費快照和估算收益屬於可清理投影，真實資金費賬本不使用這些估值。Application 在清庫前 join 估算任務。

@@ -1,0 +1,349 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Hummingbot Runtime Architecture",
+    "subtitle": "master @ 2bfaccc · control, strategy, execution, connectors, and state",
+    "output": "hummingbot-runtime.html",
+    "quality_profile": "standard",
+    "views": [
+      {
+        "id": "control-and-boot",
+        "label": "01 / Control and boot",
+        "focus": ["operator", "control", "config", "application", "trading_core"],
+        "note": "See how interactive, scripted, and remote control surfaces converge on one application and trading core."
+      },
+      {
+        "id": "v2-decision-loop",
+        "label": "02 / V2 decision loop",
+        "focus": ["clock", "strategy", "market_data", "orchestrator", "connectors"],
+        "note": "Follow ticks and normalized market data into controller decisions, executor actions, and orders."
+      },
+      {
+        "id": "venue-and-state",
+        "label": "03 / Venues and state",
+        "focus": ["connectors", "local_state", "cex", "gateway", "chains"],
+        "note": "Compare direct CEX REST/WebSocket access with the Gateway-mediated DEX path and local persistence."
+      }
+    ],
+    "viewBox": [1780, 980]
+  },
+  "components": [
+    {
+      "id": "operator",
+      "type": "external",
+      "label": "Operator / Agent",
+      "sublabel": "human or automation",
+      "pos": [30, 360],
+      "size": [140, 66]
+    },
+    {
+      "id": "control",
+      "type": "frontend",
+      "label": "Control Surfaces",
+      "sublabel": "TUI · hbot CLI · MQTT",
+      "pos": [225, 360],
+      "size": [160, 66],
+      "tag": "one bot / install"
+    },
+    {
+      "id": "config",
+      "type": "security",
+      "label": "Config + Secrets",
+      "sublabel": "YAML · encrypted keys",
+      "pos": [430, 125],
+      "size": [160, 66]
+    },
+    {
+      "id": "application",
+      "type": "backend",
+      "label": "HummingbotApplication",
+      "sublabel": "commands · UI/headless",
+      "pos": [430, 360],
+      "size": [175, 66]
+    },
+    {
+      "id": "trading_core",
+      "type": "backend",
+      "label": "TradingCore",
+      "sublabel": "lifecycle · connectors",
+      "pos": [665, 360],
+      "size": [160, 66]
+    },
+    {
+      "id": "clock",
+      "type": "messagebus",
+      "label": "Clock + PubSub",
+      "sublabel": "ticks · market events",
+      "pos": [675, 125],
+      "size": [150, 66],
+      "tag": "Python + Cython"
+    },
+    {
+      "id": "strategy",
+      "type": "backend",
+      "label": "Strategy Layer",
+      "sublabel": "V1 · scripts · V2 controllers",
+      "pos": [900, 360],
+      "size": [180, 66]
+    },
+    {
+      "id": "market_data",
+      "type": "messagebus",
+      "label": "MarketDataProvider",
+      "sublabel": "books · candles · rates",
+      "pos": [920, 590],
+      "size": [170, 66]
+    },
+    {
+      "id": "orchestrator",
+      "type": "backend",
+      "label": "Executor Orchestrator",
+      "sublabel": "actions → typed executors",
+      "pos": [1140, 360],
+      "size": [185, 66]
+    },
+    {
+      "id": "connectors",
+      "type": "backend",
+      "label": "Connector Adapters",
+      "sublabel": "CEX · perp · paper · Gateway",
+      "pos": [1385, 360],
+      "size": [185, 66]
+    },
+    {
+      "id": "local_state",
+      "type": "database",
+      "label": "Local State",
+      "sublabel": "SQLite · logs · run files",
+      "pos": [1155, 125],
+      "size": [165, 66],
+      "tag": "MarketsRecorder"
+    },
+    {
+      "id": "cex",
+      "type": "external",
+      "label": "CEX APIs",
+      "sublabel": "REST + WebSocket",
+      "pos": [1605, 235],
+      "size": [140, 66]
+    },
+    {
+      "id": "gateway",
+      "type": "external",
+      "label": "Gateway Service",
+      "sublabel": "HTTP(S) DEX middleware",
+      "pos": [1605, 470],
+      "size": [140, 66]
+    },
+    {
+      "id": "chains",
+      "type": "external",
+      "label": "DEX / Chains",
+      "sublabel": "swap · AMM · CLMM",
+      "pos": [1605, 645],
+      "size": [140, 66]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Hummingbot installation / Python process boundary",
+      "wraps": ["control", "config", "application", "trading_core", "clock", "strategy", "market_data", "orchestrator", "connectors", "local_state"]
+    },
+    {
+      "kind": "region",
+      "label": "External trading systems",
+      "wraps": ["cex", "gateway", "chains"],
+      "pad": 20
+    }
+  ],
+  "connections": [
+    {
+      "id": "operator-control",
+      "from": "operator",
+      "to": "control",
+      "label": "commands",
+      "variant": "emphasis",
+      "route": "straight"
+    },
+    {
+      "id": "control-application",
+      "from": "control",
+      "to": "application",
+      "variant": "emphasis",
+      "route": "straight"
+    },
+    {
+      "id": "config-application",
+      "from": "config",
+      "to": "application",
+      "label": "bootstrap",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "orthogonal-v",
+      "labelAt": [554, 205]
+    },
+    {
+      "id": "application-core",
+      "from": "application",
+      "to": "trading_core",
+      "variant": "emphasis",
+      "route": "straight"
+    },
+    {
+      "id": "core-clock",
+      "from": "trading_core",
+      "to": "clock",
+      "label": "owns lifecycle",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "route": "orthogonal-v",
+      "labelDx": 48
+    },
+    {
+      "id": "core-strategy",
+      "from": "trading_core",
+      "to": "strategy",
+      "label": "load + start",
+      "variant": "emphasis",
+      "route": "straight"
+    },
+    {
+      "id": "clock-strategy",
+      "from": "clock",
+      "to": "strategy",
+      "label": "ticks",
+      "variant": "dashed",
+      "fromSide": "right",
+      "toSide": "top",
+      "route": "orthogonal-h",
+      "labelAt": [865, 170]
+    },
+    {
+      "id": "marketdata-strategy",
+      "from": "market_data",
+      "to": "strategy",
+      "label": "normalized views",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "route": "orthogonal-v",
+      "labelDx": 58
+    },
+    {
+      "id": "strategy-orchestrator",
+      "from": "strategy",
+      "to": "orchestrator",
+      "label": "executor actions",
+      "variant": "emphasis",
+      "route": "straight",
+      "labelAt": [1110, 440]
+    },
+    {
+      "id": "orchestrator-connectors",
+      "from": "orchestrator",
+      "to": "connectors",
+      "label": "orders / cancels",
+      "variant": "emphasis",
+      "route": "straight",
+      "labelAt": [1355, 440]
+    },
+    {
+      "id": "connectors-marketdata",
+      "from": "connectors",
+      "to": "market_data",
+      "label": "books · balances · fills",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "right",
+      "via": [[1477, 620], [1135, 620]],
+      "labelAt": [1345, 620]
+    },
+    {
+      "id": "connectors-state",
+      "from": "connectors",
+      "to": "local_state",
+      "label": "orders + trades",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "right",
+      "via": [[1477, 245], [1365, 245], [1365, 158]],
+      "labelAt": [1420, 245]
+    },
+    {
+      "id": "orchestrator-state",
+      "from": "orchestrator",
+      "to": "local_state",
+      "label": "executors + positions",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "route": "orthogonal-v",
+      "labelAt": [1288, 270]
+    },
+    {
+      "id": "connectors-cex",
+      "from": "connectors",
+      "to": "cex",
+      "label": "REST / WS",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "route": "orthogonal-h",
+      "labelAt": [1570, 300]
+    },
+    {
+      "id": "connectors-gateway",
+      "from": "connectors",
+      "to": "gateway",
+      "label": "HTTP(S)",
+      "variant": "security",
+      "fromSide": "right",
+      "toSide": "left",
+      "route": "orthogonal-h",
+      "labelAt": [1570, 455]
+    },
+    {
+      "id": "gateway-chains",
+      "from": "gateway",
+      "to": "chains",
+      "label": "transactions",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "straight",
+      "labelAt": [1721, 550]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Runtime Core",
+      "items": [
+        "HummingbotApplication exposes UI/headless command handling",
+        "TradingCore owns connectors, strategy lifecycle, clock, recorder, and graceful shutdown",
+        "Clock ticks connectors and strategies; PubSub carries market/order events"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Strategy V2 Loop",
+      "items": [
+        "Controllers read MarketDataProvider and emit typed executor actions",
+        "ExecutorOrchestrator runs position, grid, DCA, arbitrage, TWAP, XEMM, order, and LP executors",
+        "Executors place and manage orders through the strategy's connector-facing API"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Integration Boundaries",
+      "items": [
+        "CEX and perpetual connectors talk directly over REST and WebSocket",
+        "DEX swaps and liquidity operations pass through the separate Gateway service",
+        "MarketsRecorder persists fills, orders, controllers, executors, and positions"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,561 @@
+/* 新工作台样式（方案 I）：只作用于 .wb 根节点，不影响旧控制台与 antd 组件。
+   文字不分主次，统一主文字色；层次靠字号、字重与留白。 */
+.wb,.wb-vars{
+  --font-ui:"IBM Plex Sans","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --font-num:"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --bg:#0a0c0f;--panel:#111418;--panel-2:#171b20;--raise:#1c2128;
+  --line:#21262d;--line-2:#2e353e;
+  --text:#d9dfe7;
+  --accent:#4fd1e8;--accent-weak:rgba(79,209,232,.12);--on-accent:#04232b;
+  --exit:#ad97ff;--exit-weak:rgba(173,151,255,.14);
+  --up:#2fcf8b;--up-weak:rgba(47,207,139,.13);
+  --down:#ff5d64;--down-weak:rgba(255,93,100,.13);
+  --warn:#f0b43c;--warn-weak:rgba(240,180,60,.13);
+  --zone-entry:rgba(79,209,232,.055);--zone-exit:rgba(173,151,255,.06);
+  --shadow:0 18px 50px rgba(0,0,0,.45);
+  color-scheme:dark;
+}
+.wb{
+  --term-h:250px;
+  position:fixed;inset:0;display:grid;grid-template-rows:40px minmax(0,1fr) 4px var(--term-h) 24px;
+  background:var(--bg);color:var(--text);font:13px/1.45 var(--font-ui);-webkit-font-smoothing:antialiased;overflow:hidden;
+}
+.wb[data-theme=light],.wb-vars[data-theme=light]{
+  --bg:#e9ecf0;--panel:#fff;--panel-2:#f5f6f8;--raise:#fff;--line:#e3e6eb;--line-2:#d2d7de;--text:#13171c;
+  --accent:#0a8fb0;--accent-weak:rgba(10,143,176,.10);--on-accent:#fff;--exit:#6a4fd6;--exit-weak:rgba(106,79,214,.10);
+  --up:#0d9a60;--up-weak:rgba(13,154,96,.10);--down:#d3333b;--down-weak:rgba(211,51,59,.09);--warn:#b07400;--warn-weak:rgba(176,116,0,.10);
+  --zone-entry:rgba(10,143,176,.05);--zone-exit:rgba(106,79,214,.05);--shadow:0 18px 50px rgba(20,24,29,.18);
+  color-scheme:light;
+}
+.wb *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
+.wb button,.wb input,.wb select{font:inherit;color:inherit}
+.wb .num{font-family:var(--font-num);font-variant-numeric:tabular-nums}
+.wb .up{color:var(--up)}.wb .down{color:var(--down)}.wb .warn{color:var(--warn)}.wb .acc{color:var(--accent)}.wb .exi{color:var(--exit)}
+.wb.term-min{grid-template-rows:40px minmax(0,1fr) 4px 31px 24px}
+.wb.page-full{grid-template-rows:40px minmax(0,1fr) 24px}
+/* 设置、机会页不显示底部面板；面板在 .wbp（display:contents）里，所以不用子选择器 */
+.wb.page-full>.wb-split-h,.wb.page-full .terminal{display:none}
+
+/* 按钮与输入 */
+.wb .btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);cursor:pointer;font-size:12.5px;white-space:nowrap}
+.wb .btn:hover{border-color:color-mix(in srgb,var(--text) 40%,transparent)}
+.wb .btn:disabled{opacity:.42;cursor:not-allowed}
+.wb .btn.sm{height:24px;padding:0 8px;font-size:12px}
+.wb .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:500}
+.wb .btn.ghost{background:transparent;border-color:transparent}
+.wb .btn.ghost:hover{background:var(--panel-2)}
+.wb .btn.danger{color:var(--down);border-color:var(--down-weak);background:transparent}
+.wb .btn.danger:hover{background:var(--down-weak)}
+.wb .btn.edit{color:var(--accent);border-color:var(--accent);background:var(--accent-weak);font-weight:500}
+.wb .btn.edit:hover{background:var(--accent);color:var(--on-accent)}
+.wb .search{height:26px;width:180px;padding:0 9px;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);outline:none}
+.wb .search:focus{border-color:var(--accent)}
+.wb .seg{display:inline-flex;border:1px solid var(--line-2);border-radius:4px;overflow:hidden}
+.wb .seg button{height:22px;padding:0 8px;border:0;border-right:1px solid var(--line);background:transparent;cursor:pointer;font-size:12px}
+.wb .seg button:last-child{border-right:0}
+.wb .seg button.on{background:var(--accent-weak);color:var(--accent);font-weight:500}
+.wb .pill{display:inline-block;font-size:11px;line-height:16px;padding:0 5px;border-radius:3px;border:1px solid var(--line-2);white-space:nowrap}
+.wb .pill.ok{color:var(--up);border-color:var(--up-weak)}.wb .pill.warn{color:var(--warn);border-color:var(--warn-weak)}.wb .pill.err{color:var(--down);border-color:var(--down-weak)}.wb .pill.info{color:var(--accent);border-color:var(--accent-weak)}
+.wb .legtag{font-family:var(--font-num);font-size:11px;padding:0 5px;border-radius:3px;line-height:17px;display:inline-block}
+.wb .legtag.a{color:var(--up);background:var(--up-weak)}.wb .legtag.b{color:var(--down);background:var(--down-weak)}
+.wb .tgl{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px 0 4px;border:1px solid var(--line-2);border-radius:11px;background:transparent;cursor:pointer;font-size:12px}
+.wb .tgl i{width:22px;height:14px;border-radius:7px;background:var(--line-2);position:relative}
+.wb .tgl i::after{content:"";position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:var(--text);transition:transform .15s}
+.wb .tgl.on{color:var(--up);border-color:var(--up-weak)}
+.wb .tgl.on i{background:var(--up-weak)}
+.wb .tgl.on i::after{transform:translateX(8px);background:var(--up)}
+.wb .tgl.mini{height:20px;padding:0 7px 0 3px;font-size:11px}
+.wb .tgl.mini i{width:20px;height:12px}.wb .tgl.mini i::after{width:8px;height:8px}
+.wb .tgl:disabled{opacity:.42;cursor:not-allowed}
+.wb .spin{width:9px;height:9px;border-radius:50%;border:1.5px solid currentColor;border-right-color:transparent;animation:wbspin .8s linear infinite}
+@keyframes wbspin{to{transform:rotate(360deg)}}
+
+/* 顶栏 */
+.wb-top{display:flex;align-items:center;gap:14px;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+.wb-brand{display:flex;align-items:center;gap:8px;font-weight:600;letter-spacing:.02em}
+.wb-brand i{width:14px;height:10px;border-radius:2px;background:linear-gradient(90deg,var(--accent) 50%,var(--exit) 50%)}
+.wb-pages{display:flex;align-self:stretch}
+.wb-pages button{position:relative;border:0;background:none;cursor:pointer;padding:0 10px;font-size:13px;display:inline-flex;align-items:center;gap:6px}
+.wb-pages button.on{font-weight:600}
+.wb-pages button.on::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;background:var(--accent)}
+.wb-pages .n{font-family:var(--font-num);font-size:10.5px;font-weight:400}
+.wb-top .sp{flex:1}
+.wb-conn{display:inline-flex;align-items:center;gap:6px;font-size:12px}
+.wb-conn i{width:7px;height:7px;border-radius:50%;background:var(--warn)}
+.wb-conn.online i{background:var(--up)}.wb-conn.offline i{background:var(--down)}
+
+/* 自选页：卡片区 + 详情三栏 */
+.wb-main{display:grid;grid-template-columns:minmax(0,1fr);min-height:0;min-width:0}
+.wb-main.has-detail{grid-template-columns:var(--cards-w,600px) 4px minmax(0,1fr) 300px}
+.wb-pane{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--panel)}
+.wb-cards{background:var(--bg)}
+.wb-split-v{background:var(--line);cursor:col-resize}
+.wb-split-h{background:var(--line);cursor:row-resize}
+.wb-sum{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:9px 14px;background:var(--panel);border-bottom:1px solid var(--line);font-size:12.5px}
+.wb-sum .it{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.wb-sum b{font-weight:500}
+.wb-sum .sep{width:1px;height:14px;background:var(--line-2)}
+.wb-sum .ib{border:1px solid transparent;background:none;border-radius:4px;padding:2px 6px;margin:-2px -6px;cursor:pointer}
+.wb-sum .ib:hover{border-color:var(--line-2)}
+.wb-sum .hot b{color:var(--down)}
+.wb-main.has-detail .wb-sum{gap:4px 12px;font-size:12px}
+.wb-main.has-detail .wb-sum .sep,.wb-main.has-detail .wb-tool .arrange{display:none}
+.wb-tool{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:7px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+.wb-tool .grp{display:flex;align-items:center;gap:6px;font-size:12px}
+.wb-tool .search{margin-left:auto}
+.wb-main.has-detail .wb-tool .search{margin-left:0;flex:1;min-width:90px;width:auto}
+.wb-grid{flex:1;overflow:auto;padding:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,268px),1fr));gap:8px;align-content:start}
+.wb-grid.dense{grid-template-columns:repeat(auto-fill,minmax(min(100%,212px),1fr));gap:6px}
+.wb-main.has-detail .wb-grid{grid-template-columns:repeat(auto-fill,var(--card-w,268px));justify-content:start}
+.wb-empty{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;gap:8px;padding:60px 20px;text-align:center}
+.wb-empty b{font-size:15px}
+
+/* 卡片 */
+.wb-card{position:relative;display:flex;flex-direction:column;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:6px;cursor:pointer;outline:none;transition:border-color .12s}
+.wb-card:hover{border-color:var(--line-2)}
+.wb-card:focus-visible,.wb-card.sel{border-color:var(--accent)}
+.wb-card.sel{box-shadow:inset 0 0 0 1px var(--accent)}
+.wb-card.err{border-color:var(--down)}
+.wb-card.dragging{opacity:.35}
+.wb-card.drop-before{box-shadow:-3px 0 0 0 var(--accent)}.wb-card.drop-after{box-shadow:3px 0 0 0 var(--accent)}
+.wb-card .ch{display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 6px 4px 9px;border-bottom:1px solid var(--line)}
+.wb-card .cname{display:flex;align-items:baseline;gap:6px;flex:1;min-width:0}
+.wb-card .cname b{font-weight:600;font-size:13px;white-space:nowrap}
+.wb-card .cname span{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-card .tag{font-size:10.5px;padding:0 4px;border:1px solid var(--line-2);border-radius:3px}
+.wb-card .ctop{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 10px 8px}
+.wb-card .ctop .v{font-family:var(--font-num);font-size:22px;line-height:1.1;letter-spacing:-.02em;white-space:nowrap;flex:none}
+.wb-card .ctop .cs{min-width:0;overflow:hidden}
+.wb-card .ctop .cs .th,.wb-card .ctop .cs .st{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wb-card .ctop .v.acc{color:var(--accent)}.wb-card .ctop .v.exi{color:var(--exit)}
+.wb-card .ctop .cv{display:flex;flex-direction:column;gap:2px;flex:none}
+.wb-card .ctop .cv .v{font-size:18px}
+.wb-card .ctop .cv .v i{font-style:normal;font-family:inherit;font-size:11px;opacity:.6;margin-right:6px;letter-spacing:0}
+.wb-card .cs{display:flex;flex-direction:column;align-items:flex-end;gap:3px;min-width:0;text-align:right}
+.wb-card .st{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.wb-card .st.acc{color:var(--accent)}.wb-card .st.exi{color:var(--exit)}.wb-card .st.err{color:var(--down)}.wb-card .st.warn{color:var(--warn)}.wb-card .st.info{color:var(--accent)}
+.wb-card .th{font-family:var(--font-num);font-size:11.5px;white-space:nowrap}
+.wb-legs{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);gap:3px 10px;padding:6px 9px 7px;border-top:1px solid var(--line);font-size:11.5px;align-items:baseline}
+.wb-legs .k{font-size:11px;white-space:nowrap}
+.wb-legs .c{font-family:var(--font-num);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-legs .c i{font-style:normal;font-size:10.5px}
+.wb-legs .h{font-family:var(--font-ui);font-size:11px}
+.wb-legs .c.h{display:flex;align-items:center;justify-content:flex-end;gap:4px}
+.wb-legs .c.h .legtag{font-size:10px;line-height:15px;padding:0 4px}
+.wb-legs .c.warn{color:var(--warn)}
+.wb-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--line)}
+.wb-kv>div{display:flex;flex-direction:column;gap:1px;padding:3px 9px;font-size:11.5px;min-width:0}
+.wb-kv>div:not(.pnl):not(:last-child){border-right:1px solid var(--line)}
+.wb-kv .k{font-size:11px;white-space:nowrap}
+.wb-kv .v{font-family:var(--font-num);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 盈亏单独占一整行并放大，是卡片上最先看的数字 */
+.wb-kv>.pnl{grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:baseline;padding:5px 9px;border-bottom:1px solid var(--line)}
+.wb-kv>.pnl .k{font-size:12px}
+.wb-kv>.pnl .v{font-size:19px;font-weight:600;line-height:1.2}
+.wb-kv>.pnl .v i{font-size:11px;font-weight:400;font-style:normal;color:var(--text-2)}
+.wb-card .alert{display:flex;gap:6px;padding:4px 9px;border-top:1px solid var(--line);font-size:11px}
+.wb-card .alert.err{color:var(--down)}.wb-card .alert.warn{color:var(--warn)}
+.wb-grid.dense .wb-legs,.wb-grid.dense .wb-kv,.wb-grid.dense .ctop .th{display:none}
+.wb-grid.dense .ctop .v{font-size:15px}
+.wb-add{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;min-height:150px;border:1px dashed var(--line-2);border-radius:6px;background:transparent;cursor:pointer;padding:14px;text-align:center}
+.wb-add:hover{border-color:var(--accent)}
+.wb-add .plus{font-size:22px;line-height:1;color:var(--accent)}
+.wb-add small{font-size:11px}
+
+/* 卡片一键开仓 / 清仓与确认面板 */
+.wb-acts{position:relative;display:grid;grid-template-columns:1fr 1fr;margin-top:auto;border-top:1px solid var(--line)}
+.wb-acts .slot{display:flex;min-width:0}
+.wb-acts .slot+.slot{border-left:1px solid var(--line)}
+.wb-acts .act{flex:1;min-width:0;height:30px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 8px;border:0;background:transparent;font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .12s}
+.wb-acts .slot:first-child .act{border-radius:0 0 0 5px}.wb-acts .slot:nth-child(2) .act{border-radius:0 0 5px 0}
+.wb-acts .act small{font-family:var(--font-num);font-size:11px;font-weight:400}
+.wb-acts .act.open{color:var(--accent)}.wb-acts .act.open:hover:not(:disabled){background:var(--accent-weak)}
+.wb-acts .act.close{color:var(--down)}.wb-acts .act.close:hover:not(:disabled){background:var(--down-weak)}
+.wb-acts .act:disabled{color:var(--text);opacity:.28;cursor:not-allowed}
+.wb-conf{position:absolute;left:-1px;right:-1px;bottom:-1px;z-index:3;display:flex;flex-direction:column;gap:5px;padding:10px;background:var(--raise);border:1px solid var(--line-2);border-radius:0 0 6px 6px;box-shadow:0 -12px 28px rgba(0,0,0,.4);cursor:default;animation:wbup .14s ease-out}
+.wb-conf::before{content:"";position:absolute;left:0;right:0;top:0;height:2px}
+.wb-conf.open::before{background:var(--accent)}.wb-conf.close::before{background:var(--down)}
+@keyframes wbup{from{transform:translateY(8px);opacity:0}}
+.wb-conf .ct{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:2px}
+.wb-conf .ct b{font-size:13px;font-weight:600;white-space:nowrap}
+.wb-conf .ct span{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-conf .cl{display:grid;grid-template-columns:auto auto auto minmax(0,1fr);align-items:center;gap:6px;font-size:12px}
+.wb-conf .cl .cv{text-align:right;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-conf .cb{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:5px}
+.wb-conf .cb .btn{justify-content:center;height:28px}
+.wb-conf.open .go{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.wb-conf.close .go{background:var(--down);border-color:var(--down);color:#fff}
+.wb-conf .timer{position:absolute;left:0;right:0;bottom:0;height:2px;opacity:.6;transform-origin:left;animation:wbtimer 5s linear forwards}
+.wb-conf.open .timer{background:var(--accent)}.wb-conf.close .timer{background:var(--down)}
+@keyframes wbtimer{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+.wb-grid.dense .wb-acts .act{height:26px;font-size:12px}.wb-grid.dense .wb-acts .act small{display:none}
+
+/* 详情中栏 */
+.wb-chead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:7px 12px;border-bottom:1px solid var(--line)}
+.wb-chead .sym{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;flex-wrap:wrap}
+.wb-chead .tools{margin-left:auto;display:flex;gap:8px;align-items:center}
+.wb-quote{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:1px;background:var(--line);border-bottom:1px solid var(--line);flex:none}
+.wb-quote .q{display:flex;flex-direction:column;padding:5px 12px;background:var(--panel);min-width:0}
+.wb-quote .k{font-size:11px;white-space:nowrap}
+.wb-quote .v{font-family:var(--font-num);font-size:15px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-quote .q:first-child .v{font-size:17px}
+.wb-quote .s{font-family:var(--font-num);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-round{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;padding:7px 12px;border-bottom:1px solid var(--line);background:var(--panel);flex:none}
+.wb-round .pnl{display:flex;flex-direction:column;min-width:112px;padding-right:16px;margin-right:16px;border-right:1px solid var(--line)}
+.wb-round .pnl .k{font-size:11px}
+.wb-round .pnl .v{font-family:var(--font-num);font-size:22px;line-height:1.2;letter-spacing:-.02em;white-space:nowrap}
+.wb-round .pkv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px 16px;font-size:12px;min-width:0}
+.wb-round .pkv>div{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-width:0}
+.wb-round .pkv>.full{grid-column:1/-1;justify-content:flex-start;gap:10px}
+.wb-round .pkv .k{font-size:11px;white-space:nowrap}
+.wb-round .pkv .v{font-family:var(--font-num);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-round .pkv>.full .v{white-space:normal;display:flex;flex-wrap:wrap;gap:2px 16px}
+/* 回合盈亏与价差一览：常规宽度下挂在右栏顶部，中栏整块留给价差图；右栏在 860px 以下隐藏，那时由中栏顶部那份接手 */
+.wb-stats{flex:none;min-width:0}
+.wb-stats--center{display:none}
+/* 价差一览：中位是主数字，入场 / 出场 / 距触发 / 资金费率差只用小字跟在下面 */
+.wb-px{flex:none;min-width:0;padding:6px 12px 7px;background:var(--panel);border-bottom:1px solid var(--line)}
+.wb-px .mid{display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0}
+.wb-px .mid .k{font-size:11px;white-space:nowrap}
+.wb-px .mid .v{font-family:var(--font-num);font-size:20px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-px .sub{display:grid;grid-template-columns:minmax(0,1fr);margin-top:2px}
+.wb-px .sub>div{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:11.5px;line-height:1.6}
+.wb-px .sub .k{font-size:11px;white-space:nowrap;opacity:.85}
+.wb-px .sub .v{font-family:var(--font-num);white-space:nowrap}
+.wb-px .sub .s{margin-left:auto;font-family:var(--font-num);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.7}
+.wb .wb-px .v.mute{opacity:.5}
+/* 右栏里的盈亏条：竖排一行一项，盈亏在最上面 */
+.wb-side .wb-stats .wb-round{grid-template-columns:minmax(0,1fr);align-items:stretch;row-gap:6px;padding:8px 12px}
+.wb-side .wb-stats .wb-round .pnl{flex-direction:row;align-items:baseline;justify-content:space-between;gap:10px;min-width:0;padding:0 0 6px;margin:0;border-right:0;border-bottom:1px solid var(--line)}
+.wb-side .wb-stats .wb-round .pnl .v{font-size:18px}
+.wb-side .wb-stats .wb-round .pkv{grid-template-columns:minmax(0,1fr);gap:3px}
+.wb-side .wb-stats .wb-round .pkv>.full{flex-direction:column;align-items:flex-start;gap:2px}
+/* 只看行情的报价仍是格子条：3 格时头一格占满，A、B 盘口价并排 */
+.wb-side .wb-stats .wb-quote{grid-template-columns:repeat(2,minmax(0,1fr))}
+.wb-side .wb-stats .wb-quote .q{padding:5px 10px}
+.wb-side .wb-stats .wb-quote .q:first-child{grid-column:1/-1}
+.wb-side .wb-stats .wb-quote .q:first-child .v{font-size:16px}
+/* 窄屏中栏那份：宽度够，小字排成两列 */
+.wb-stats--center .wb-px .sub{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px}
+.wb-cbody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.wb-sec{padding:8px 12px;border-bottom:1px solid var(--line)}
+.wb-sec.chart{flex:1 1 auto;display:flex;flex-direction:column;padding:6px 6px 4px;min-height:300px}
+.wb-sh{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;letter-spacing:.06em;margin-bottom:6px;min-height:20px}
+.wb-chart{position:relative;flex:1;min-height:280px}
+.wb-chart .lw{position:absolute;inset:0}
+.wb-ind{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:0 6px 4px;font-size:11.5px;color:var(--text-2,var(--text))}
+.wb-ind .it{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.wb-ind label{display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;white-space:nowrap}
+.wb-ind input{margin:0;accent-color:var(--accent)}
+.wb-ind .v{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px;color:var(--text)}
+.wb-ind .v .k{margin-left:6px;opacity:.7}
+.wb-ind .since{margin-left:auto;opacity:.6;white-space:nowrap}
+.wb-ind .nohist{display:inline-flex;align-items:center;gap:4px;color:var(--warn,var(--text-2,var(--text)));opacity:.85;white-space:nowrap}
+.wb-chart .note{position:absolute;left:8px;top:4px;font-size:11px;opacity:.75;pointer-events:none;z-index:2}
+.wb-chart .empty{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;pointer-events:none;z-index:2;background:var(--panel)}
+.wb-chart .tip{position:absolute;pointer-events:none;display:none;padding:5px 8px;background:var(--raise);border:1px solid var(--line-2);border-radius:4px;font-size:11.5px;white-space:nowrap;box-shadow:var(--shadow);z-index:2}
+.wb-chart .tip.hover{font-family:var(--font-num);line-height:19px}
+.wb-chart .tip.hover .h{opacity:.7}
+.wb-chart .tip.hover .k{display:inline-block;min-width:4.5em;opacity:.7}
+.wb-table{width:100%;border-collapse:collapse;font-size:12px}
+.wb-table th{font-weight:400;font-size:11px;text-align:left;padding:0 8px;height:24px;border-bottom:1px solid var(--line);white-space:nowrap;position:sticky;top:0;background:var(--panel)}
+.wb-table td{padding:0 8px;height:26px;border-bottom:1px solid var(--line);white-space:nowrap}
+.wb-table .r{text-align:right}
+.wb-table tr.grp td{background:var(--panel-2)}
+
+/* 详情右栏 */
+.wb-side{border-left:1px solid var(--line)}
+.wb-side .head{display:flex;align-items:center;justify-content:space-between;gap:8px;height:38px;padding:0 10px 0 14px;border-bottom:1px solid var(--line);flex:none}
+.wb-side .head span{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-side .scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column}
+.wb-side .wb-sec{padding:12px 14px;flex:none;min-width:0}
+.wb-side .recs{flex:1 1 auto;min-height:150px;overflow:auto;border-bottom:0}
+.st-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-bottom:12px}
+.st-head b{font-size:13px;font-weight:600;margin-right:auto}
+.st-lines{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.st-lines>div{display:flex;flex-direction:column;gap:2px;padding:7px 10px;background:var(--panel-2)}
+.st-lines span{font-size:11.5px}
+.st-lines b{font-family:var(--font-num);font-size:16px;font-weight:500}
+.st-lines small{font-family:var(--font-num);font-size:11.5px;color:var(--text-2)}
+.st-rows{margin-top:10px;border-top:1px solid var(--line)}
+.st-rows>div{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:12.5px}
+.st-rows>div>span{flex:none}
+.st-rows b{font-family:var(--font-num);font-weight:400;text-align:right;overflow-wrap:anywhere;min-width:0}
+.st-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px}
+.st-tags span{font-size:11px;line-height:18px;padding:0 6px;border:1px solid var(--line-2);border-radius:3px}
+.st-oc{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 10px;border:1px solid var(--accent);border-radius:4px;background:var(--accent-weak);font-size:12.5px}
+.st-close{width:100%;justify-content:center;margin-top:12px;height:30px!important;border-color:var(--down)!important}
+.negtag{font-style:normal;font-size:10.5px;line-height:15px;margin-left:6px;padding:0 5px;border-radius:3px;border:1px solid var(--warn);color:var(--warn)}
+.pnote{font-size:12px;line-height:1.5}
+.sdirty{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;padding:8px 10px;border:1px solid var(--warn);border-radius:4px;background:var(--warn-weak);font-size:12px}
+.sdirty .sp{flex:1}
+.rec-row{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:7px;align-items:center;font-size:12px;padding:4px 0;border-bottom:1px solid var(--line)}
+.rec-row>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-side .errs{flex:none;max-height:40%;overflow:auto;border-top:1px solid var(--line)}
+.errcount{margin-left:6px;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:8px;border:1px solid var(--line-2)}
+.errcount.live{border-color:var(--down);color:var(--down)}
+.err-row{padding:5px 0 6px;border-bottom:1px solid var(--line);font-size:12px}
+.err-row .meta{display:flex;justify-content:space-between;gap:8px;font-size:11px;opacity:.75}
+.err-row .txt{margin-top:2px;line-height:1.45;overflow-wrap:anywhere}
+.err-row.live .txt{color:var(--down)}
+
+/* 底部面板与状态栏 */
+.wb.term-min .wb-status{display:flex;align-items:center;gap:14px;padding:0 10px;background:var(--panel);border-top:1px solid var(--line);font-size:11.5px;white-space:nowrap;overflow:hidden}
+.wb-status .lat{display:inline-flex;align-items:center;gap:5px}
+.wb-status .lat i{width:6px;height:6px;border-radius:50%;background:var(--up)}
+.wb-status .lat.bad i{background:var(--down)}
+.wb-status .sp{flex:1}
+
+/* 整页：机会、设置 */
+.wb-page{min-height:0;overflow:auto;background:var(--bg)}
+.wb-page-legacy{padding:16px 20px}
+
+@media (max-width:860px){
+  .wb{grid-template-rows:44px minmax(0,1fr) 24px}
+  .wb>.wb-split-h,.wb .terminal{display:none}
+  .wb-main.has-detail{grid-template-columns:minmax(0,1fr)}
+  .wb-main.has-detail>.wb-cards,.wb-main.has-detail>.wb-split-v{display:none}
+  .wb-main.has-detail>.wb-side{display:none}
+  .wb-stats--center{display:block}
+  .wb-sec.chart{min-height:220px}
+  .wb-chart{min-height:200px}
+  .wb-grid,.wb-grid.dense{grid-template-columns:minmax(0,1fr)}
+}
+
+/* 策略窗口（antd Modal 渲染在 body 下，使用 .wb-vars 取得同一套设计变量） */
+.workspace-modal.workspace-modal--strategy-form.workspace-modal--strategy-window .ant-modal{width:min(1080px,calc(100vw - 48px))!important;max-width:none!important}
+.wb-editor{display:grid;grid-template-columns:minmax(0,1fr) 520px;min-height:min(78vh,720px);max-height:86vh;color:var(--text);font-family:var(--font-ui)}
+.wb-editor.create{grid-template-columns:minmax(0,1fr)}
+.wb-editor-chart{display:flex;flex-direction:column;min-width:0;min-height:0;padding:14px 12px 10px 16px;border-right:1px solid var(--line);background:var(--bg)}
+.wb-editor-chart .wb-sh{font-size:13px;font-weight:600;letter-spacing:0}
+.wb-editor-quote{display:flex;flex-wrap:wrap;gap:6px 18px;margin:2px 0 10px;font-size:12.5px}
+.wb-editor-quote b{font-weight:500}
+.wb-editor-canvas{flex:1;min-height:260px;display:flex}
+.wb-editor-form{min-width:0;min-height:0;overflow:auto}
+@media (max-width:860px){.wb-editor{grid-template-columns:minmax(0,1fr)}.wb-editor-chart{display:none}}
+
+/* 提示 */
+.wb-toasts{position:fixed;right:14px;bottom:34px;z-index:60;display:flex;flex-direction:column;gap:6px;align-items:flex-end;pointer-events:none}
+.wb-toast{padding:7px 12px;border-radius:4px;background:var(--raise);border:1px solid var(--line-2);box-shadow:var(--shadow);font-size:12.5px;animation:wbup .16s ease-out}
+.wb-toast.ok{border-color:var(--up)}.wb-toast.err{border-color:var(--down);color:var(--down)}
+
+/* 设置页：左侧分组标签，中间可改设置，右侧账户状态（只读） */
+
+/* 策略窗口表单分页：只切换显示，所有字段仍在同一个表单里提交；比值（期汇）布局不分页 */
+.wb-edtabs{position:sticky;top:0;z-index:3;display:flex;gap:2px;padding:0 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+.wb-edtabs button{height:38px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:none;font-size:13px;cursor:pointer;color:var(--text)}
+.wb-edtabs button.on{border-bottom-color:var(--accent);font-weight:600}
+.wb-editor-form:has(.futures-ratio-inputs--astro) .wb-edtabs{display:none}
+.wb-editor-form[data-tab=common]:not(:has(.futures-ratio-inputs--astro)) :is(.strategy-execution-controls,.slippage-advanced-control,.strategy-card-options){display:none}
+.wb-editor-form[data-tab=exec]:not(:has(.futures-ratio-inputs--astro)) :is(.strategy-basics-grid,.strategy-options-grid,.spread-threshold-inputs,.strategy-amount-grid,.strategy-form-row--leverage,.strategy-card-options,.strategy-form-note){display:none}
+.wb-editor-form[data-tab=adjust]:not(:has(.futures-ratio-inputs--astro)) :is(.strategy-basics-grid,.strategy-options-grid,.spread-threshold-inputs,.strategy-amount-grid,.strategy-form-row--leverage,.strategy-execution-controls,.slippage-advanced-control,.strategy-form-note){display:none}
+
+/* 设置页（原型类名，样式在 proto.css）：三栏网格占工作台主区域；窄屏改为单列 */
+.wb .wbp.spage{display:grid;grid-template-columns:200px minmax(0,1fr) 320px;min-width:0;min-height:0;background:var(--bg)}
+@media (max-width:860px){.wb .wbp.spage{display:flex;flex-direction:column;overflow:auto}}
+/* 只看行情的卡片：虚线边框，与原型 .card.watch 一致 */
+.wb-card.watch{border-style:dashed}
+.wb-card.watch.sel{border-style:solid}
+.wb-card .cst{font-size:11px;border:1px dotted var(--line-2);border-radius:10px;padding:0 7px;line-height:18px;white-space:nowrap;flex:none}
+.wb-card .v.mute{opacity:.55}
+.wb .st-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}
+/* 策略窗口图表上方的回看范围与聚合周期（与详情同一组按钮） */
+.wbp .sm-charthead{display:flex;justify-content:flex-end;padding:10px 12px 0;flex:none}
+.wbp .sm-charthead .tools{display:flex;gap:8px;align-items:center}
+/* 入 / 出线单独一行：在大号价差下、两腿对照上 */
+.wb-card .cth{padding:0 10px 8px;margin-top:-4px;font-family:var(--font-num);font-size:12px;display:flex;flex-wrap:wrap;gap:0 12px;overflow:hidden}
+.wb-card .cth>span{white-space:nowrap}
+.wb-card .ch .wmore{flex:none;border:0;background:none;color:var(--text);cursor:pointer;width:20px;height:20px;border-radius:3px;line-height:1;font-size:14px}
+.wb-card .ch .wmore:hover{background:var(--line)}
+/* 卡片右键 / ⋯ 菜单（原型 .ctx） */
+.wb .wb-ctx{position:fixed;z-index:60;min-width:190px;background:var(--raise);border:1px solid var(--line-2);border-radius:5px;padding:4px;box-shadow:var(--shadow)}
+.wb .wb-ctx button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:16px;height:28px;padding:0 10px;border:0;background:none;border-radius:3px;cursor:pointer;font-size:12.5px;text-align:left}
+.wb .wb-ctx button:hover:not(:disabled){background:var(--panel-2)}
+.wb .wb-ctx button.danger{color:var(--down)}
+.wb .wb-ctx button:disabled{opacity:.42;cursor:not-allowed}
+.wb .wb-ctx hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+/* 行情暂时没有更新：价差置灰 */
+.wb .wb-quote .v.mute{opacity:.5}
+.wb-card.ping{animation:wbping 1.6s ease-out}
+@keyframes wbping{0%,40%{box-shadow:0 0 0 3px var(--down)}100%{box-shadow:0 0 0 0 transparent}}
+.wb-chead .wb-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.wb-chead .wb-copy{border:0;background:none;color:var(--mute,inherit);cursor:pointer;font-size:13px;padding:0 4px;opacity:.7}
+.wb-chead .wb-copy:hover{opacity:1}
+/* 旧版全局 styles.css 也有 .topbar / .brand（深色表面与 --ink），提高特异性让原型主题变量生效 */
+.wbp .topbar{background:var(--panel)}
+.wbp .brand{color:var(--text)}
+
+/* ---------- 设置 → 系统分组：两栏（不显示右侧账户状态） ---------- */
+.wb .wbp.spage[data-tab^="s:"]{grid-template-columns:200px minmax(0,1fr)}
+.wbp .sys .inp.txt input{text-align:left;font-family:inherit}
+.wbp .sys .sitem .sc>.inp.txt{flex:1;width:auto}
+.wbp .sys .sitem .sc .inp.txt{grid-template-columns:minmax(0,1fr)}
+.wbp .sys-sel{width:100%;height:28px;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);color:var(--text);padding:0 6px;font:inherit;font-size:12.5px}
+.wbp .sys-empty{padding:14px 16px;color:var(--text-2);font-size:12.5px}
+.wbp .sys-acts{display:inline-flex;gap:4px;justify-content:flex-end}
+.wbp .sys-acts .btn.danger{color:var(--down)}
+.wbp .sys-code{font-size:12px;word-break:break-all;user-select:all}
+.wbp .sys-token{display:flex;align-items:center;gap:8px;margin-top:8px}
+.wbp .sys-token code{flex:1;min-width:0;padding:6px 8px;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);font-family:var(--font-num);font-size:12px;word-break:break-all;user-select:all}
+.wbp .sys .sgrp table.g .inp{height:26px}
+/* 公式资源沿用原有编辑器：把它用到的旧版 / shadcn 变量映射到工作台主题 */
+.wbp .sys-legacy{--legacy-acc:var(--accent);--legacy-line:var(--line);--legacy-line2:var(--line-2);padding:14px 16px;font-size:12.5px}
+.wbp .sys-legacy>*{
+  --background:var(--panel);--foreground:var(--text);--card:var(--panel);--card-foreground:var(--text);--popover:var(--raise);--popover-foreground:var(--text);
+  --primary:var(--legacy-acc);--primary-foreground:var(--on-accent);--secondary:var(--panel-2);--secondary-foreground:var(--text);
+  --muted-surface:var(--panel-2);--muted-foreground:var(--text-2);--accent:var(--panel-2);--accent-foreground:var(--text);
+  --destructive:var(--down);--border:var(--legacy-line);--input:var(--legacy-line2);--ring:var(--legacy-acc);
+  --surface:var(--panel);--surface-raised:var(--panel-2);--ink:var(--text);--muted:var(--text-2);--line:var(--legacy-line);--line-strong:var(--legacy-line2);
+  --active:var(--panel-2);--danger:var(--down);--focus:var(--legacy-acc);
+  color:var(--text);
+}
+.wbp .sys .shead>.seg{flex:none}
+/* 机会页：原型 .opage 默认隐藏，工作台里作为主区域显示 */
+.wb .wbp.opage{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--panel)}
+/* 添加价差：已选腿右上角的 × 与标的名分开，不重叠 */
+.wbp .slot .sh{padding-right:18px}
+
+/* 左上角版本号：与旧版一致，浅色小号数字 */
+.wbp .statusbar .ver{color:var(--text-3)}
+/* 左上角 Arbitern 标志（全局 styles.css 的 .logo-mark 遮罩图），颜色改用工作台主题文字色，深浅主题都清晰 */
+.wbp .brand .logo-mark{color:var(--text)}
+
+/* 利润页：左上曲线、右上构成与统计、日历与价差贡献、底部回合流水；窄屏单列 */
+.wb .pf{grid-row:2;min-height:0;overflow:auto;padding:12px 14px 18px;display:grid;gap:10px;grid-template-columns:minmax(0,1fr) 340px;align-content:start}
+.wb .pf-bar{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:30px}
+.wb .pf-bar h2{margin:0 4px 0 0;font-size:15px;font-weight:600}
+.wb .pf-bar-right{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12px}
+.wb .pf-tag{height:24px;padding:0 9px;border-radius:12px;border:1px solid var(--accent);background:var(--accent-weak);color:var(--accent);font-size:12px;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.wb .pf-dim{opacity:.62;font-weight:400;font-size:11.5px}
+.wb .pf-pad{padding:18px 4px}
+.wb .pf-empty{grid-column:1/-1;display:grid;place-items:center;gap:6px;padding:80px 0;opacity:.8}
+.wb .pf-card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px;min-width:0}
+.wb .pf-label{font-size:12px;font-weight:500;display:flex;gap:8px;align-items:baseline;margin-bottom:8px}
+.wb .pf-hero{display:flex;flex-direction:column;min-height:360px}
+.wb .pf-hero-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.wb .pf-hero .pf-label{margin-bottom:2px;opacity:.75}
+.wb .pf-big{font-size:38px;line-height:1.15;font-weight:600;letter-spacing:-.02em;display:flex;align-items:baseline;gap:8px;transition:color .15s}
+.wb .pf-big small{font-size:13px;font-weight:500;opacity:.6;letter-spacing:0}
+.wb .pf-sub{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-top:2px;min-height:18px}
+.wb .pf-sub b{font-weight:500}
+.wb .pf-warn{flex:none;font-size:11.5px;color:var(--warn);background:var(--warn-weak);border-radius:3px;padding:2px 7px;cursor:help}
+.wb .pf-chart{position:relative;flex:1;min-height:260px;margin:10px -6px -4px}
+.wb .pf-chart-host{position:absolute;inset:0}
+.wb .pf-chart-empty{display:flex;align-items:center;justify-content:center;gap:10px;opacity:.75;border:1px dashed var(--line-2);border-radius:4px;margin:10px 0 0}
+.wb .pf-side{display:flex;flex-direction:column;gap:10px}
+.wb .pf-fall{display:grid;gap:7px}
+.wb .pf-fall-row{display:grid;grid-template-columns:62px minmax(0,1fr) 92px;gap:8px;align-items:center;font-size:12px}
+.wb .pf-fall-row>.num{text-align:right}
+.wb .pf-fall-row.total{padding-top:7px;border-top:1px solid var(--line);font-weight:600}
+.wb .pf-fall-track,.wb .pf-rank-track{position:relative;height:14px;background:var(--panel-2);border-radius:2px}
+.wb .pf-fall-track b,.wb .pf-rank-track b{position:absolute;top:2px;bottom:2px;border-radius:2px;background:var(--text);opacity:.85}
+.wb .pf-fall-track b.up,.wb .pf-rank-track b.up{background:var(--up)}
+.wb .pf-fall-track b.down,.wb .pf-rank-track b.down{background:var(--down)}
+.wb .pf-zero{position:absolute;top:-2px;bottom:-2px;width:1px;background:var(--line-2)}
+.wb .pf-stats{margin:0;display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.wb .pf-stats>div{background:var(--panel);padding:8px 10px;min-width:0}
+.wb .pf-stats dt{font-size:11px;opacity:.65;margin-bottom:2px}
+.wb .pf-stats dd{margin:0;font-size:14px;font-weight:500;display:flex;flex-direction:column}
+.wb .pf-stats dd small{font-family:var(--font-ui);font-size:11px;font-weight:400;opacity:.62;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb .pf-cal{--cell:15px;overflow:hidden}
+.wb .pf-cal-body{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
+.wb .pf-cal-week{display:grid;grid-template-rows:repeat(7,var(--cell));gap:3px;font-size:9.5px;line-height:var(--cell);opacity:.6}
+.wb .pf-cal-grid{display:grid;grid-template-rows:repeat(7,var(--cell));gap:3px}
+.wb .pf-cell{width:var(--cell);height:var(--cell);padding:0;border:0;border-radius:2px;background:var(--panel-2);cursor:default}
+.wb .pf-cell.g{background:color-mix(in srgb,var(--up) var(--lv),var(--panel-2));cursor:pointer}
+.wb .pf-cell.l{background:color-mix(in srgb,var(--down) var(--lv),var(--panel-2));cursor:pointer}
+.wb .pf-cell.out{opacity:.45}
+.wb .pf-cell.today{box-shadow:inset 0 0 0 1px var(--text)}
+.wb .pf-cell.on{outline:2px solid var(--accent);outline-offset:1px}
+.wb .pf-cell:not(:disabled):hover{outline:1px solid var(--text);outline-offset:1px}
+.wb .pf-cal-legend{display:flex;align-items:center;gap:3px;margin-top:8px;font-size:11px;opacity:.85}
+.wb .pf-cal-legend i{width:11px;height:11px;border-radius:2px;background:var(--panel-2)}
+.wb .pf-cal-legend i.g{background:color-mix(in srgb,var(--up) var(--lv),var(--panel-2))}
+.wb .pf-cal-legend i.l{background:color-mix(in srgb,var(--down) var(--lv),var(--panel-2))}
+.wb .pf-cal-legend span{margin:0 4px}
+.wb .pf-rank-list{display:grid;gap:2px;max-height:200px;overflow:auto}
+.wb .pf-rank-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(60px,1fr) 88px;gap:8px;align-items:center;padding:5px 6px;border:0;border-radius:4px;background:transparent;cursor:pointer;text-align:left;font-size:12px}
+.wb .pf-rank-row:hover{background:var(--panel-2)}
+.wb .pf-rank-row.on{background:var(--accent-weak)}
+.wb .pf-rank-row.dim{opacity:.45}
+.wb .pf-rank-row>.num{text-align:right}
+.wb .pf-rank-name{display:flex;flex-direction:column;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb .pf-rank-name small{font-size:10.5px;opacity:.6}
+.wb .pf-table-wrap{overflow-x:auto}
+.wb .pf-table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}
+.wb .pf-table th{font-weight:500;font-size:11px;opacity:.65;text-align:left;padding:5px 10px;border-bottom:1px solid var(--line)}
+.wb .pf-table td{padding:7px 10px;border-bottom:1px solid var(--line)}
+.wb .pf-table .pf-row{cursor:pointer}
+.wb .pf-table .pf-row:hover td{background:var(--hover,rgba(127,127,127,.06))}
+.wb .pf-share{align-items:center;padding-top:0}
+/* 分享卡：普通 DOM，按 640×800 设计稿用 --u（1 设计像素）等比缩放；配色自带，不随工作台变量变 */
+@font-face{font-family:"Arbitern Card";font-weight:400 800;font-display:swap;src:url("../assets/manrope-latin.woff2") format("woff2")}
+.wb .pf-share-box{--w:min(61.9vh,720px,84.6vw);display:flex;flex-direction:column;gap:14px}
+.wb .pf-share-bar{display:flex;align-items:center;gap:8px;width:var(--w)}
+.wb .pf-pill{display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 16px;border-radius:999px;cursor:pointer;
+  border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.14);color:#fff;font-size:13px;font-weight:500;white-space:nowrap;
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);transition:background .15s}
+.wb .pf-pill:hover{background:rgba(255,255,255,.26)}
+.wb .wbp[data-theme=light] .pf-pill{border-color:transparent;background:rgba(255,255,255,.92);color:#13171c;box-shadow:0 4px 14px rgba(20,24,29,.12)}
+.wb .wbp[data-theme=light] .pf-pill:hover{background:#fff}
+.wb .pf-share-save{margin-left:auto}
+.wb .pf-pill:disabled{opacity:.6;cursor:default}
+.wb .pf-share-close{width:34px;padding:0}
+.wb .pf-share-close svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.wb .pf-sc{
+  --bg:#0a0c0f;--ink:#e6ebf1;--dim:#8b95a3;--sub:#a7b0bc;--dots:.2;
+  --u:calc(100cqw / 640);
+  container-type:inline-size;position:relative;overflow:hidden;width:var(--w);aspect-ratio:4/5;
+  border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.45);
+  background:var(--bg);color:var(--ink);font-family:"Arbitern Card","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;line-height:1.2;
+}
+.wb .pf-sc[data-theme=light]{--bg:#fff;--ink:#13171c;--dim:#5b6470;--sub:#4a525d;--dots:.16}
+.wb .pf-sc::before{content:"";position:absolute;inset:0;opacity:var(--dots);
+  background:radial-gradient(circle,var(--ink) calc(1 * var(--u)),transparent calc(1.3 * var(--u))) 0 0/calc(14 * var(--u)) calc(14 * var(--u));
+  -webkit-mask:radial-gradient(farthest-corner at 100% 0,#000,rgba(0,0,0,.4));mask:radial-gradient(farthest-corner at 100% 0,#000,rgba(0,0,0,.4))}
+.wb .pf-sc-in{position:absolute;inset:0;display:flex;flex-direction:column;padding:calc(48 * var(--u))}
+.wb .pf-sc .pf-sc-curve{position:absolute;inset:0;width:100%;height:100%}
+.wb .pf-sc-brand{display:flex;align-items:center;gap:calc(10 * var(--u));font:600 calc(20 * var(--u)) "Unbounded",sans-serif;letter-spacing:.14em}
+.wb .pf-sc-brand .pf-sc-mark{width:calc(34 * var(--u));height:calc(34 * var(--u));background:currentColor;
+  -webkit-mask:url("../assets/brand-mark.svg") center/contain no-repeat;mask:url("../assets/brand-mark.svg") center/contain no-repeat}
+.wb .pf-sc-main{margin-top:calc(92 * var(--u));display:flex;flex-direction:column;gap:calc(12 * var(--u))}
+.wb .pf-sc-title{display:flex;align-items:baseline;gap:calc(12 * var(--u))}
+.wb .pf-sc-title b{font-size:calc(30 * var(--u));font-weight:800}
+.wb .pf-sc-title span{font-size:calc(16 * var(--u));color:var(--dim)}
+.wb .pf-sc-rate{font-size:calc(96 * var(--u));font-weight:800;line-height:1;color:var(--tone);white-space:nowrap;margin-left:calc(-3 * var(--u))}
+.wb .pf-sc-amount{font-size:calc(26 * var(--u));font-weight:700;color:var(--tone)}
+.wb .pf-sc-amount span{margin-left:calc(8 * var(--u));font-size:calc(16 * var(--u));font-weight:400;color:var(--dim)}
+.wb .pf-sc-hold{font-size:calc(16 * var(--u));color:var(--sub)}
+.wb .pf-sc-foot{margin-top:auto;display:flex;justify-content:space-between;align-items:stretch}
+.wb .pf-sc-foot>div{display:flex;flex-direction:column;justify-content:space-between}
+.wb .pf-sc-venues{display:flex;align-items:center;font-size:calc(18 * var(--u));font-weight:700}
+.wb .pf-sc-venues>span{display:flex;align-items:center}
+.wb .pf-sc-venues img{width:calc(28 * var(--u));height:calc(28 * var(--u));border-radius:50%;margin-right:calc(8 * var(--u))}
+.wb .pf-sc-venues i{font-style:normal;font-weight:400;color:var(--dim);margin:0 calc(12 * var(--u))}
+.wb .pf-sc-tag{font-size:calc(14 * var(--u));color:var(--sub)}
+.wb .pf-table .r{text-align:right}
+.wb .pf-table tbody tr:hover{background:var(--panel-2)}
+.wb .pf-table .pf-net{font-weight:600}
+.wb .pf-legs{font-size:11.5px}
+.wb .pf-link{border:0;background:none;padding:0;cursor:pointer;color:var(--accent)}
+.wb .pf-link:hover{text-decoration:underline}
+.wb .pf-foot{display:block;margin-top:8px;font-size:11px;opacity:.6}
+@media (max-width:1000px){
+  .wb .pf{grid-template-columns:minmax(0,1fr);padding:10px}
+  .wb .pf-big{font-size:30px}
+}
+.wb .pf-col{display:flex;flex-direction:column;gap:10px;min-width:0}
+/* 机会页置顶：行首图钉列；置顶行浅色底 + 左侧色条 + 实心图钉 */
+.wb .wbp.opage table.g tr.pinrow td{background:var(--panel-2)}
+.wb .wbp.opage table.g tr.pinrow td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
+.wb .wbp.opage table.g tr.pinrow.selrow td{background:var(--accent-weak)}
+.wb .wbp.opage table.g .opincol{width:44px;padding:0 4px 0 8px;text-align:center}
+.wb .wbp.opage .opin{width:32px;height:32px;color:var(--text-3);opacity:.6}
+.wb .wbp.opage tr:hover .opin,.wb .wbp.opage .opin:focus-visible{opacity:1;color:var(--text-2)}
+.wb .wbp.opage .opin.on{color:var(--accent);opacity:1}
+/* 截面价差监控页：嵌入的监控页（xsec.html）占满主区域；监控组编辑弹窗的已选成员。 */
+.wb-monitor{min-height:0;overflow:hidden;background:var(--bg)}
+.wb-monitor iframe{display:block;width:100%;height:100%;border:0}
+.wbp .xpicked{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;font-size:12px}
+.wbp .xpill{display:inline-flex;align-items:center;gap:6px;padding:3px 4px 3px 8px}
+.wbp .xpill .clr{position:static;border:0;background:none;color:var(--text-3);cursor:pointer;font-size:14px;line-height:1}

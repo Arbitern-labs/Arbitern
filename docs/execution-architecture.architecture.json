@@ -1,0 +1,350 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "arbitern · 双腿执行与独立补仓",
+    "subtitle": "上行由行情唤醒，下行独立定时巡检；共享的是内存与组合锁，不存在 Tick → 补仓任务移交。",
+    "output": "execution-architecture.html",
+    "animation": "none",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1162,
+      525
+    ],
+    "views": [
+      {
+        "id": "normal",
+        "label": "正常双腿",
+        "focus": [
+          "market-watch",
+          "hedging-runtime",
+          "pair-locks",
+          "pair-executor",
+          "order-adapters"
+        ],
+        "note": "Tick 取得两腿锁，确认平衡且无 pending，双方 Ready / prepare 成功后才并发 place。"
+      },
+      {
+        "id": "repair",
+        "label": "独立单腿修复",
+        "focus": [
+          "repair-scan",
+          "repair-coordinator",
+          "pair-locks",
+          "single-executor",
+          "order-adapters"
+        ],
+        "note": "150ms 常驻巡检自主发现，不接受 Tick 创建或移交任务；修复到权威平衡或不可执行 dust 才释放锁。"
+      },
+      {
+        "id": "logging",
+        "label": "执行后记录",
+        "focus": [
+          "hedging-runtime",
+          "repair-coordinator",
+          "trace-log"
+        ],
+        "note": "由调用者在执行 Future 返回后一次 try_send；日志不能参与 prepare/place 或控制锁与 Intent。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "market-watch",
+      "type": "messagebus",
+      "label": "任一腿行情变化",
+      "sublabel": "MarketChangeHub · Watch",
+      "tag": "唯一正常下单触发",
+      "pos": [
+        56,
+        77
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "hedging-runtime",
+      "type": "backend",
+      "label": "HedgingRuntime",
+      "sublabel": "锁内判断平衡 / 计算内存目标",
+      "tag": "正常路径",
+      "pos": [
+        336,
+        77
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "pair-executor",
+      "type": "backend",
+      "label": "双腿执行",
+      "sublabel": "PairExecutor · 两腿并发 place",
+      "tag": "两腿 Ready / prepare 成功",
+      "pos": [
+        616,
+        77
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "pair-locks",
+      "type": "security",
+      "label": "两腿组合锁",
+      "sublabel": "精确账户 · 市场 · instrument",
+      "tag": "原子取得 · 精确两条交易面",
+      "pos": [
+        336,
+        231
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "trace-log",
+      "type": "messagebus",
+      "label": "执行后 Trace 日志",
+      "sublabel": "TradeTraceLog · 批次 try_send",
+      "tag": "非阻塞 · 不决定交易",
+      "pos": [
+        616,
+        231
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "order-adapters",
+      "type": "security",
+      "label": "账户绑定订单 Adapter",
+      "sublabel": "Execution Registry → 交易所",
+      "tag": "同一执行端口 · 精确账户",
+      "pos": [
+        896,
+        231
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "repair-scan",
+      "type": "backend",
+      "label": "150ms 自主巡检",
+      "sublabel": "活跃 Hedging · 稳定顺序",
+      "tag": "全局唯一常驻活动",
+      "pos": [
+        56,
+        385
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "repair-coordinator",
+      "type": "backend",
+      "label": "RepairCoordinator",
+      "sublabel": "自主发现 pending / 不平衡",
+      "tag": "唯一允许单腿交易的路径",
+      "pos": [
+        336,
+        385
+      ],
+      "size": [
+        196,
+        73
+      ]
+    },
+    {
+      "id": "single-executor",
+      "type": "backend",
+      "label": "单腿修复",
+      "sublabel": "PairExecutor · execute_single",
+      "tag": "FillLess 或 ReduceMore",
+      "pos": [
+        616,
+        385
+      ],
+      "size": [
+        196,
+        73
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "watch-normal",
+      "from": "market-watch",
+      "to": "hedging-runtime",
+      "variant": "emphasis"
+    },
+    {
+      "id": "normal-execute",
+      "from": "hedging-runtime",
+      "to": "pair-executor",
+      "variant": "emphasis"
+    },
+    {
+      "id": "normal-order-port",
+      "from": "pair-executor",
+      "to": "order-adapters",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "top",
+      "via": [
+        [
+          994,
+          113
+        ]
+      ]
+    },
+    {
+      "id": "scan-repair",
+      "from": "repair-scan",
+      "to": "repair-coordinator",
+      "variant": "emphasis"
+    },
+    {
+      "id": "repair-execute",
+      "from": "repair-coordinator",
+      "to": "single-executor",
+      "variant": "emphasis"
+    },
+    {
+      "id": "single-order-port",
+      "from": "single-executor",
+      "to": "order-adapters",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "bottom",
+      "via": [
+        [
+          994,
+          421
+        ]
+      ]
+    },
+    {
+      "id": "normal-lock",
+      "from": "hedging-runtime",
+      "to": "pair-locks",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "repair-lock",
+      "from": "repair-coordinator",
+      "to": "pair-locks",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "normal-log",
+      "from": "hedging-runtime",
+      "to": "trace-log",
+      "label": "Future 返回后",
+      "variant": "dashed",
+      "fromSide": "right",
+      "toSide": "top",
+      "via": [
+        [
+          574,
+          113
+        ],
+        [
+          574,
+          189
+        ],
+        [
+          714,
+          189
+        ]
+      ],
+      "labelAt": [
+        700,
+        189
+      ]
+    },
+    {
+      "id": "repair-log",
+      "from": "repair-coordinator",
+      "to": "trace-log",
+      "label": "Future 返回后",
+      "variant": "dashed",
+      "fromSide": "right",
+      "toSide": "bottom",
+      "via": [
+        [
+          574,
+          421
+        ],
+        [
+          574,
+          343
+        ],
+        [
+          714,
+          343
+        ]
+      ],
+      "labelAt": [
+        700,
+        343
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "共享输入 · 只读进程内状态",
+      "items": [
+        "正常 Tick→place 仅读 RuntimeHedgingStore、Worker 内预编译 Formula、TickStore / MarketStore、AccountMirror、Execution Registry 与组合锁。",
+        "RuntimeHedgingStore 保存 Hedging 和动态目标，不保存编译器或 Formula 程序；Formula 预编译由各 Worker 在启动 / 控制同步时完成。",
+        "ControlStatePort / SQLite、Formula 源码解析、目标 / Adjustment 持久化不进入 Tick→place。补仓器自主扫描同一内存状态，不由 Tick 唤醒。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "正常路径 · 任一腿不就绪都不单独下单",
+      "items": [
+        "原子取得覆盖两条精确 AccountScope + MarketType + instrument 的组合锁；无 pending Intent，且按 scale 精确平衡，或差额按修复腿规则确认为不可执行 dust。",
+        "共同 lot step 只用于正常双腿目标量化，不是仓位平衡容差。两腿都 Ready 且全部必要 prepare 成功，才并发 place。",
+        "任一腿 Noop / Blocked / prepare 失败都禁止另一腿单独正常 place；pending / 可执行不平衡只记录并返回。本轮结束释放锁，不创建、唤醒或移交补仓任务。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "独立补仓 · 自主发现、持锁到权威收敛",
+      "items": [
+        "RepairCoordinator 固定每 150ms 按稳定顺序扫描活跃 Hedging；发现 pending / 不平衡后自主取得两腿锁。",
+        "没有 pending 后才读权威仓位，每轮只补缺失腿 FillLess 或只减多余腿 ReduceMore。Indeterminate Intent 保留到私有流或 REST 权威事实覆盖。",
+        "只有权威仓位恢复精确平衡或剩余差额按 quantity step、min quantity、minNotional、BBO 与 capability 确认为不可执行 dust，才释放补仓锁。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "日志边界 · 返回不等于收敛",
+      "items": [
+        "正常 Tick→place 及修复 execute_single 的 prepare→place Future 返回前，不格式化、发送或持久化交易日志，不访问日志队列 / SQLite。",
+        "Future 全部返回后，由 HedgingRuntime / RepairCoordinator 在内存组装记录，且只一次批次 try_send；队列满 / 关闭 / 无效可整批丢弃，不等待、重试或影响 Intent、锁与修复。",
+        "trade.*.completed 只表示 Future 返回；trade.*.converged 只表示权威事实确认平衡。同一动作与修复共用 Trace，重启历史不平衡使用 recover Trace。",
+        "后台批写日志只保留 3 天。本文按当前代码与执行合同描述路径，不替代故障场景验收；未解决项见 project-status.md。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+services:
+  arbitern:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: arbitern-bot:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - arbitern-data:/data
+    environment:
+      ARBITERN_CONTROL_HOST: 0.0.0.0
+      ARBITERN_AUTH_REQUIRED: "true"
+      ARBITERN_CONTROL_DATA_DIR: /data
+      ARBITERN_CONTROL_UI_DIR: /app/web/control-ui/dist
+
+volumes:
+  arbitern-data:

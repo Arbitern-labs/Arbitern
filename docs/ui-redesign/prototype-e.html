@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>arbitern · 方案 E 原型（泳道时间轴）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="prototype.css?v=20261014f">
+<style>
+.xtool{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+.xtool .pt{font-size:13px}
+.xtool .grp{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)}
+.xtool .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:11.5px;color:var(--text-3);align-items:center}
+.xtool .legend i{display:inline-block;width:10px;height:2px;margin-right:5px;vertical-align:3px}
+.xtool .search{margin-left:auto;width:180px}
+.err-t{color:var(--down)}
+:root{--ecols:270px minmax(0,1fr) 96px}
+.lanes-pane{background:var(--bg)}
+.eaxis{display:grid;grid-template-columns:var(--ecols);height:30px;align-items:center;background:var(--panel);border-bottom:1px solid var(--line);padding:0 24px 0 16px;flex:none;font-size:11px;color:var(--text-3)}
+#eaxis-cv{width:100%;height:24px;display:block}
+.elanes{flex:1;overflow:auto;min-height:0;padding-bottom:20px;scrollbar-gutter:stable}
+.egh{display:flex;align-items:center;gap:8px;padding:14px 16px 6px;font-size:11.5px;letter-spacing:.06em;color:var(--text-3)}
+.egh .n{font-family:var(--font-num)}
+.egh.attn{color:var(--warn)}
+.egh::after{content:"";flex:1;height:1px;background:var(--line)}
+.lane{display:grid;grid-template-columns:var(--ecols);grid-template-rows:74px;overflow:hidden;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line);cursor:pointer;position:relative;outline:none}
+.lane:hover{background:var(--panel-2)}
+.lane.sel{background:var(--accent-weak)}
+.lane.sel::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--accent)}
+.lane.err::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--down)}
+.lmeta{display:flex;flex-direction:column;justify-content:center;gap:3px;padding-right:14px;min-width:0;border-right:1px solid var(--line)}
+.l1{display:flex;align-items:center;gap:7px;min-width:0}
+.l1 b{font-weight:600;white-space:nowrap}
+.l1 small{font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.l2{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.l2.err{color:var(--down)}.l2.info{color:var(--accent)}
+.l3{font-size:11.5px;color:var(--text-3);font-family:var(--font-num);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lcv{width:100%;height:74px;display:block;min-width:0}
+.lval{display:flex;align-items:center;justify-content:flex-end;font-size:14px;border-left:1px solid var(--line);padding-left:10px}
+@media (max-width:860px){:root{--ecols:140px minmax(0,1fr) 70px}.xtool .legend{display:none}.xtool .search{margin-left:0;width:100%}}
+</style>
+</head>
+<body data-layout-key="te-layout">
+<div id="app" class="no-term" data-mview="watch">
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><b>arbitern</b></div>
+    <nav class="pages" id="pages" role="tablist" aria-label="页面"></nav>
+    <button class="cmd" data-act="palette" aria-label="打开命令面板"><span>搜索价差或命令</span><kbd>⌘K</kbd></button>
+    <div class="tb-right">
+      <span class="proto" data-tip="全部行情、仓位、订单与交易所品种都是示意数据。&#10;原型不连接控制 API，不会下单。">原型 E</span>
+      <button class="btn ghost" id="demo-toggle" data-act="demo">空工作区</button>
+      <button class="btn ghost icon" data-act="theme" aria-label="切换深浅主题" data-tip="切换深浅主题">◐</button>
+      <button class="btn primary" data-act="add-open">+ 添加价差 <kbd>N</kbd></button>
+    </div>
+  </header>
+  <main class="workspace ov">
+    <section class="pane watch lanes-pane" aria-label="自选价差泳道">
+      <div class="xtool"><span class="pt">自选</span>
+        <div class="grp"><span>时间</span><div class="seg" id="erange"></div></div>
+        <label class="check" style="margin:0"><input type="checkbox" data-act="e-onlypos">只看有持仓</label>
+        <div class="legend"><span><i style="background:var(--text)"></i>中位价差</span><span><i style="background:var(--accent)"></i>入场线 · ▲建仓</span><span><i style="background:var(--exit)"></i>出场线 · ▼平仓</span><span><i style="background:var(--down);width:3px;height:10px;vertical-align:-1px"></i>执行错误</span></div>
+        <input id="watch-q" class="search" placeholder="筛选自选" aria-label="筛选自选"></div>
+      <div class="eaxis"><span>价差 · 状态</span><canvas id="eaxis-cv" aria-hidden="true"></canvas><span style="text-align:right">当前 / 悬停</span></div>
+      <div class="elanes" id="watch-body"></div>
+    </section>
+    <section class="pane center dov" id="center" aria-label="价差详情"></section>
+  </main>
+  <section class="opage" id="opage" aria-label="机会"></section>
+  <section class="rpage" id="rpage" aria-label="记录"><section class="terminal" id="terminal" aria-label="记录"></section></section>
+  <footer class="statusbar" id="statusbar"></footer>
+  <nav class="mnav" id="mnav"></nav>
+</div>
+<div id="layer"></div>
+<div id="tip" role="tooltip"></div>
+<div id="toasts" aria-live="polite"></div>
+<script src="prototype-a-data.js?v=20261014f"></script>
+<script src="prototype-a.js?v=20261014f"></script>
+<script src="prototype-a-ui.js?v=20261014f"></script>
+<script src="prototype-e.js?v=20261014f"></script>
+</body>
+</html>

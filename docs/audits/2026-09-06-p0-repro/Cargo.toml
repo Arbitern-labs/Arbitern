@@ -1,0 +1,18 @@
+[package]
+name = "arbitern-p0-audit-repro"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone audit probes, deliberately not part of the production workspace.
+[workspace]
+
+[dependencies]
+arb-domain = { path = "../../../crates/domain" }
+arb-ports = { path = "../../../crates/ports" }
+arb-engine-core = { path = "../../../crates/engine" }
+adapter-sqlite = { path = "../../../crates/adapters/sqlite" }
+rust_decimal = "=1.42.1"
+futures-util = "=0.3.33"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+async-trait = "=0.1.92"

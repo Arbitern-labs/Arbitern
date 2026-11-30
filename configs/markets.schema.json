@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arbitern/schemas/markets.schema.json",
+  "title": "arbitern market data subscription configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "markets"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "markets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/market"
+      }
+    }
+  },
+  "$defs": {
+    "market": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["venue", "market_type", "instrument", "channels"],
+      "properties": {
+        "venue": {
+          "enum": ["okx", "binance", "bybit", "bitget", "gate", "gate_cross_ex", "hyperliquid", "aster", "kraken"]
+        },
+        "market_type": {
+          "enum": ["spot", "cross_margin", "swap", "usdm_futures", "futures", "stock"]
+        },
+        "instrument": {
+          "type": "string",
+          "minLength": 1
+        },
+        "channels": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["best_bid_ask", "trades"]
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "venue": { "const": "okx" },
+            "market_type": { "enum": ["swap", "spot"] }
+          }
+        },
+        {
+          "properties": {
+            "venue": { "const": "binance" },
+            "market_type": {
+              "enum": ["spot", "cross_margin", "usdm_futures", "stock"]
+            }
+          }
+        },
+        {
+          "properties": {
+            "venue": { "const": "bybit" },
+            "market_type": { "enum": ["futures", "spot"] }
+          }
+        },
+        {
+          "properties": {
+            "venue": { "enum": ["bitget", "hyperliquid", "aster", "kraken"] },
+            "market_type": { "enum": ["futures", "spot"] }
+          }
+        },
+        {
+          "properties": {
+            "venue": { "const": "gate" },
+            "market_type": { "enum": ["futures", "spot", "stock"] }
+          }
+        },
+        {
+          "properties": {
+            "venue": { "const": "gate_cross_ex" },
+            "market_type": { "enum": ["futures", "spot"] }
+          }
+        }
+      ]
+    }
+  }
+}

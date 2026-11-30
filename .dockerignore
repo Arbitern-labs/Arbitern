@@ -1,0 +1,15 @@
+.git
+.github
+.claude
+**/target
+**/node_modules
+web/control-ui/dist
+docs
+scripts
+*.md
+docker-compose.yml
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.key
+.env

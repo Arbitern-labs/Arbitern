@@ -1,0 +1,783 @@
+/* 策略新建/编辑卡片：左标签、右控件，复用同一紧凑行布局。 */
+.workspace-modal.workspace-modal--strategy-form .ant-modal {
+  max-width: min(560px, calc(100vw - 24px));
+}
+
+.config-form.strategy-card-form {
+  --strategy-form-gap: 6px;
+  --strategy-label-width: 76px;
+  font-size: 11px;
+  line-height: 1.4;
+  display: grid;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  container-name: strategy-card-form;
+  container-type: inline-size;
+  overflow: hidden;
+}
+
+.strategy-card-form .workspace-modal__head {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  min-height: 40px;
+  padding: 6px 12px;
+  background: var(--surface);
+}
+
+.strategy-card-form .workspace-modal__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.strategy-card-form .workspace-modal__actions > :is(.ant-btn, button) {
+  min-height: 28px;
+  height: 28px;
+  padding-inline: 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.strategy-card-form .workspace-modal__actions .strategy-config-cancel {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+
+.strategy-card-form .workspace-modal__actions :is(.submit-button, .ant-btn-primary, [type="submit"]) {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+
+.strategy-card-form .workspace-modal__close {
+  display: none;
+}
+
+.strategy-card-form .config-form__body {
+  min-width: 0;
+  padding: 8px 12px 10px;
+  overflow-x: hidden;
+}
+
+.astro-import {
+  margin-bottom: 6px;
+  font-size: 10px;
+}
+
+.astro-import summary {
+  cursor: pointer;
+}
+
+.astro-import > :not(summary) {
+  display: block;
+  margin-top: 6px;
+}
+
+.astro-import textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+}
+
+.strategy-card-form .config-form__body > :is(.inline-state, .composer-blocked-state, .form-error, .strategy-migration-notice) {
+  margin: 0 0 var(--strategy-form-gap);
+}
+
+.strategy-card-form .strategy-card-form__form {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+}
+
+.config-form.strategy-card-form .strategy-card-form__form > fieldset {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  gap: var(--strategy-form-gap);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.strategy-card-form :is(.strategy-basics-grid, .strategy-options-grid, .strategy-amount-grid) {
+  display: grid;
+  min-width: 0;
+  gap: var(--strategy-form-gap);
+}
+
+.strategy-card-form .strategy-basics-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.strategy-card-form .strategy-options-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.strategy-card-form .strategy-options-grid > .strategy-form-row:nth-child(n + 3) {
+  grid-column: 1 / -1;
+}
+
+.strategy-card-form .strategy-amount-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.strategy-card-form .strategy-form-row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: var(--strategy-label-width) minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.strategy-card-form .strategy-form-row__label {
+  display: block;
+  padding-top: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+}
+
+.config-form.strategy-card-form .strategy-form-row > .strategy-form-row__control {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.strategy-card-form .strategy-form-row__control > :is(input, select, .ant-input, .ant-input-number, .ant-select, .antd-native-select),
+.strategy-card-form .strategy-form-row__control :is(.ant-input, .ant-input-number, .ant-select, .antd-native-select) {
+  width: 100%;
+  min-width: 0;
+}
+
+.strategy-card-form .strategy-form-row__control :is(input:not([type="hidden"], [type="checkbox"], [type="radio"]), select, .ant-select-selector) {
+  min-height: 28px;
+}
+
+.strategy-card-form .strategy-form-row__control .ant-select input {
+  min-height: 0;
+}
+
+.strategy-card-form .strategy-type-options {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.strategy-card-form .strategy-mode-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  min-height: 28px;
+  align-items: center;
+}
+
+.config-form.strategy-card-form .strategy-mode-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.strategy-card-form .strategy-mode-options input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.strategy-card-form .strategy-type-options button {
+  min-width: 38px;
+  min-height: 26px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.strategy-card-form .strategy-type-options button:hover,
+.strategy-card-form .strategy-type-options button[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--primary) 60%, var(--line-strong));
+  background: color-mix(in srgb, var(--primary) 16%, var(--surface-raised));
+  color: var(--ink);
+}
+
+.strategy-card-form .strategy-type-options button[aria-pressed="true"] {
+  font-weight: 620;
+  border-color: var(--primary);
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.strategy-card-form .strategy-type-options button :is(strong, span) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strategy-card-form .strategy-type-options button strong {
+  display: flex;
+  height: 24px;
+  border-radius: 4px;
+  color: #fff;
+}
+
+.strategy-card-form .strategy-type-options [data-kind] {
+  display: grid;
+  flex: 1;
+  place-items: center;
+}
+
+.strategy-card-form .strategy-type-options [data-kind="S"] { background: #26733c; }
+.strategy-card-form .strategy-type-options [data-kind="F"] { background: #8a630c; }
+.strategy-card-form .strategy-type-options [data-kind="R"] { background: #823ba9; }
+
+.strategy-card-form .strategy-status-switch {
+  display: flex;
+  min-width: 0;
+  min-height: 28px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.strategy-card-form .strategy-status-switch .ant-switch,
+.strategy-card-form .strategy-status-switch .ant-checkbox-wrapper {
+  flex: none;
+}
+
+.strategy-card-form .strategy-status-switch .ant-checkbox-wrapper {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+/* 单位、开仓和清仓各占一条紧凑行，标签与其他字段对齐。 */
+.config-form.strategy-card-form .spread-threshold-inputs {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.strategy-card-form .spread-unit-control {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+}
+
+.strategy-card-form .spread-unit-control > span {
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.strategy-card-form .spread-unit-control .ant-segmented {
+  max-width: 100%;
+  font-size: 10px;
+}
+
+.strategy-card-form .hedging-spread-grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--strategy-form-gap);
+}
+
+.strategy-card-form .spread-step-control {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.strategy-card-form .spread-step-control .unit-field {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.strategy-card-form .spread-step-control button {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface-raised);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.strategy-card-form .spread-step-control button:hover {
+  background: var(--active);
+  color: var(--ink);
+}
+
+.strategy-card-form .spread-value-equivalent {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+/* 金额字段逐行排列，共用数值控件宽度；最低金额提示保留为尾注。 */
+.strategy-card-form .strategy-amount-row,
+.strategy-card-form .strategy-amount-row .unit-field,
+.strategy-card-form .strategy-amount-grid .unit-field {
+  min-width: 0;
+}
+
+.strategy-card-form .strategy-amount-row .unit-field,
+.strategy-card-form .strategy-amount-grid .unit-field {
+  width: 100%;
+}
+
+.strategy-card-form .opening-amount-minimum {
+  display: block;
+  min-width: 0;
+  margin: 1px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+
+/* 两腿、互换操作和杠杆各自只占一行。 */
+.strategy-card-form :is(.strategy-form-row--exchanges, .strategy-form-row--leverage) {
+  min-width: 0;
+}
+
+.strategy-card-form :is(.strategy-form-row--exchanges, .strategy-form-row--leverage) .strategy-form-row__control {
+  gap: 6px;
+}
+
+.strategy-card-form :is(.strategy-exchange-row, .strategy-leverage-row) {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--strategy-form-gap);
+}
+
+.strategy-card-form .strategy-exchange-leg,
+.strategy-card-form .leverage-field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 0 0 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.strategy-card-form .strategy-exchange-leg {
+  border-left: 2px solid var(--line-strong);
+}
+
+.strategy-card-form .strategy-exchange-leg[data-leg="long"] {
+  border-left-color: var(--success);
+}
+
+.strategy-card-form .strategy-exchange-leg[data-leg="short"] {
+  border-left-color: var(--danger);
+}
+
+.strategy-card-form .strategy-exchange-leg > strong,
+.strategy-card-form .strategy-exchange-leg > label > span:not(.antd-native-select),
+.strategy-card-form .leverage-field > span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 560;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strategy-card-form .strategy-exchange-leg > label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.strategy-card-form .strategy-exchange-leg .instrument-combobox {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.strategy-card-form .strategy-exchange-leg :is(.instrument-combobox > input, .instrument-combobox .ant-input, select, .ant-select, .antd-native-select) {
+  width: 100%;
+  min-width: 0;
+}
+
+.strategy-card-form .strategy-exchange-leg :is(small, .market-picker__selected-meta) {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.strategy-card-form .strategy-form-row--exchanges :is(.hedging-pair-swap, .strategy-exchange-swap),
+.strategy-card-form .strategy-exchange-row + button {
+  justify-self: start;
+  min-height: 28px;
+  padding-inline: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.strategy-card-form .strategy-form-row--exchanges :is(.hedging-pair-swap, .strategy-exchange-swap):hover,
+.strategy-card-form .strategy-exchange-row + button:hover {
+  background: var(--active);
+  color: var(--ink);
+}
+
+.strategy-card-form .leverage-field {
+  gap: 3px;
+  padding: 0;
+}
+
+.strategy-card-form .leverage-field__controls {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.strategy-card-form .leverage-field__presets {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: var(--active);
+}
+
+.strategy-card-form .leverage-field__presets button {
+  min-width: 27px;
+  min-height: 24px;
+  flex: 1 0 auto;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.strategy-card-form .leverage-field__presets button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--surface-raised);
+}
+
+.strategy-card-form .leverage-field__select {
+  width: min(118px, 100%);
+  min-width: 0;
+  flex: 0 1 118px;
+}
+
+.strategy-card-form .leverage-field > small,
+.strategy-card-form .strategy-leverage-row > small {
+  display: block;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.strategy-card-form .leverage-field__error {
+  color: var(--danger);
+}
+
+.strategy-card-form .strategy-form-note {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.strategy-card-form .slippage-advanced-control {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.strategy-card-form .strategy-execution-controls {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.strategy-card-form .strategy-control-grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.strategy-card-form .strategy-checkbox-line {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.strategy-card-form .strategy-checkbox-line input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.strategy-card-form .strategy-risk-thresholds {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.strategy-card-form .strategy-card-options {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.strategy-card-form .strategy-card-options > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.strategy-card-form .strategy-card-options__body,
+.strategy-card-form .strategy-card-options__adjustment {
+  display: grid;
+  gap: 7px;
+  margin-top: 7px;
+}
+
+.strategy-card-form .strategy-fixed-value {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.strategy-card-form .slippage-advanced-control > .ant-checkbox-wrapper {
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.strategy-card-form .slippage-advanced-control > label:not(.ant-checkbox-wrapper) {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.strategy-card-form .slippage-advanced-control > label:not(.ant-checkbox-wrapper) .ant-input {
+  width: 86px;
+  min-height: 28px;
+}
+
+.strategy-card-form .slippage-advanced-control > small {
+  min-width: 0;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.strategy-card-form .strategy-rule-details {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.strategy-card-form .strategy-rule-details summary {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.strategy-card-form .strategy-rule-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.strategy-card-form .strategy-rule-details p {
+  max-width: 760px;
+  margin: 3px 0 0;
+}
+
+.strategy-card-form .strategy-card-form__form .hedging-composer__actions {
+  display: none;
+}
+
+/* 统一控制策略表单内的文本控件，避免继承通用表单的大字号和内边距。 */
+.config-form.strategy-card-form :is(input:not([type="hidden"], [type="checkbox"], [type="radio"]), .ant-input, .ant-select) {
+  font-size: 11px;
+}
+
+.config-form.strategy-card-form input:not([type="hidden"], [type="checkbox"], [type="radio"], [role="combobox"]) {
+  height: 28px;
+  min-height: 28px;
+  padding: 3px 7px;
+}
+
+.strategy-card-form .workspace-modal__identity > strong {
+  font-size: 12px;
+}
+
+.strategy-card-form .strategy-type-options button > span {
+  padding: 3px 5px;
+}
+
+.strategy-card-form .spread-unit-control > span {
+  min-width: var(--strategy-label-width);
+}
+
+.strategy-card-form :is(.spread-step-control, .strategy-amount-row .unit-field, .futures-ratio-inputs .unit-field) {
+  max-width: 280px;
+}
+
+.strategy-card-form .unit-field > i {
+  min-width: 32px;
+  padding-inline: 6px;
+  font-size: 10px;
+}
+
+.strategy-card-form .spread-threshold-inputs:not(.futures-ratio-inputs) .strategy-form-row__control {
+  grid-template-columns: minmax(0, 280px) minmax(0, 1fr);
+  align-items: center;
+}
+
+@container strategy-card-form (max-width: 440px) {
+  .strategy-card-form :is(.strategy-exchange-row, .strategy-leverage-row),
+  .strategy-card-form .spread-threshold-inputs:not(.futures-ratio-inputs) .strategy-form-row__control,
+  .strategy-card-form .strategy-control-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .strategy-card-form .slippage-advanced-control > small {
+    margin-left: 0;
+  }
+}
+.strategy-form-row[hidden] { display: none; }
+
+/* FR follows Astro's field order; the regression value controls ratio/percent display. */
+.strategy-card-form [data-strategy-type="FR"] {
+  --strategy-label-width: 106px;
+}
+
+.strategy-card-form .futures-ratio-inputs--astro .strategy-form-row__control {
+  grid-template-columns: minmax(0, 220px) auto;
+  align-items: center;
+  justify-content: start;
+}
+
+.strategy-card-form .futures-ratio-inputs--astro .spread-value-equivalent {
+  grid-column: 1 / -1;
+}
+
+.config-form.strategy-card-form label.strategy-checkbox-line {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.strategy-card-form .strategy-alert-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.strategy-card-form .strategy-alert-line .unit-field {
+  min-width: 0;
+  flex: 1;
+}
+
+.strategy-card-form .strategy-card-options--inline {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.strategy-card-form .strategy-card-options--inline > .strategy-card-options__body {
+  margin-top: 0;
+}
+
+.strategy-card-form .strategy-card-options--inline .strategy-control-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.strategy-card-form .strategy-card-options__advanced {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.strategy-card-form details.strategy-card-options__advanced {
+  display: block;
+}
+
+.strategy-card-form details.strategy-card-options__advanced > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.strategy-card-form details.strategy-card-options__advanced[open] > :not(summary) {
+  margin-top: 7px;
+}

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>arbitern · 方案 C 原型（驾驶舱）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="prototype.css?v=20261014f">
+<style>
+.workspace.cspace{grid-template-columns:236px minmax(0,1fr);gap:0}
+.rail{background:var(--panel);border-right:1px solid var(--line)}
+.rail .ph{gap:6px}
+.rail .search{width:100%;margin:0}
+.rlist{flex:1;overflow:auto;padding:4px 0 12px}
+.rg{font-size:11px;color:var(--text-3);letter-spacing:.06em;padding:12px 14px 4px;display:flex;justify-content:space-between}
+.rg.attn{color:var(--warn)}
+.ri{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:9px;align-items:center;width:100%;border:0;background:none;text-align:left;padding:7px 14px;cursor:pointer;color:var(--text);position:relative}
+.ri:hover{background:var(--panel-2)}
+.ri.sel{background:var(--accent-weak)}
+.ri.sel::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:var(--accent)}
+.ri b{font-weight:500;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ri small{display:block;font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ri .rv{font-family:var(--font-num);font-size:12px}
+.cmain{background:var(--bg)}
+.cscroll{flex:1;overflow:auto;min-height:0}
+.cwrap{max-width:1180px;margin:0 auto;padding:18px 22px 28px;display:flex;flex-direction:column;gap:14px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:24px;align-items:end}
+.h-name{font-size:24px;font-weight:600;display:flex;align-items:center;gap:10px;line-height:1.2}
+.h-legs{color:var(--text-2);margin-top:4px}
+.h-badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.h-num{text-align:right}
+.h-num .k{font-size:11px;color:var(--text-3)}
+.h-num .v{font-family:var(--font-num);font-size:34px;line-height:1.1;letter-spacing:-.02em}
+.h-state{font-size:13px;margin-top:4px}
+.h-state.acc{color:var(--accent)}.h-state.exi{color:var(--exit)}.h-state.err{color:var(--down)}.h-state.warn{color:var(--warn)}.h-state.mute{color:var(--text-3)}
+.h-act{display:flex;gap:8px;align-items:center;padding-bottom:4px}
+.block{background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.block-h{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line)}
+.block-h .pt{font-size:12px}
+.block-h .right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.c-chart .chart-wrap{height:clamp(240px,40vh,420px);flex:none}
+#alerts:empty{display:none}
+#alerts{border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+#alerts .alert:last-child{border-bottom:0}
+.rs{padding:14px 16px 12px;font-size:15px;line-height:2.1;color:var(--text-2)}
+.rs em{font-style:normal;color:var(--text)}
+.rs .em-in{color:var(--accent)}.rs .em-out{color:var(--exit)}
+.tok{display:inline-flex;align-items:center;height:28px;vertical-align:middle;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);margin:0 2px}
+.tok:focus-within{border-color:var(--accent)}
+.tok.err{border-color:var(--down)}
+.tok input{border:0;background:transparent;outline:none;font-family:var(--font-num);font-size:14px;color:var(--text);padding:0 6px;text-align:right;min-width:3ch;width:auto;flex:none;height:100%}
+.tok .u{font-size:11px;color:var(--text-3);padding:0 6px;border:0;border-left:1px solid var(--line);height:100%;display:flex;align-items:center;background:transparent}
+.tok button.u{cursor:pointer;color:var(--text-2)}
+.rs-more{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:8px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--text-3)}
+.rs-more b{font-weight:400;color:var(--text-2);font-family:var(--font-num)}
+.rs-more .grow{flex:1}
+.rs-foot{display:flex;align-items:center;gap:8px}
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px;min-width:0}
+.tile .tk{font-size:11px;color:var(--text-3)}
+.tile .tv{font-family:var(--font-num);font-size:22px;margin-top:4px;white-space:nowrap}
+.tile .ts{font-size:12px;color:var(--text-2);margin-top:6px;line-height:1.6}
+.tile .ts .num{font-size:11.5px}
+@media (max-width:860px){
+  .workspace.cspace{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  .workspace>.pane{display:flex!important}
+  .rail{border-right:0;border-bottom:1px solid var(--line)}
+  .rail .ph{display:none}
+  .rlist{display:flex;overflow-x:auto;padding:6px;gap:4px}
+  .rg{display:none}
+  .ri{width:auto;flex:none;grid-template-columns:8px auto auto;border:1px solid var(--line);border-radius:4px}
+  .ri small{display:none}
+  .cwrap{padding:12px}
+  .hero{grid-template-columns:minmax(0,1fr) auto}
+  .h-act{grid-column:1/-1}
+  .tiles{grid-template-columns:minmax(0,1fr)}
+}
+</style>
+</head>
+<body data-layout-key="tc-layout">
+<div id="app" class="no-term" data-mview="watch">
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><b>arbitern</b></div>
+    <nav class="pages" id="pages" role="tablist" aria-label="页面"></nav>
+    <button class="cmd" data-act="palette" aria-label="打开命令面板"><span>搜索价差或命令</span><kbd>⌘K</kbd></button>
+    <div class="tb-right">
+      <span class="proto" data-tip="全部行情、仓位、订单与交易所品种都是示意数据。&#10;原型不连接控制 API，不会下单。">原型 C</span>
+      <button class="btn ghost" id="demo-toggle" data-act="demo">空工作区</button>
+      <button class="btn ghost icon" data-act="theme" aria-label="切换深浅主题" data-tip="切换深浅主题">◐</button>
+      <button class="btn primary" data-act="add-open">+ 添加价差 <kbd>N</kbd></button>
+    </div>
+  </header>
+  <main class="workspace cspace">
+    <aside class="pane watch rail" aria-label="自选价差">
+      <div class="ph"><input id="watch-q" class="search" placeholder="筛选自选" aria-label="筛选自选"></div>
+      <div class="rlist" id="watch-body" role="listbox" aria-label="自选价差列表"></div>
+    </aside>
+    <section class="pane center cmain" id="center" aria-label="价差详情"></section>
+  </main>
+  <section class="opage" id="opage" aria-label="机会"></section>
+  <section class="rpage" id="rpage" aria-label="记录"><section class="terminal" id="terminal" aria-label="记录"></section></section>
+  <footer class="statusbar" id="statusbar"></footer>
+  <nav class="mnav" id="mnav"></nav>
+</div>
+<div id="layer"></div>
+<div id="tip" role="tooltip"></div>
+<div id="toasts" aria-live="polite"></div>
+<script src="prototype-a-data.js?v=20261014f"></script>
+<script src="prototype-a.js?v=20261014f"></script>
+<script src="prototype-a-ui.js?v=20261014f"></script>
+<script src="prototype-c.js?v=20261014f"></script>
+</body>
+</html>

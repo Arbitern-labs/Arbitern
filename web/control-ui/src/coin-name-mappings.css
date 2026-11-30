@@ -1,0 +1,14 @@
+.coin-name-mappings { min-width: 0; margin-bottom: 20px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.coin-name-mappings__form fieldset { display: grid; grid-template-columns: 1fr 100px 2fr 1fr auto; gap: 10px; align-items: end; margin: 12px 0; padding: 0; border: 0; min-width: 0; }
+.coin-name-mappings__form label { display: grid; gap: 5px; min-width: 0; font-size: 11px; color: var(--muted); }
+.coin-name-mappings__form :is(.ant-select, .antd-native-select, input) { width: 100%; min-width: 0; }
+.coin-name-mappings__actions { display: flex; gap: 5px; }
+.coin-name-mappings__table { max-width: 100%; overflow-x: auto; }
+.coin-name-mappings table { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 11px; text-align: left; }
+.coin-name-mappings :is(th, td) { padding: 7px 10px; border-bottom: 1px solid var(--line); }
+.coin-name-mappings th { background: var(--surface-raised); color: var(--muted); font-weight: 600; }
+.coin-name-mappings tbody tr:nth-child(odd) { background: var(--surface-raised); }
+.coin-name-mappings__venue { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.coin-name-mappings__unified { color: var(--primary); }
+@media (max-width: 820px) { .coin-name-mappings__form fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .coin-name-mappings__form fieldset { grid-template-columns: minmax(0, 1fr); } }

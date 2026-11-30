@@ -1,0 +1,21 @@
+.opening-amount-fields {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.opening-amount-fields__grid {
+  min-width: 0;
+}
+
+.opening-amount-minimum {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+@container hedging-composer (max-width: 520px) {
+  .opening-amount-fields__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

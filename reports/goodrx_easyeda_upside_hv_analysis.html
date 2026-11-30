@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <style>
+@page {
+    size: A4;
+    margin: 25mm 20mm 20mm 20mm;
+
+    @top-center {
+        content: "GoodRx、EasyEDA 与 Upside：免费工具如何嵌入交易并持续变现  |  横纵分析法深度研究报告";
+        font-family: "Droid Sans Fallback", Helvetica, Arial, sans-serif;
+        font-size: 8pt;
+        color: #95a5a6;
+        border-bottom: 0.5pt solid #ecf0f1;
+        padding-bottom: 3mm;
+    }
+
+    @bottom-center {
+        content: "第 " counter(page) " 页";
+        font-family: "Droid Sans Fallback", Helvetica, Arial, sans-serif;
+        font-size: 8pt;
+        color: #95a5a6;
+        border-top: 0.8pt solid #1a5276;
+        padding-top: 2mm;
+    }
+}
+
+@page :first {
+    @top-center { content: none; }
+    @bottom-center { content: none; }
+}
+
+body {
+    font-family: "Droid Sans Fallback", Helvetica, Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.75;
+    color: #2c3e50;
+    text-align: justify;
+}
+
+/* 封面 */
+.cover {
+    page-break-after: always;
+    text-align: center;
+    padding-top: 45%;
+}
+.cover h1 {
+    font-size: 28pt;
+    color: #1a5276;
+    margin-bottom: 8mm;
+    font-weight: bold;
+    letter-spacing: 2pt;
+}
+.cover .subtitle {
+    font-size: 14pt;
+    color: #95a5a6;
+    margin-bottom: 6mm;
+}
+.cover .meta {
+    font-size: 11pt;
+    color: #95a5a6;
+    margin-bottom: 4mm;
+}
+.cover .divider {
+    width: 60%;
+    margin: 8mm auto;
+    border: none;
+    border-top: 1.5pt solid #1a5276;
+}
+
+/* 一级标题 */
+h1 {
+    font-size: 20pt;
+    color: #1a5276;
+    margin-top: 16mm;
+    margin-bottom: 6mm;
+    padding-bottom: 3mm;
+    border-bottom: 2pt solid #1a5276;
+    page-break-before: always;
+    font-weight: bold;
+}
+
+/* 二级标题 */
+h2 {
+    font-size: 14pt;
+    color: #1e8449;
+    margin-top: 10mm;
+    margin-bottom: 5mm;
+    font-weight: bold;
+}
+
+/* 三级标题 */
+h3 {
+    font-size: 12pt;
+    color: #2e86c1;
+    margin-top: 6mm;
+    margin-bottom: 3mm;
+    font-weight: bold;
+}
+
+h4 {
+    font-size: 11pt;
+    color: #5b2c6f;
+    margin-top: 5mm;
+    margin-bottom: 2mm;
+    font-weight: bold;
+}
+
+/* 段落 */
+p {
+    margin-top: 1.5mm;
+    margin-bottom: 1.5mm;
+    orphans: 3;
+    widows: 3;
+}
+
+/* 引用块 */
+blockquote {
+    margin: 4mm 0;
+    padding: 4mm 4mm 4mm 10mm;
+    background: #f8f9fa;
+    border-left: 3pt solid #1a5276;
+    color: #5d6d7e;
+    font-size: 10pt;
+}
+blockquote p {
+    margin: 1mm 0;
+}
+
+/* 粗体 */
+strong, b {
+    font-weight: bold;
+    color: #1a252f;
+}
+
+/* 行内代码 */
+code {
+    font-family: "Courier New", Courier, monospace;
+    background: #fdf2e9;
+    color: #c0392b;
+    padding: 0.5mm 1.5mm;
+    border-radius: 2pt;
+    font-size: 9.5pt;
+}
+
+/* 表格 */
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 4mm 0;
+    font-size: 9.5pt;
+}
+thead th {
+    background: #1a5276;
+    color: white;
+    padding: 3mm;
+    text-align: left;
+    font-weight: bold;
+}
+tbody td {
+    padding: 2.5mm 3mm;
+    border-bottom: 0.5pt solid #bdc3c7;
+}
+tbody tr:nth-child(even) {
+    background: #f8f9fa;
+}
+
+/* 分隔线 */
+hr {
+    border: none;
+    border-top: 0.5pt solid #bdc3c7;
+    margin: 4mm 0;
+}
+
+/* 列表 */
+ul, ol {
+    margin: 2mm 0;
+    padding-left: 8mm;
+}
+li {
+    margin-bottom: 1mm;
+}
+
+/* 链接 */
+a {
+    color: #2e86c1;
+    text-decoration: none;
+}
+</style>
+</head>
+<body>
+
+    <div class="cover">
+        <h1 style="page-break-before: avoid; border: none;">GoodRx、EasyEDA 与 Upside：免费工具如何嵌入交易并持续变现</h1>
+        <div class="subtitle">横纵分析法深度研究报告</div>
+        <div class='meta'>研究时间：2026-08-20 | 所属领域：嵌入式商业模式、交易归因、垂直整合 | 研究对象类型：商业模式案例组</div>
+        <hr class="divider">
+        <div class="meta">作者: 数字生命卡兹克</div>
+    </div>
+    
+
+<blockquote>
+<p>研究时间：2026-08-20 | 所属领域：嵌入式商业模式、交易归因、垂直整合 | 研究对象类型：商业模式案例组</p>
+</blockquote>
+<h2>一、一句话定义</h2>
+<p>这三个项目看起来都像「先把工具免费给用户，再从后面的交易里分钱」，但它们其实代表三种完全不同的生意：<strong>GoodRx 把免费药价查询嵌进美国处方理赔协议，按完成的处方交易收费；EasyEDA 把免费设计软件放在 PCB 制造和元器件采购之前，由同一集团赚后端实物供应链毛利；Upside 则把免费返现入口接到线下零售交易数据上，只对它所认定的“新增利润”收取分成。</strong></p>
+<p>如果用三个动词概括，就是：</p>
+<ul>
+<li>GoodRx：<strong>路由（route）</strong>——把交易导入一个已经存在的行业结算网络。</li>
+<li>EasyEDA：<strong>转化（convert）</strong>——把设计文件直接转化为自家供应链订单。</li>
+<li>Upside：<strong>证明（prove）</strong>——不仅证明成交发生，还试图证明成交原本不会发生。</li>
+</ul>
+<p>这三个案例真正值得研究的地方，不是某个隐藏的 referral code，而是它们分别找到了一个能被结算系统承认的「交易对象」：一笔已完成的药房理赔、一套可制造的 Gerber/BOM/CPL 文件，或一笔被匹配并估算为增量的线下消费。</p>
+<h2>二、先拆掉「返佣 tag」这个容易误导的说法</h2>
+<p>在交易工具里，“tag”至少可能指四种东西，而这四种东西的商业价值差别很大。</p>
+<table>
+<thead>
+<tr>
+<th>类型</th>
+<th>作用</th>
+<th>典型对象</th>
+<th>是否只做归因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>点击追踪码</td>
+<td>证明用户从哪个链接来</td>
+<td>affiliate 参数、UTM</td>
+<td>是</td>
+</tr>
+<tr>
+<td>交易路由码</td>
+<td>决定交易由谁处理、适用什么规则</td>
+<td>GoodRx 券上的 RxIIN/BIN、PCN、Group 等</td>
+<td>否；它还参与定价与理赔</td>
+</tr>
+<tr>
+<td>生产数据对象</td>
+<td>把用户成果变成可执行订单</td>
+<td>EasyEDA 的 Gerber、BOM、CPL、订单号</td>
+<td>否；它就是履约输入</td>
+</tr>
+<tr>
+<td>归因模型</td>
+<td>估算平台造成了多少额外结果</td>
+<td>Upside 的 Claim、交易匹配和控制组</td>
+<td>不只是识别成交，还估算反事实</td>
+</tr>
+</tbody>
+</table>
+<p>所以，把这三家都叫「软件里塞返佣 tag」会漏掉最重要的部分。</p>
+<p>GoodRx 的行业字段不是普通广告 ID。它们让药房系统知道这笔处方应当被路由到哪个处理方、使用哪套价格和计划规则。EasyEDA 里的元件 C-code 也不是 affiliate code，它是供应商料号；真正连接收入的是用户把设计数据带进同集团的报价、购物车和订单系统。Upside 更不是只看最后一次点击，它先确认交易，再用对照组估算其中有多少是平台带来的增量。</p>
+<p>一个隐藏 tag 只能解决「谁应当拿钱」。这三套系统解决的是更难的问题：<strong>为什么交易能发生、交易怎样被执行、平台创造的价值怎样被计算。</strong></p>
+<h2>三、纵向案例一：GoodRx——把价格搜索变成处方理赔入口</h2>
+<h3>3.1 起点：同一种药，没有一个显而易见的价格</h3>
+<p>GoodRx 2011 年成立。它面对的是一个很特殊的市场：美国处方药的消费者价格并不是货架上写着的单一数字。药房、PBM（Pharmacy Benefit Manager，药品福利管理机构）、保险计划、现金折扣网络、药品规格和地区都会改变结果。一个人即使有保险，也可能遇到现金折扣价低于保险 copay 的情况。</p>
+<p>这给了 GoodRx 一个非常尖锐的免费入口：用户并不是来“逛内容”，而是在取药之前问一个立即会影响付款的问题——我去哪个药房、出示什么信息，能少付多少钱？</p>
+<p>GoodRx 把不同来源的处方价格聚合起来，用户输入药名、剂量、数量和地区，选择某家药房后取得一张券。服务对普通用户免费。关键是，这张券并不只是网页上显示的一串优惠口令，它带着药房理赔系统能够读取的字段。</p>
+<h3>3.2 一笔普通 GoodRx 交易到底怎样发生</h3>
+<p>可以把用户看到的流程和后台真正发生的流程分开看。</p>
+<p>用户侧很简单：</p>
+<ol>
+<li>在 GoodRx 搜索药品、剂量、数量和所在地。</li>
+<li>比较附近药房显示的价格。</li>
+<li>选择一张当前优惠券，在结账处理前交给药剂师。</li>
+<li>药剂师把券上的信息录入药房系统。</li>
+<li>系统返回可用价格，用户向药房支付折扣后的药价并取药。</li>
+</ol>
+<p>后台多了一层处方理赔网络：</p>
+<pre><code class="language-text">用户选择 GoodRx 价格
+        ↓
+药房录入 RxIIN/BIN、PCN、Group、Member ID 等字段
+        ↓
+药房系统把交易路由至对应 PBM/处理网络并完成 adjudication
+        ↓
+处方真正 fill，消费者向药房付款
+        ↓
+PBM 或直签药房把合资格交易反馈给 GoodRx
+        ↓
+GoodRx 按合同确认交易收入
+</code></pre>
+<p>NCPDP 的官方说明很清楚：RxIIN、RxPCN、RxGRP 等字段用于在服务发生时路由和 adjudicate 药房理赔。GoodRx 自己又明确说明，普通优惠券上的 Member ID 并不分配给某一个具体的人，不同券出现不同 Member ID 很正常；药剂师需要输入当前券的完整信息来应用相应折扣。</p>
+<p>这带来一个重要纠正：<strong>这些字段不是 GoodRx 悄悄塞进去的“作者个人返佣 tag”。</strong> 它们首先是行业理赔和计划上下文的一部分。GoodRx 能归因，是因为用户使用了 GoodRx 提供的代码，交易沿着对应网络完成，并且处方填充被合作方报告。代码既是路由工具，也是交易归因载体，但不能把它等同于网页 affiliate ID。</p>
+<h3>3.3 钱从哪里来：不是用户给 GoodRx 交药费</h3>
+<p>普通优惠券场景的简化资金关系是：</p>
+<pre><code class="language-text">消费者 ──折扣后药价──&gt; 药房
+药房 ──理赔/网络相关费用──&gt; PBM 或处理网络
+PBM ──合同约定的比例费或固定费──&gt; GoodRx
+</code></pre>
+<p>GoodRx 的 2025 年 10-K 写明：当消费者使用 GoodRx code 填充处方并相对药房 list price 节省费用时，PBM 从消费者支付金额中取得一部分，GoodRx 再从 PBM 获得该金额的一定比例或固定付款，作为把消费者导向该 PBM 价格和药房的补偿。</p>
+<p>合同并不只有一种。GoodRx 的公开文件显示，多数 PBM 合同采用 PBM 向药房收费的一定比例，少数按每笔交易固定收费；比例合同常带有每笔最低固定费用，有的还按月度处方量分档。自 2022 年末起，GoodRx 也开始与部分药房直接签约：药房直接提供议定价格，GoodRx 在处方填充时取得每笔固定或浮动费用。</p>
+<p>这里有三个会被“返佣”一词掩盖的细节：</p>
+<ul>
+<li>GoodRx 的收入确认点不是领取优惠券，而是处方实际完成填充。</li>
+<li>用户支付的药价不是 GoodRx 收入，GoodRx 收到的只是合作合同规定的那一部分费用。</li>
+<li>具体 PBM、药房、药品和交易量对应的费率属于商业合同，公开材料没有给出一张统一、当前、逐笔可套用的费率表。</li>
+</ul>
+<p>因此，不能拿消费者节省金额、药品 GMV 或 PBM 收费，直接乘一个网上流传的比例就说是 GoodRx 净利润。收入、毛利和净利润是三件事。</p>
+<h3>3.4 规模到底有多大</h3>
+<p>GoodRx 的财务披露足以证明这种模式可以长成大生意。2025 年公司总收入约 7.969 亿美元，其中处方交易收入约 5.440 亿美元，占总收入 68%；2024 年处方交易收入约 5.775 亿美元。2025 年公司营业利润约 8,749 万美元。</p>
+<table>
+<thead>
+<tr>
+<th>年度</th>
+<th style="text-align: right;">总收入</th>
+<th style="text-align: right;">处方交易收入</th>
+<th style="text-align: right;">处方交易占比</th>
+<th style="text-align: right;">Pharma direct 收入</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2023</td>
+<td style="text-align: right;">7.503 亿美元</td>
+<td style="text-align: right;">5.507 亿美元</td>
+<td style="text-align: right;">73%</td>
+<td style="text-align: right;">0.851 亿美元</td>
+</tr>
+<tr>
+<td>2024</td>
+<td style="text-align: right;">7.923 亿美元</td>
+<td style="text-align: right;">5.775 亿美元</td>
+<td style="text-align: right;">73%</td>
+<td style="text-align: right;">1.072 亿美元</td>
+</tr>
+<tr>
+<td>2025</td>
+<td style="text-align: right;">7.969 亿美元</td>
+<td style="text-align: right;">5.440 亿美元</td>
+<td style="text-align: right;">68%</td>
+<td style="text-align: right;">1.514 亿美元</td>
+</tr>
+</tbody>
+</table>
+<p>这个数字支持你的直觉：嵌入高频、高金额的真实交易网络后，单笔费用即使不夸张，累计收入也可能非常可观。但另一半事实也同样重要：2025 年处方交易收入同比下降约 6%，原因包括线下药房关闭、某个 Integrated Savings Program 客户削减交易量等。它不是躺赚，而是高度依赖 PBM、药房网络和线下履约稳定性的渠道生意。</p>
+<h3>3.5 从「用户出示券」到「券消失」</h3>
+<p>GoodRx 后来的演进很值得注意。</p>
+<ul>
+<li>GoodRx Gold 把一部分用户转成订阅会员。消费者向 GoodRx 付订阅费，但买药时仍向药房付药价。</li>
+<li>与药房直签让 GoodRx 不再完全依赖 PBM 作为唯一付费路径。</li>
+<li>2023 年开始运行的 Integrated Savings Program（ISP）更进一步：符合资格的参保人继续使用自己的保险卡，后台比较保险价格与符合条件的 GoodRx 价格，并使用较低者，有些情况下还能计入免赔额。</li>
+</ul>
+<p>最早的产品需要消费者主动搜索、打开券、让药剂师输入代码；ISP 把价格比较藏进原有保险理赔流。这里出现了一个反直觉的演化：<strong>最成熟的嵌入式模式，往往不是 tag 越来越显眼，而是用户再也不需要看见它。</strong></p>
+<p>因为真正稳定的护城河不是一串码，而是 GoodRx 与 PBM、药房、保险计划之间的合同、价格网络、理赔兼容和交易报告关系。</p>
+<h3>3.6 这门生意最脆弱的地方</h3>
+<p>GoodRx 的优势和风险来自同一个地方：它卡在一个强协议、强监管、强集中度的产业网络中。</p>
+<ul>
+<li>2025 年前三大 PBM 客户占公司收入约 22%。这比 2023 年的 32%有所下降，但集中风险仍在。</li>
+<li>绝大多数处方交易收入来自实体药房。连锁门店关闭、药房被移出网络，都会直接减少可结算交易。</li>
+<li>独立药房长期质疑某些折扣卡交易的报销和费用结构，认为可能出现低于成本的结算；相关反垄断诉讼中的指控截至研究日并未成为终局裁决，不能当作已证事实。</li>
+<li>健康数据不是普通营销数据。FTC 2023 年针对 GoodRx 的隐私执法涉及其向广告平台分享敏感健康信息的指控和命令，说明“交易归因数据还能拿去做广告”在医疗场景里尤其危险。</li>
+</ul>
+<p>GoodRx 给出的不是「怎样偷偷加码」的模板，而是一个更高门槛的答案：<strong>如果免费工具能把用户送入一个可审计、可按结果结算的行业协议，平台可以获得持续交易收入；代价是必须承担该协议网络的监管、集中度和利益冲突。</strong></p>
+<h2>四、纵向案例二：EasyEDA——免费设计软件不是广告位，而是制造业的订单入口</h2>
+<h3>4.1 历史顺序决定了它为什么会免费</h3>
+<p>嘉立创集团的官方大事记给出了一个很关键的顺序：2006 年先有 PCB 打样和小批量制造，2012 年上线元器件自营商城，2014 年才上线 EasyEDA 海外版，2015 年扩展 PCBA 服务，2017 年上线国内 EDA，2020 年推出专业版，2021 年完成多品牌战略整合。</p>
+<p>这和典型 SaaS 的成长方向相反。</p>
+<p>典型 SaaS 是先有软件，再寻找怎么收费；EasyEDA 背后的集团先有真正收钱的 PCB、元件和组装能力，再把免费的设计工具向上游延伸。它不需要把每个工程师都转成软件订阅用户，因为工程师只要在其中一部分项目里选择 JLCPCB 或 LCSC，后端就有更大的收入池。</p>
+<p>EasyEDA 官方把自己描述为集成 LCSC 元器件目录和 JLCPCB PCB 服务的设计工具。其核心编辑功能对个人和商业使用都可以免费，付费版主要卖更多云存储、私有库、日志、支持等增值服务。这个定价不是慈善，也不只是靠广告补贴，而是由集团后端业务允许的一种获客策略。</p>
+<h3>4.2 从原理图到一张真实订单</h3>
+<p>工程师使用 EasyEDA 的典型路径是：</p>
+<pre><code class="language-text">画原理图
+  ↓
+从元件库选择器件，绑定符号、封装和供应商料号
+  ↓
+把原理图转换成 PCB，布局布线并做 DRC
+  ↓
+生成 Gerber 制造文件
+  ├── PCB Order → JLCPCB 报价与制造
+  └── BOM + CPL/Pick-and-Place → PCBA 匹配、贴装
+
+另一路：
+BOM → Order Parts → LCSC 上传清单、查库存、采购元器件
+</code></pre>
+<p>这里的三个文件分别承担不同角色：</p>
+<ul>
+<li><strong>Gerber</strong> 描述 PCB 各层的制造图形，是板厂能够加工的主要输入。</li>
+<li><strong>BOM</strong> 列出需要购买和装配的元器件。</li>
+<li><strong>CPL/Pick-and-Place</strong> 描述元件在板上的坐标、旋转和层面，供贴片装配使用。</li>
+</ul>
+<p>EasyEDA Pro 文档明确写到：用户可以从编辑器生成 Gerber 并进入 PCB Order；元器件采购则可把 BOM 上传到 LCSC；同一 EasyEDA 账户可以直接登录 JLCPCB。标准版文档还说明，若要做 SMT 组装，需要上传 BOM 和 Pick-and-Place 文件。</p>
+<p>这条路径的厉害之处不只是按钮上写着「去 JLCPCB 下单」。在用户设计期间，器件已经被映射为可采购、可贴装的结构化对象。到下单时，供应链拿到的不是一句“我想做这块板”，而是接近生产就绪的数据。</p>
+<h3>4.3 C-code 不是返佣码，真正的归因对象是订单</h3>
+<p>EasyEDA 元件库中常见的 C-code 是 LCSC/JLCPCB 体系里的元器件料号。它用来识别具体器件、封装、库存或贴装可用性，不是证明“某个作者介绍了客户”的 affiliate tag。</p>
+<p>这套模式里的确定性连接来自：</p>
+<pre><code class="language-text">账户 + 项目数据 + Gerber/BOM/CPL + 报价/购物车 + 订单 ID
+</code></pre>
+<p>用户从 EasyEDA 发起订单，设计资料被带入 JLCPCB 或 LCSC 的系统，集团自然知道订单来自哪个入口。它不需要靠一个第三方返佣码在月末找供应商对账，因为软件入口和后端成交系统属于同一集团生态。</p>
+<p>官方资料也明确说明 EasyEDA、JLCPCB 和 LCSC 属于同一集团的关联公司；EasyEDA 会为统一登录、PCB/SMT 下单和元件订单向相关公司传递必要的账户、订单或 BOM 信息。与此同时，LCSC 元件采购和 JLCPCB SMT 订单的库存、价格及采购仍可能彼此独立，不能把集团协同误写成所有仓库和账本完全合一。</p>
+<h3>4.4 它到底赚什么钱</h3>
+<p>用户在后端可能支付：</p>
+<ul>
+<li>PCB 打样或批量制造费用；</li>
+<li>元器件采购价；</li>
+<li>SMT 贴片、插件、钢网、测试或特殊工艺费用；</li>
+<li>物流和加急费用；</li>
+<li>以及少数情况下的软件增值订阅。</li>
+</ul>
+<p>集团因而能从元器件购销价差、PCB 制造毛利、装配服务和其他制造服务中获利。<strong>公开资料没有披露 EasyEDA 每导入一张订单会获得多少内部佣金，也没有证据表明存在一个类似第三方 affiliate 的统一分成率。</strong> 最稳妥的说法是：免费软件降低集团获客成本并提高订单转化，利润主要留在后端实物供应链；至于集团内部怎样核算贡献，外部无法知道。</p>
+<p>这和 GoodRx 有一个根本差别。GoodRx 不拥有药厂或药房库存，主要对外部合作网络收取交易费；EasyEDA 所属集团则控制或经营大量后端供给能力。前者更像收过路费，后者更像免费送你一张精确的施工图，然后承接施工和材料。</p>
+<h3>4.5 为什么免费 EDA 对制造业务特别有效</h3>
+<p>普通内容网站也能给 JLCPCB 导流，但 EasyEDA 的流量质量完全不同。</p>
+<p>一个人在搜索“什么是 PCB”时，距离付款可能还很远；一个人已经画完板、通过 DRC、生成 Gerber 和 BOM 时，采购意图几乎写在文件里。EasyEDA 占据的不是泛流量入口，而是<strong>从设计完成到不可逆生产决策之间的最后一公里</strong>。</p>
+<p>更深一层，免费工具还替后端制造业务做了四件传统销售和工程支持要花钱做的事：</p>
+<ol>
+<li><strong>标准化需求。</strong> 用户按工具的数据结构画图，制造端更容易自动读取。</li>
+<li><strong>提前约束可制造性。</strong> DRC、封装和贴装库减少明显错误和来回沟通。</li>
+<li><strong>在设计时影响采购。</strong> 工程师选元件时就能看到真实料号、库存和是否支持 JLCPCB 贴装。</li>
+<li><strong>积累复购上下文。</strong> 项目、元件库、历史版本和账户留在同一工作区，下一次打样继续从这里开始。</li>
+</ol>
+<p>这就是“卖铲子”里非常高级的一种：铲子不只是用来挖矿，铲子的尺寸和接口还刚好对应自家矿区的运输、冶炼和结算系统。</p>
+<h3>4.6 它不是不可逃离的硬锁定</h3>
+<p>EasyEDA 仍然允许导出 Gerber、BOM、Pick-and-Place 等通用文件，用户可以把文件交给别的板厂，也可以从其他 EDA 导入或导出部分格式。因此它主要是便利性、数据连续性、器件库和制造集成造成的软锁定，而不是文件无法迁出的硬锁定。</p>
+<p>这点很重要。一个免费工具若必须扣住用户文件才能赚钱，会很快遭遇信任问题；EasyEDA 更有力量的地方是让留在这条链路上足够省事，而不是彻底堵死出口。</p>
+<p>它的风险也由此清楚起来：KiCad、Altium 等替代工具会争夺设计入口；供应链缺货、交期、跨境政策或制造质量会反过来伤害软件入口；云端工程文件又带来知识产权和隐私顾虑。免费软件给制造业务输送订单的同时，也把后端供应链的口碑直接写回软件品牌。</p>
+<h2>五、纵向案例三：Upside——从「成交返现」升级为「新增利润分成」</h2>
+<h3>5.1 它卖的不是优惠券，而是一种商户承诺</h3>
+<p>Upside 前身为 GetUpside。官方时间线显示，公司 2015 年完成 Series A，2016 年开始运营并接入首批加油站，2017 年扩展到餐饮，2018 年进入杂货，2022 年更名为 Upside，2023 年进入移动支付，2024 年又扩展到五金零售。</p>
+<p>消费者看到的是一个很熟悉的返现 App：附近哪家加油站、餐厅或杂货店有优惠，先 Claim，再去消费，之后收到 cash back。</p>
+<p>商户看到的承诺却与传统优惠券不同。Upside 公开宣称：没有加入费、启动费和固定月费；平台只在带来可证明的、盈利的增量结果时收取利润分成。如果一笔交易本来就会发生，或者没有利润，商户不为该交易承担 profit-share fee 或用户促销。</p>
+<p>这句话很有吸引力，因为它把商户最怕的问题直接写进计费逻辑：不要拿我本来就有的顾客发一张券，再说整笔营业额都是你带来的。</p>
+<h3>5.2 第一层：先证明这笔交易确实发生</h3>
+<p>标准流程大致如下：</p>
+<ol>
+<li>用户在 App 中 Claim 某家具体门店的个性化返现优惠。</li>
+<li>用户到店并使用已添加到 Upside Wallet 的信用卡或借记卡正常付款；某些场景需要 check-in 或上传收据。</li>
+<li>商户或数据合作方把去标识化的交易记录提供给 Upside。</li>
+<li>Upside 结合 Claim、门店、时间、金额、地理位置、收据，以及卡片前六位和后四位等信息，把用户侧行为与商户侧交易记录匹配。</li>
+<li>匹配成功、交易未被取消或退货后，返现进入用户余额。</li>
+</ol>
+<p>Upside 的商户 FAQ 说明，完整卡号由第三方卡处理伙伴处理；平台从商户侧取得的数据可以包括门店 ID、时间戳和卡片前六位/后四位。公开条款还允许用忠诚度卡号、信用卡标识、电话号码或移动设备位置等信息辅助交易匹配。</p>
+<p>不能把这简化成「前六位 + 后四位就唯一识别所有交易」。移动钱包会产生卡号 token，碰撞和数据延迟也会存在。更准确的理解是：Upside 用多字段做一次受约束的 join，收据和人工检查则是部分场景的 fallback。</p>
+<p>标准卡交易中，消费者直接向商户付款，Upside 在事后核验。Pay with Upside 又把平台推进了一步：用户在 App 中生成条形码或二维码，在收银台扫码；按照当前条款，用户实际上向 Upside 购买一张由商户发行、金额等于本次消费的可兑换礼品卡，再当场兑换。银行卡账单显示向 Upside 扣款，结算完成后预授权金额调整。这样一来，平台对支付链路的控制更强，返现也可以更快确认。</p>
+<h3>5.3 第二层：成交是真的，但它真是 Upside 带来的吗</h3>
+<p>交易匹配只回答「买了没有」。Upside 要收费，还要回答第二个问题：<strong>如果没有这张优惠，这个人原本会不会来？</strong></p>
+<p>官方公开的方法是 test-versus-control：</p>
+<ol>
+<li>用户 Claim 优惠后，Upside利用商户交易数据建立其历史购买画像。</li>
+<li>为该用户找到 10 到 100 名历史购买行为相似、但没有使用 Upside 的非 Upside 用户。</li>
+<li>这些控制用户的平均消费，被当成“没有 Upside 时该用户预期会产生的消费”。</li>
+<li>Upside 用户的实际消费与这个预期值之间的差额，被认定为增量并归因给 Upside。</li>
+</ol>
+<p>用一个纯说明性的公式表达：</p>
+<pre><code class="language-text">增量销售额 = 使用 Upside 后的实际消费 − 匹配控制组的预期消费
+增量毛利润 = 增量销售额 × 商户适用毛利率
+商户项目成本 = 消费者促销/返现 + Upside 利润分成
+商户净增量利润 = 增量毛利润 − 商户项目成本
+</code></pre>
+<p>这个公式用于解释逻辑，不是 Upside 公布的标准合同。不同商户的毛利约束、优惠承担、费用阈值和实际 profit-share 百分比没有公开，不能自行填入一个统一费率。</p>
+<h3>5.4 「只分增量利润」为什么很高级，也为什么最有争议</h3>
+<p>传统 affiliate 或 last-click 网络通常只要证明点击之后成交，就可能对整笔合资格销售计费。Upside 多加了一道反事实判断：成交是事实，但若模型认为它本来就会发生，就不向商户收取利润分成。</p>
+<p>因此它实际维护两套账：</p>
+<table>
+<thead>
+<tr>
+<th>账本</th>
+<th>回答的问题</th>
+<th>主要证据</th>
+<th>确定性</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>交易账本</td>
+<td>某人是否在某店完成消费</td>
+<td>Claim、门店、时间、卡片掩码、收据、POS 数据</td>
+<td>较强，但仍会有匹配失败</td>
+</tr>
+<tr>
+<td>增量账本</td>
+<td>没有 Upside 时，这笔消费是否仍会发生</td>
+<td>历史行为相似的非 Upside 控制组</td>
+<td>模型估计，不是直接观察</td>
+</tr>
+</tbody>
+</table>
+<p>它的商业创新主要发生在第二套账本上。平台不是只卖流量，而是试图把自己的收入与商户多赚到的钱绑定。这能降低商户尝试门槛，也让平台有动力控制优惠额度：返现太低改变不了行为，返现太高又会吃掉毛利。</p>
+<p>但这里必须保留证据边界。Upside 把自己的方法叫 test-versus-control，并称结果经过合作商户和第三方验证；公开方法展示的是按历史购买行为匹配对照用户，并没有披露随机分配、完整协变量、置信区间、统一 holdout 或全部异常处理。主动 Claim 优惠的人可能天然更价格敏感，匹配可以降低这种差异，却不能保证消除所有未观测偏差。</p>
+<p>所以，严谨表述不是「Upside 数学上证明了每一美元因果增量」，而是：<strong>Upside 依据自己的匹配控制组方法估算增量，并把这个估算写进商户的绩效结算。</strong> 它比简单 last-click 更接近商户真正关心的问题，但仍依赖商户是否信任模型、数据质量和审计方式。</p>
+<h3>5.5 钱如何分</h3>
+<p>标准场景可以这样看：</p>
+<pre><code class="language-text">消费者 ──正常付款──&gt; 商户
+商户 ──去标识化交易数据──&gt; Upside
+
+被估算出的增量毛利润
+  ├── 消费者促销 / cash back
+  ├── Upside profit share
+  └── 商户保留的净增量利润
+
+Upside ──返现余额及提现──&gt; 消费者
+</code></pre>
+<p>当前公开 FAQ 明确表示，Upside 的收入来自其为零售商创造的增量利润的一部分，而不是按曝光、点击、加入费或所有交易统一抽成。它同时展示 promotion costs 和 profit share fees，但没有公开通用分成比例。</p>
+<p>这也是为什么不能只看用户拿到“每加仑几美分”或“消费额若干百分比返现”，就倒推出 Upside 的费率。消费者返现、商户承担的促销、Upside 自己补贴的部分和平台利润分成，是四个可能不同的账目。</p>
+<p>Upside 官网目前自报累计向消费者返现超过 10 亿美元、为零售商创造 25 亿美元增量利润、每年约 60 亿美元交易额流经平台。这些数字能说明业务体量，但属于公司口径，并非本报告能够独立审计的财务报表数据。</p>
+<h3>5.6 它的护城河和风险都在数据里</h3>
+<p>Upside 的循环是：商户越多，用户越容易在日常消费中找到优惠；用户和交易越多，平台越能学习优惠响应；匹配和个性化越好，商户越愿意接入。Uber、Lyft、Instacart、Chime 等合作应用还能把优惠嵌入别人的入口，扩大分发，而商户 POS 历史数据则比一个普通返现 App 更难复制。</p>
+<p>风险也一一对应：</p>
+<ul>
+<li>交易 feed 延迟、换卡、移动钱包 token、退货或收据错误会让真实交易匹配失败。</li>
+<li>上传他人收据、虚构交易、多账户和优惠叠加需要持续反作弊。</li>
+<li>卡片掩码、位置、门店、消费时间、购买历史和收据组合起来仍是敏感行为数据，即使没有姓名也不等于没有隐私风险。</li>
+<li>最大的商业风险是归因信任：如果商户认为控制组不公平、模型把自然回流算成增量，整套“只在你赚钱时收费”的承诺就会动摇。</li>
+</ul>
+<p>Upside 最值得借鉴的不是 cash back 皮肤，而是它把平台收费从「我给你曝光了」改成「我愿意和你争论并核算我到底多创造了多少利润」。这比 affiliate 更接近价值分成，也比 affiliate 更难做。</p>
+<h2>六、横向分析：三种嵌入式生意到底差在哪里</h2>
+<h3>6.1 一张结构总表</h3>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>GoodRx</th>
+<th>EasyEDA / JLCPCB / LCSC</th>
+<th>Upside</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>免费入口</td>
+<td>药价搜索与普通优惠券</td>
+<td>PCB 原理图、布局布线与项目工具</td>
+<td>本地消费返现 App / 合作应用优惠</td>
+</tr>
+<tr>
+<td>入口时刻</td>
+<td>取药与选择药房之前</td>
+<td>设计完成、采购和制造之前</td>
+<td>选择去哪家店之前</td>
+</tr>
+<tr>
+<td>主要用户</td>
+<td>处方药消费者</td>
+<td>电子工程师、Maker、硬件企业</td>
+<td>日常消费者；另一侧是线下商户</td>
+</tr>
+<tr>
+<td>最终付费方</td>
+<td>PBM、直签药房、药企；另有订阅用户</td>
+<td>购买 PCB、元件、SMT 和其他制造服务的客户</td>
+<td>零售商</td>
+</tr>
+<tr>
+<td>可收费事件</td>
+<td>使用 GoodRx code 后处方完成填充</td>
+<td>设计资料进入报价、购物车并形成供应链订单</td>
+<td>已验证交易中被模型认定为增量的利润</td>
+</tr>
+<tr>
+<td>核心载体</td>
+<td>药房理赔路由字段与 fill 报告</td>
+<td>Gerber、BOM、CPL、账户和订单 ID</td>
+<td>Claim、交易匹配、商户 POS 数据、控制组</td>
+</tr>
+<tr>
+<td>归因确定性</td>
+<td>对“是否使用该 code 填药”较强</td>
+<td>对“是否在自家系统下单”很强</td>
+<td>成交匹配较强；增量因果为模型估算</td>
+</tr>
+<tr>
+<td>收入形态</td>
+<td>PBM 费用比例或每笔固定/浮动费用</td>
+<td>元件价差、PCB/SMT/物流等后端毛利</td>
+<td>增量利润分成及相关促销结算</td>
+</tr>
+<tr>
+<td>通用费率公开吗</td>
+<td>否</td>
+<td>不适用；内部导流核算未公开</td>
+<td>否</td>
+</tr>
+<tr>
+<td>资产与运营负担</td>
+<td>较轻，但合同、合规和行业整合重</td>
+<td>最重，需要工厂、库存、供应链和物流</td>
+<td>较轻，但数据接入、模型、反作弊和结算重</td>
+</tr>
+<tr>
+<td>核心护城河</td>
+<td>价格、PBM/药房合同和理赔网络</td>
+<td>设计库、制造数据、库存、产能、账户历史</td>
+<td>商户交易数据、个性化、控制组和分发网络</td>
+</tr>
+<tr>
+<td>最大风险</td>
+<td>PBM/药房集中、监管、隐私、网络冲突</td>
+<td>制造质量、库存交期、IP 信任、可迁移格式</td>
+<td>归因模型信任、隐私、欺诈、数据质量</td>
+</tr>
+</tbody>
+</table>
+<h3>6.2 谁最像传统「返佣」</h3>
+<p>GoodRx 在经济形式上最接近按成交付费：平台把消费者导向一套价格和药房网络，处方完成后收取比例费或固定费。但它仍比普通 affiliate 深，因为 code 会参与理赔路由和价格执行。</p>
+<p>EasyEDA 最不像返佣。它不是帮第三方卖货后拿介绍费，而是集团用免费软件为自己的制造和分销业务输送标准化订单。这里更接近「软件获客 + 垂直整合」。如果只找 tag，会找错地方。</p>
+<p>Upside 处在中间。它不拥有大部分商户，却试图对平台造成的边际价值收费。它比 GoodRx 多了一层因果归因，比 EasyEDA 少了对实物供给的控制。</p>
+<h3>6.3 谁最容易赚到更厚的价值</h3>
+<p>若只看单笔价值池，EasyEDA 所在的模式通常最厚：集团不仅拿一笔介绍费，还可能保留元器件、PCB 制造、SMT、物流和后续批量生产的多层毛利。代价是工厂、设备、良率、库存和交付都要自己承担。</p>
+<p>GoodRx 更轻，不必持有药品库存，但可分到的只是产业链合同允许的一部分费用，而且合作方集中、规则复杂、监管强。它能否持续取得较高单位经济，依赖议价权和网络位置。</p>
+<p>Upside 也较轻，却把最难的工作放在测量上。若商户相信增量模型，它可以跨燃油、餐饮、杂货、五金等行业复制；若商户不相信，平台很难仅靠“交易发生了”维持同样收费。</p>
+<p>因此没有一个脱离条件的“最牛模式”：</p>
+<ul>
+<li>有协议接入和行业议价能力，GoodRx 型的交易路由很强。</li>
+<li>有后端供给能力，EasyEDA 型的垂直整合能吃到最完整的价值。</li>
+<li>没有库存和工厂，但能取得商户级交易数据并建立可信实验，Upside 型的增量分成更容易跨行业扩张。</li>
+</ul>
+<h3>6.4 确定性是三者最关键的分水岭</h3>
+<p>GoodRx 的处方是否用某套 code 填充、EasyEDA 用户是否在 JLCPCB/LCSC 下单，都是可直接观察的事件。争议可能发生在资格、退款和合同规则，但事件本身相对确定。</p>
+<p>Upside 的购买事件也能被验证，然而“这笔购买若无优惠是否仍会发生”永远无法在同一个人、同一个时刻直接观察，只能估计。它因此拥有最聪明的收费叙事，也承担最大的模型风险。</p>
+<p>这给想做类似产品的人一个非常实用的排序：<strong>优先寻找天然可结算的结果；只有当结果不能代表真实贡献时，才引入增量模型。</strong> 能用订单 ID 解决的问题，不要先造一个因果推断系统。</p>
+<h2>七、横纵交汇：这三个案例共同揭示了什么</h2>
+<h3>7.1 最值钱的不是流量，而是「临门一脚的数据结构」</h3>
+<p>三个项目都没有停在用户“感兴趣”的阶段。</p>
+<ul>
+<li>GoodRx 把药价选择变成药房可以处理的理赔字段。</li>
+<li>EasyEDA 把工程师的想法变成板厂和贴片线能执行的制造文件。</li>
+<li>Upside 把“我可能去这家店”变成能与 POS 对上的消费记录，再估算其增量。</li>
+</ul>
+<p>它们占据的共同位置，是<strong>决策与履约之间</strong>。这是普通内容 affiliate 难以达到的地方。内容可以影响购买，但通常不产生履约所必需的数据；这三个工具产生或控制了交易系统需要的对象，所以归因更稳、结算更接近结果、商家也更愿意长期付钱。</p>
+<p>真正好的「tag」不是偷偷藏在请求参数里的品牌签名，而是用户为了获得价值本来就需要生成的执行凭证。</p>
+<h3>7.2 免费不是价格策略，而是价值池选择</h3>
+<p>如果收入池只在软件本身，免费会让经营变得困难；如果更大的价值池在软件后面，免费可能是合理的最优价格。</p>
+<p>GoodRx 放弃向普通查询用户收费，是为了扩大合资格处方量；EasyEDA 放弃大量编辑器许可费，是为了增加制造、元件和装配订单；Upside 不向消费者和商户收固定入场费，是为了积累可验证交易，再从新增利润中分成。</p>
+<p>所以判断一个工具能不能免费，不能只问“用户愿不愿付订阅费”，而要画完整的价值链：<strong>工具使用之后，哪一个参与方因为这个工具多赚了钱、少承担了成本或降低了失败率？那个价值是否能被平台证明并结算？</strong></p>
+<h3>7.3 历史路径决定今天能收哪一种钱</h3>
+<p>GoodRx 从价格聚合和折扣券起步，所以它逐渐积累的是 PBM、药房和理赔兼容能力；它今天最自然的收入仍是处方交易费。</p>
+<p>EasyEDA 出生在一个已有 PCB 制造和元件商城的集团里，所以免费编辑器从一开始就能由后端供应链补贴。若一家纯软件创业公司没有工厂、商城和物流，只抄一个“Order PCB”按钮，并不会自动得到同样经济模型。</p>
+<p>Upside 先从加油站这种高频、位置明确、卡交易数据相对标准的场景起步，再扩到餐饮、杂货和五金。它今天的核心能力是商户数据接入、个性化和增量测量，而不是经营某个单一品类的库存。</p>
+<p>这说明商业模式不能只复制界面。能收什么钱，是由多年积累的合同、供给、数据和履约能力共同决定的。</p>
+<h3>7.4 三个未来剧本</h3>
+<h4>最可能的剧本：免费入口继续向成交系统里下沉</h4>
+<p>GoodRx 的 ISP、EasyEDA 的一键制造、Upside Pay 都在做同一件事：减少用户从工具跳到成交时的手工步骤。未来更成熟的模式会让用户少复制一串码、少上传一个文件、少等待一次事后匹配。归因会从“我带来一个点击”变成“我参与执行这笔交易”。</p>
+<h4>最危险的剧本：平台被认为既当裁判又当运动员</h4>
+<p>GoodRx 可能被质疑价格网络是否挤压药房；EasyEDA 的元件和制造推荐可能被怀疑偏向自家供给；Upside 自己定义控制组又按增量结果收费，商户会关心模型是否偏向平台。只要结算规则不透明，越深的嵌入反而越容易被看作利益冲突。监管、数据用途、可审计账单和中立披露会成为硬条件。</p>
+<h4>最乐观的剧本：从隐藏返佣升级为公开的价值分账基础设施</h4>
+<p>更健康的下一代产品不会依赖偷偷附加 tag，而会明确告诉用户和供给方：平台提供什么增量价值、使用什么数据、哪一个事件触发费用、退款怎样追回、各方如何分账。工具可以保持免费，甚至把部分收入返还用户，但交易链路和利益关系对参与者可见。</p>
+<p>这种模式比普通 affiliate 更像一套微型产业协议。它的上限也更高，因为平台不再只出售注意力，而是在组织生产、结算或增量需求。</p>
+<h2>八、如果你想从中寻找新项目，应该复制什么</h2>
+<p>不要先问「哪里还能塞 tag」，先按以下顺序找机会：</p>
+<ol>
+<li><strong>找到一个昂贵交易之前的免费工作。</strong> 用户正在算、选、设计、诊断、排程、报价或准备资料，而且这个工作现在很痛苦。</li>
+<li><strong>找出后端真正赚钱或节省成本的一方。</strong> 可能是交易所、制造商、保险商、供应商、金融机构、物流商或本地服务商。</li>
+<li><strong>让工具产出交易必需的数据对象。</strong> 例如报价单、BOM、理赔字段、申报文件、规格书、工单、可验证预约，而不是只给一篇建议。</li>
+<li><strong>定义唯一、可审计的收费事件。</strong> 成交、履约完成、节省到账、坏账减少、库存售出，边界要能写进合同。</li>
+<li><strong>再决定拿固定费、比例费、供应链毛利还是增量分成。</strong> 计费复杂度不应超过价值证明能力。</li>
+<li><strong>让用户知道利益关系。</strong> 隐藏品牌 tag 也许能短期变现，却会制造信任、合规和渠道封禁风险；清楚披露更适合长期基础设施。</li>
+</ol>
+<p>可以迁移的具体方向包括：电气或暖通设计工具接材料采购与安装；实验方案工具接试剂、耗材和检测服务；维修诊断工具接零件与技师派单；跨境合规计算器接报关、货运保险和融资；建筑算量工具接材料询价与履约；云成本优化工具按真正落地的账单节省额分成。</p>
+<p>这些方向分别更接近 EasyEDA、GoodRx 或 Upside，但能否成立要看同一个硬问题：<strong>免费工具是否真的控制了从“我要做”到“已经成交”之间那段最难替代的结构化工作。</strong></p>
+<h2>九、结论</h2>
+<p>GoodRx、EasyEDA 和 Upside 不是三个相似返佣项目，而是三种逐层加深的交易嵌入方式。</p>
+<p>GoodRx 证明，免费比较工具一旦接入行业结算协议，可以按高频真实交易收费；EasyEDA 证明，免费专业软件若直接生成自家供应链可执行的订单，后端实物毛利可以远大于软件订阅；Upside 证明，平台甚至可以把收费依据从“成交归我”推进到“只有新增利润才分”，但代价是必须解决反事实测量和信任。</p>
+<p>你的“卖铲子”判断是对的，不过最强的铲子并不是单独卖得贵，而是它铲出来的东西天然进入一条你能参与结算的运输线、加工厂或交易所。免费只是入口。真正的生意在执行层。</p>
+<h2>十、信息来源</h2>
+<p>以下均访问于 2026-08-20；公司自报数据与独立监管/财务披露在正文中已区分。</p>
+<h3>GoodRx 与处方理赔</h3>
+<ol>
+<li>GoodRx Holdings, Inc., 2025 Form 10-K / Annual Report: https://www.sec.gov/Archives/edgar/data/1809519/000180951926000031/gdrx-20251231.htm</li>
+<li>GoodRx 2025 Annual Report PDF: https://www.sec.gov/Archives/edgar/data/1809519/000180951926000094/annualreportfy25428.pdf</li>
+<li>GoodRx 2020 S-1（合同与收入模式历史披露）: https://www.sec.gov/Archives/edgar/data/1809519/000119312520234662/d949310ds1.htm</li>
+<li>GoodRx Investor FAQ: https://investors.goodrx.com/resources/investor-faq</li>
+<li>GoodRx Investor Presentation, February 2025: https://investors.goodrx.com/static-files/f31a5842-9748-4849-9b67-9db94fa6eab7</li>
+<li>GoodRx，「How do I use a GoodRx coupon at the pharmacy?」: https://support.goodrx.com/hc/en-us/articles/115004954766-How-do-I-use-a-GoodRx-coupon-at-the-pharmacy</li>
+<li>GoodRx，「My discount card(s) and coupon have different Member ID's」: https://support.goodrx.com/hc/en-us/articles/115005453266-My-discount-card-s-and-coupon-have-different-Member-ID-s-Does-this-matter</li>
+<li>GoodRx，「What is the person code on my card?」: https://support.goodrx.com/hc/en-us/articles/115005262766-What-is-the-person-code-on-my-card</li>
+<li>NCPDP, Health Care Identification Card Fact Sheet: https://www.ncpdp.org/NCPDP/media/pdf/NCPDP_pharmacy_id_card_fact_sheet.pdf?ext=.pdf</li>
+<li>FTC, GoodRx Health Data Enforcement Action, 2023-02-01: https://www.ftc.gov/news-events/news/press-releases/2023/02/ftc-enforcement-action-bar-goodrx-sharing-consumers-sensitive-health-info-advertising</li>
+</ol>
+<h3>EasyEDA、JLCPCB 与 LCSC</h3>
+<ol>
+<li>嘉立创集团，发展大事记: https://www.jlcgroup.cn/</li>
+<li>EasyEDA, About: https://easyeda.com/page/about</li>
+<li>EasyEDA, Plans and Pricing: https://easyeda.com/page/pricing</li>
+<li>EasyEDA Pro User Guide, Order Parts / PCB Order: https://prodocs.easyeda.com/en/schematic/export-order-parts/</li>
+<li>EasyEDA Std User Guide, How to Order PCB: https://docs.easyeda.com/en/PCB/Order-PCB/</li>
+<li>EasyEDA Std User Guide, Libraries: https://docs.easyeda.com/en/Schematic/Libraries/</li>
+<li>EasyEDA, List of Personal Information Shared with Third Parties: https://easyeda.com/page/tripartite</li>
+<li>EasyEDA Account, One Account, All Services: https://passport.easyeda.com/</li>
+</ol>
+<h3>Upside</h3>
+<ol>
+<li>Upside, Company / History: https://www.upside.com/about</li>
+<li>Upside, Retailer FAQs: https://www.upside.com/business/faqs</li>
+<li>Upside, Measurement Methodology: https://www.upside.com/business/how-it-works/measurement-methodology</li>
+<li>Upside, Terms of Service: https://www.upside.com/data-and-security/terms</li>
+<li>Upside, Privacy Policy: https://www.upside.com/data-and-security/privacy-policy</li>
+<li>Upside Support, How to use Upside: https://support.upside.com/hc/en-us/articles/219500727-How-to-use-Upside</li>
+<li>Upside Support, Why didn’t I earn cash back?: https://support.upside.com/hc/en-us/articles/15487059281435-Why-didn-t-I-earn-cash-back</li>
+</ol>
+<h2>十一、方法论说明</h2>
+<p>本报告采用数字生命卡兹克提出的横纵分析法：纵向追踪三个模式的起源、演进和路径依赖，横向比较其免费入口、交易载体、归因方法、利润来源与风险，再在两条轴的交汇处提炼可迁移的商业判断。公开合同费率、EasyEDA 集团内部转移定价及 Upside 完整因果模型均未披露，报告没有用推测填补这些空白。</p>
+</body>
+</html>

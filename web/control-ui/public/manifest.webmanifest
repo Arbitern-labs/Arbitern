@@ -1,0 +1,19 @@
+{
+  "name": "Arbitern 控制台",
+  "short_name": "Arbitern",
+  "description": "跨市场套利机会、对冲、记录与设置控制台",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111214",
+  "theme_color": "#111214",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

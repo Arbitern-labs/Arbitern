@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>arbitern · 方案 B 原型（卡片墙）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="prototype.css?v=20261014f">
+<style>
+:root{--term-h:180px;--detail-w:56%}
+.workspace.bspace{grid-template-columns:minmax(0,1fr)}
+.workspace.bspace.has-detail{grid-template-columns:minmax(0,1fr) 4px var(--detail-w)}
+.bspace:not(.has-detail)>.splitter,.bspace:not(.has-detail)>#center{display:none}
+.cards-pane{background:var(--bg)}
+.ctool{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:7px 12px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+.ctool .chips{padding:0;border:0}
+.ctool .grp{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)}
+.ctool .search{margin-left:auto}
+.cgrid{flex:1;overflow:auto;padding:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,318px),1fr));gap:10px;align-content:start}
+.cgrid.dense{grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:8px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;display:flex;flex-direction:column;cursor:pointer;min-width:0;outline:none;transition:border-color .12s}
+.card:hover{border-color:var(--line-2)}
+.card:focus-visible{border-color:var(--accent)}
+.card.sel{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.card.watch{border-style:dashed}
+.card.err{border-color:var(--down)}
+.ch{display:flex;align-items:center;gap:8px;padding:7px 8px 7px 10px;border-bottom:1px solid var(--line);min-height:38px}
+.cname{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1}
+.cname b{font-weight:600;font-size:14px;white-space:nowrap}
+.cname .clegs{font-size:11.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .wmore{opacity:1;flex:none}
+.ctop{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center;padding:10px 10px 6px}
+.cmid .v{font-family:var(--font-num);font-size:22px;line-height:1.1;letter-spacing:-.02em;white-space:nowrap}
+.cmid .v.hit{color:var(--accent)}.cmid .v.hitx{color:var(--exit)}
+.cmid .t{font-size:11px;color:var(--text-3);margin-top:4px;font-family:var(--font-num);white-space:nowrap}
+.ckv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--line)}
+.ckv>div{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:5px 10px;border-bottom:1px solid var(--line);font-size:12px;min-width:0}
+.ckv>div:nth-child(odd){border-right:1px solid var(--line)}
+.ckv>div:nth-last-child(-n+2){border-bottom:0}
+.ckv .k{color:var(--text-3);white-space:nowrap;font-size:11.5px}
+.ckv .v{font-family:var(--font-num);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cpos{display:flex;align-items:baseline;gap:8px;padding:5px 10px;border-top:1px solid var(--line);font-size:12px;min-width:0}
+.cpos .k{color:var(--text-3);font-size:11.5px;flex:none}
+.cpos .v{font-family:var(--font-num);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cgrid.dense .ckv,.cgrid.dense .cpos,.cgrid.dense .cmid .t{display:none}
+.cgrid.dense .cmid .v{font-size:18px}
+.cgrid.dense .cspark{height:34px}
+.calerts .alert{border-bottom:0;border-top:1px solid var(--line);padding:5px 10px;font-size:11.5px}
+.card.stale .cmid .v,.card.stale .ckv .v{color:var(--text-3)}
+.cwrap-empty{grid-column:1/-1}
+@media (max-width:860px){
+  .workspace.bspace,.workspace.bspace.has-detail{grid-template-columns:minmax(0,1fr)}
+  .bspace>.splitter{display:none}
+  .cgrid,.cgrid.dense{grid-template-columns:minmax(0,1fr)}
+  .ctool .search{margin-left:0}
+}
+</style>
+</head>
+<body data-layout-key="tb-layout">
+<div id="app" data-mview="watch">
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><b>arbitern</b></div>
+    <nav class="pages" id="pages" role="tablist" aria-label="页面"></nav>
+    <button class="cmd" data-act="palette" aria-label="打开命令面板"><span>搜索价差或命令</span><kbd>⌘K</kbd></button>
+    <div class="tb-right">
+      <span class="proto" data-tip="全部行情、仓位、订单与交易所品种都是示意数据。&#10;原型不连接控制 API，不会下单。">原型 B</span>
+      <button class="btn ghost" id="demo-toggle" data-act="demo">空工作区</button>
+      <button class="btn ghost icon" data-act="theme" aria-label="切换深浅主题" data-tip="切换深浅主题">◐</button>
+      <button class="btn primary" data-act="add-open">+ 添加价差 <kbd>N</kbd></button>
+    </div>
+  </header>
+  <main class="workspace bspace" id="bspace">
+    <section class="pane watch cards-pane" aria-label="自选价差卡片">
+      <div class="ctool">
+        <div class="chips" id="watch-chips"></div>
+        <div class="grp"><span>排序</span><div class="seg" id="bsort"></div></div>
+        <div class="grp"><span>密度</span><div class="seg" id="bdense"></div></div>
+        <input id="watch-q" class="search" placeholder="筛选" aria-label="筛选自选">
+      </div>
+      <div class="cgrid" id="watch-body" aria-label="自选价差"></div>
+    </section>
+    <div class="splitter v" data-split="detail" aria-hidden="true"></div>
+    <section class="pane center" id="center" aria-label="价差详情"></section>
+  </main>
+  <section class="opage" id="opage" aria-label="机会"></section>
+  <div class="splitter h" data-split="term" aria-hidden="true"></div>
+  <section class="terminal" id="terminal" aria-label="终端"></section>
+  <footer class="statusbar" id="statusbar"></footer>
+  <nav class="mnav" id="mnav" aria-label="视图切换">
+    <button data-act="mv" data-v="watch"><i></i>自选</button>
+    <button data-act="mv" data-v="chart"><i></i>详情</button>
+    <button data-act="mv" data-v="term"><i></i>终端</button>
+  </nav>
+</div>
+<div id="layer"></div>
+<div id="tip" role="tooltip"></div>
+<div id="toasts" aria-live="polite"></div>
+<script src="prototype-a-data.js?v=20261014f"></script>
+<script src="prototype-a.js?v=20261014f"></script>
+<script src="prototype-a-ui.js?v=20261014f"></script>
+<script src="prototype-b.js?v=20261014f"></script>
+</body>
+</html>

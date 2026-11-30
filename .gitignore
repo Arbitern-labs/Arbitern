@@ -1,0 +1,9 @@
+/target
+.idea/
+.env
+.dokploy.*.env
+/SourceCode/
+/web/control-ui/node_modules/
+/web/control-ui/dist/
+.gstack/
+/.claude/worktrees/

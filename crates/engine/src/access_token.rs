@@ -1,0 +1,273 @@
+//! 控制面访问令牌的签发、摘要校验、元数据变更与撤销服务。
+//!
+//! 本模块接收令牌管理请求并通过 `AccessTokenStatePort` 读写状态，输出仅在签发时可见的明文或
+//! 脱敏视图；HTTP 鉴权路由、数据库实现、秘密配置和交易所凭据不属于本模块。
+
+use arb_domain::{ACCESS_TOKEN_PREFIX, AccessTokenRecord, AccessTokenView};
+use arb_ports::{AccessTokenStatePort, OperatorStateError};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, sync::Arc};
+use thiserror::Error;
+use tokio::sync::Mutex;
+
+pub const ACCESS_TOKEN_LAST_USED_THROTTLE_NS: i64 = 60_000_000_000;
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct IssuedAccessToken {
+    pub item: AccessTokenView,
+    pub token: String,
+}
+
+#[derive(Clone)]
+pub struct AccessTokenService {
+    state: Arc<dyn AccessTokenStatePort>,
+    last_used_writes: Arc<Mutex<HashMap<String, i64>>>,
+}
+
+impl AccessTokenService {
+    #[must_use]
+    pub fn new(state: Arc<dyn AccessTokenStatePort>) -> Self {
+        Self {
+            state,
+            last_used_writes: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Issues a `arbitern`-compatible `arbitern_` token and persists only its SHA-256 digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid alias, entropy failure or storage conflict.
+    pub async fn issue(
+        &self,
+        alias: String,
+        created_at_ns: i64,
+    ) -> Result<IssuedAccessToken, AccessTokenServiceError> {
+        if created_at_ns < 0 || alias.is_empty() {
+            return Err(AccessTokenServiceError::InvalidRequest(
+                "access token alias and timestamp are required".into(),
+            ));
+        }
+        let mut secret = [0_u8; 32];
+        getrandom::fill(&mut secret).map_err(|_| AccessTokenServiceError::Entropy)?;
+        let token = format!("{ACCESS_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(secret));
+        let mut identity = [0_u8; 9];
+        getrandom::fill(&mut identity).map_err(|_| AccessTokenServiceError::Entropy)?;
+        let record = AccessTokenRecord {
+            id: URL_SAFE_NO_PAD.encode(identity),
+            alias,
+            token_hash: hash_token(&token),
+            created_at_ns,
+            last_used_at_ns: None,
+        };
+        let item = record.public_view();
+        self.state.insert_access_token(record).await?;
+        Ok(IssuedAccessToken { item, token })
+    }
+
+    /// Verifies one bearer token and throttles durable `lastUsedAt` writes to once per minute.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when token state cannot be read or updated.
+    pub async fn verify(
+        &self,
+        token: &str,
+        current_time_ns: i64,
+    ) -> Result<Option<AccessTokenView>, AccessTokenServiceError> {
+        if current_time_ns < 0 || !token.starts_with(ACCESS_TOKEN_PREFIX) {
+            return Ok(None);
+        }
+        let Some(mut record) = self
+            .state
+            .find_access_token_by_hash(&hash_token(token))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let should_write = {
+            let mut writes = self.last_used_writes.lock().await;
+            let should_write = writes.get(&record.id).is_none_or(|last| {
+                current_time_ns.saturating_sub(*last) >= ACCESS_TOKEN_LAST_USED_THROTTLE_NS
+            });
+            if should_write {
+                writes.insert(record.id.clone(), current_time_ns);
+            }
+            should_write
+        };
+        if should_write {
+            self.state
+                .touch_access_token(&record.id, current_time_ns)
+                .await?;
+            record.last_used_at_ns = Some(current_time_ns);
+        }
+        Ok(Some(record.public_view()))
+    }
+
+    /// Lists public token metadata without returning token hashes or plaintext secrets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when token state cannot be read.
+    pub async fn list(&self) -> Result<Vec<AccessTokenView>, AccessTokenServiceError> {
+        Ok(self
+            .state
+            .list_access_tokens()
+            .await?
+            .iter()
+            .map(AccessTokenRecord::public_view)
+            .collect())
+    }
+
+    /// Renames a saved token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid/conflicting alias or unavailable token state.
+    pub async fn rename(&self, id: &str, alias: &str) -> Result<(), AccessTokenServiceError> {
+        self.state.rename_access_token(id, alias).await?;
+        Ok(())
+    }
+
+    /// Permanently revokes a saved token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when token state cannot be updated.
+    pub async fn revoke(&self, id: &str) -> Result<(), AccessTokenServiceError> {
+        self.state.revoke_access_token(id).await?;
+        self.last_used_writes.lock().await.remove(id);
+        Ok(())
+    }
+}
+
+#[must_use]
+pub fn hash_token(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    hex::encode(digest)
+}
+
+#[derive(Debug, Error)]
+pub enum AccessTokenServiceError {
+    #[error("invalid access-token request: {0}")]
+    InvalidRequest(String),
+    #[error("secure random generation failed")]
+    Entropy,
+    #[error("access-token state failed: {0}")]
+    State(#[from] OperatorStateError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::RwLock;
+
+    #[derive(Default)]
+    struct State {
+        records: RwLock<Vec<AccessTokenRecord>>,
+        touches: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl AccessTokenStatePort for State {
+        async fn insert_access_token(
+            &self,
+            token: AccessTokenRecord,
+        ) -> Result<(), OperatorStateError> {
+            self.records.write().await.push(token);
+            Ok(())
+        }
+
+        async fn list_access_tokens(&self) -> Result<Vec<AccessTokenRecord>, OperatorStateError> {
+            Ok(self.records.read().await.clone())
+        }
+
+        async fn find_access_token_by_hash(
+            &self,
+            token_hash: &str,
+        ) -> Result<Option<AccessTokenRecord>, OperatorStateError> {
+            Ok(self
+                .records
+                .read()
+                .await
+                .iter()
+                .find(|record| record.token_hash == token_hash)
+                .cloned())
+        }
+
+        async fn rename_access_token(
+            &self,
+            id: &str,
+            alias: &str,
+        ) -> Result<(), OperatorStateError> {
+            if let Some(record) = self
+                .records
+                .write()
+                .await
+                .iter_mut()
+                .find(|record| record.id == id)
+            {
+                record.alias = alias.into();
+            }
+            Ok(())
+        }
+
+        async fn touch_access_token(
+            &self,
+            id: &str,
+            last_used_at_ns: i64,
+        ) -> Result<(), OperatorStateError> {
+            self.touches.fetch_add(1, Ordering::Relaxed);
+            if let Some(record) = self
+                .records
+                .write()
+                .await
+                .iter_mut()
+                .find(|record| record.id == id)
+            {
+                record.last_used_at_ns = Some(last_used_at_ns);
+            }
+            Ok(())
+        }
+
+        async fn revoke_access_token(&self, id: &str) -> Result<(), OperatorStateError> {
+            self.records.write().await.retain(|record| record.id != id);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn plaintext_is_returned_once_and_last_used_write_is_throttled() {
+        let state = Arc::new(State::default());
+        let service = AccessTokenService::new(state.clone());
+        let issued = service.issue("agent".into(), 1).await.unwrap();
+        assert!(issued.token.starts_with(ACCESS_TOKEN_PREFIX));
+        assert!(
+            !state.records.read().await[0]
+                .token_hash
+                .contains(&issued.token)
+        );
+
+        assert!(service.verify(&issued.token, 100).await.unwrap().is_some());
+        assert!(service.verify(&issued.token, 200).await.unwrap().is_some());
+        assert_eq!(state.touches.load(Ordering::Relaxed), 1);
+        assert!(
+            service
+                .verify(&issued.token, 100 + ACCESS_TOKEN_LAST_USED_THROTTLE_NS)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(state.touches.load(Ordering::Relaxed), 2);
+        assert!(
+            service
+                .verify("arbitern_invalid", 1)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}

@@ -1,0 +1,39 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import tailwindcss from "@tailwindcss/vite";
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { devMock } from "./mock/devMock";
+
+const PWA_PORT = 5173;
+const BACKEND_PORT = 8787;
+// ARBITERN_MOCK=1 时用进程内模拟控制 API 代替后端（只在开发服务器生效，不影响生产构建）。
+const MOCK = process.env.ARBITERN_MOCK === "1";
+// 界面版本：设置 → 导出与关于里显示，与 package.json 一致。
+const APP_VERSION = (JSON.parse(readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf8")) as { version: string }).version;
+
+export default defineConfig({
+  plugins: [react(), tailwindcss(), ...(MOCK ? [devMock()] : [])],
+  define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
+  resolve: {
+    alias: {
+      "@": path.resolve(import.meta.dirname, "./src"),
+    },
+  },
+  server: {
+    host: "127.0.0.1",
+    port: PWA_PORT,
+    strictPort: true,
+    proxy: MOCK ? undefined : {
+      "/api": {
+        target: `http://127.0.0.1:${BACKEND_PORT}`,
+        ws: true,
+      },
+    },
+  },
+  preview: {
+    host: "127.0.0.1",
+    port: PWA_PORT,
+    strictPort: true,
+  },
+});

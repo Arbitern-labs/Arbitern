@@ -1,0 +1,18 @@
+Date: 2026-09-17
+Baseline: 70a8774312ec6cc7c4af054d9e6631cc0c38d676
+
+scripts/check.sh
+exit=0; passed=935; failed=0; ignored=23
+Execution contract, cargo fmt check, workspace tests, strict workspace Clippy passed.
+
+New tests included in that total:
+Engine astro_comparison_audit: 5 passed
+Kraken runtime_length_client_id_is_rejected_before_kraken_spot_http: 1 passed
+
+Astro original cached modules:
+Node 23.11.1; 11 passed; 0 failed
+Details: astro-offline-results.txt
+
+Checks assert both intended behavior and known current limitations. Passing does not mean findings were fixed.
+No live orders, account credentials, production config changes, deploys, latency benchmark, or complete Astro service execution.
+Official public protocol documents were consulted to verify unit and client-ID semantics.
