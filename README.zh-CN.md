@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://arbitern.com/"><img src="docs/assets/logo.png" width="360" alt="Arbitern"></a>
+<a href="https://arbitern.com/"><img src="docs/assets/logo.svg" width="112" alt="Arbitern"></a>
 
 # Arbitern
 
