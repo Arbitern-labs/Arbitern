@@ -12,8 +12,8 @@ import { moneyText, signedText, type CardView } from "./cardModel";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
 
-/** 左上角显示的应用版本，与旧版一致：0.3.0+31 显示为 v0.3.0.31。 */
-const APP_VERSION = __APP_VERSION__.replace("+", ".");
+/** 左上角显示的应用版本（三位 MAJOR.MINOR.PATCH，如 v1.4.0）。 */
+const APP_VERSION = __APP_VERSION__;
 
 export type Page = "watch" | "opps" | "profit" | "monitor" | "settings";
 
