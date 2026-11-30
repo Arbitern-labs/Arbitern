@@ -12,7 +12,7 @@ import { moneyText, signedText, type CardView } from "./cardModel";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
 
-/** 左上角显示的应用版本（三位 MAJOR.MINOR.PATCH，如 v1.4.0）。 */
+/** 左上角显示的应用版本（SemVer，如 v1.4.0 或开发版 v1.5.0-dev.3）。 */
 const APP_VERSION = __APP_VERSION__;
 
 export type Page = "watch" | "opps" | "profit" | "monitor" | "settings";
