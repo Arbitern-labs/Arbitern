@@ -5,7 +5,7 @@
 //! （参数）、40001/40002/40003/40006/40009（认证）和官方明确的余额/保证金拒绝码在成功或确定性
 //! HTTP 请求状态中归一为确定错误；其余错误保留原始拒绝状态，避免把限流、超时和服务错误误判。
 
-use adapter_polling::broker::{BITGET_CHANNEL_API_CODE, BITGET_CHANNEL_HEADER};
+use crate::shared::broker::{BITGET_CHANNEL_API_CODE, BITGET_CHANNEL_HEADER};
 use arb_domain::{OrderLocator, SubmitOrder};
 use arb_ports::{AccountDataError, OrderExecutionError};
 use base64::{Engine, engine::general_purpose::STANDARD};

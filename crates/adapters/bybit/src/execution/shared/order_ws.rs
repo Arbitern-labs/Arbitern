@@ -5,7 +5,6 @@
 use crate::shared::private::{
     BybitCredentials, DEFAULT_RECV_WINDOW_MS, order_rejection, sign_payload, unix_millis,
 };
-use adapter_polling::broker::{BYBIT_BROKER_ID, BYBIT_REFERER_HEADER};
 use adapter_polling::websocket_rpc::{
     Config as RpcConfig, Error as RpcError, Handshake, Heartbeat, WebSocketRpcClient,
 };
@@ -71,7 +70,6 @@ pub(crate) fn order_create_frame(req_id: &str, timestamp: u64, args: &Value) -> 
         "header": {
             "X-BAPI-TIMESTAMP": timestamp.to_string(),
             "X-BAPI-RECV-WINDOW": DEFAULT_RECV_WINDOW_MS.to_string(),
-            BYBIT_REFERER_HEADER: BYBIT_BROKER_ID,
         },
         "op": "order.create",
         "args": [args],

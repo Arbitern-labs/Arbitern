@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(value["reqId"], req_id);
         assert_eq!(value["op"], "order.create");
         assert_eq!(value["header"]["X-BAPI-TIMESTAMP"], "1700000000000");
-        assert_eq!(value["header"]["Referer"], "Sl001190");
+        assert!(value["header"].get("Referer").is_none());
         assert_eq!(value["args"][0]["category"], "spot");
         assert_eq!(value["args"][0]["orderLinkId"], req_id);
         assert!(value["args"][0].get("positionIdx").is_none());

@@ -32,7 +32,6 @@ version = "0.1.0"
 dependencies = [
  "adapter-polling",
  "arb-domain",
- "arb-engine-core",
  "arb-ports",
  "async-trait",
  "fastrand",
@@ -241,7 +240,6 @@ name = "adapter-sqlite"
 version = "0.1.0"
 dependencies = [
  "arb-domain",
- "arb-engine-core",
  "arb-ports",
  "async-trait",
  "rusqlite",

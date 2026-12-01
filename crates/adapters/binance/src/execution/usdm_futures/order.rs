@@ -880,7 +880,7 @@ mod tests {
         let encoded = order_payload(&order, 1_700_000_000_000, 5_000);
         assert!(encoded.contains("type=MARKET"));
         assert!(encoded.contains("positionSide=LONG"));
-        assert!(encoded.contains("newClientOrderId=x-qNGaFBN3arb-1"));
+        assert!(encoded.contains("newClientOrderId=x-aG7DMMNcarb-1"));
         assert!(!encoded.contains("price="));
         assert!(!encoded.contains("timeInForce="));
     }

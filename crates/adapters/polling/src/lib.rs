@@ -2,9 +2,7 @@
 //! 价格、辅助和元数据按 instrument 独立调度、限并发且可取消；已停止交易的品种只刷新元数据、跳过行情轮询；另提供一次性 REST 查询（含分钟 K 线、溢价指数与已结算费率历史）和公私有 WS 共用的有界写入。
 //! 统一帧保留源时间与有符号接收差值，供共享 Store 精确还原本机到达时间。
 //! 交易所 Source 输入原生响应并输出统一帧/元数据；本 crate 不认识 wire 字段，也不处理账户、订单或 Store 实现。
-//! `broker` 子模块是各执行 Adapter 共享的下单归因码单一事实源，只提供常量。
 
-pub mod broker;
 pub mod clock;
 pub mod public_ws;
 pub mod rest;

@@ -5,7 +5,7 @@
 //! 也不决定某个产品的端点或业务边界。下单与按 client ID 查单时在 wire 层加 broker 前缀，
 //! 读回时还原本地身份。
 
-use adapter_polling::broker::{BINANCE_FUTURES_BROKER_ID, BINANCE_SPOT_BROKER_ID};
+use crate::shared::broker::{BINANCE_FUTURES_BROKER_ID, BINANCE_SPOT_BROKER_ID};
 use arb_domain::{
     AccountBalance, AccountInstrument, AccountPosition, AccountSnapshotRequest, BalanceKey,
     MarketType, OrderLocator, OrderSide, OrderState, OrderStatus, OrderType, PositionKey,
@@ -941,8 +941,8 @@ mod tests {
     fn broker_prefix_round_trips_to_local_client_order_id() {
         let spot = wire_client_order_id(MarketType::Spot, "ABC123");
         let futures = wire_client_order_id(MarketType::UsdmFutures, "ABC123");
-        assert_eq!(spot, "x-KWWVBDMKABC123");
-        assert_eq!(futures, "x-qNGaFBN3ABC123");
+        assert_eq!(spot, "x-DFVUP2BAABC123");
+        assert_eq!(futures, "x-aG7DMMNcABC123");
         assert_eq!(local_client_order_id(&spot), "ABC123");
         assert_eq!(local_client_order_id(&futures), "ABC123");
         assert_eq!(local_client_order_id("web_external"), "web_external");
