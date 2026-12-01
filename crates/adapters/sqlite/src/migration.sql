@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS pair_definition_tombstones (
     deleted_at_ns  INTEGER NOT NULL CHECK (deleted_at_ns >= 0)
 );
 
--- arbitern 0.0.80 resource model. The old pair_* tables remain untouched for operator recovery, but
+-- Strategy, Metric, Threshold, and Hedging resource model. The old pair_* tables remain untouched for operator recovery, but
 -- are not semantically migrated because the former entry/exit state machine is not equivalent to
 -- a Strategy expression plus Hedging target.
 CREATE TABLE IF NOT EXISTS strategies (
@@ -316,26 +316,26 @@ END;
 
 PRAGMA user_version = 11;
 
-CREATE TABLE IF NOT EXISTS astro_funding_snapshot (
+CREATE TABLE IF NOT EXISTS card_funding_snapshot (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     payload_json TEXT NOT NULL
 );
 
 COMMIT;
 
--- Mutable Astro projections never replace immutable exchange facts.
-CREATE TABLE IF NOT EXISTS astro_settings (
+-- Mutable card projections never replace immutable exchange facts.
+CREATE TABLE IF NOT EXISTS card_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     payload_json TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS astro_card_state (
+CREATE TABLE IF NOT EXISTS card_state (
     hedging_id TEXT PRIMARY KEY REFERENCES hedgings(id) ON DELETE CASCADE,
     payload_json TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS astro_profits (
+CREATE TABLE IF NOT EXISTS card_profits (
     id TEXT PRIMARY KEY,
     hedging_id TEXT NOT NULL REFERENCES hedgings(id) ON DELETE CASCADE,
     created_at_ms INTEGER NOT NULL,
     payload_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS astro_profits_card ON astro_profits(hedging_id, created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS card_profits_card ON card_profits(hedging_id, created_at_ms DESC);

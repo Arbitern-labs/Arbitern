@@ -20,37 +20,37 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 #[async_trait]
 impl ControlStatePort for SqlitePersistenceAdapter {
-    async fn load_astro_settings(
+    async fn load_card_settings(
         &self,
-    ) -> Result<Option<arb_domain::AstroGlobalSettings>, ControlStateError> {
+    ) -> Result<Option<arb_domain::CardGlobalSettings>, ControlStateError> {
         self.with_control_connection(|connection| {
             let payload: Option<String> = connection
                 .query_row(
-                    "SELECT payload_json FROM astro_settings WHERE id = 1",
+                    "SELECT payload_json FROM card_settings WHERE id = 1",
                     [],
                     |row| row.get(0),
                 )
                 .optional()
                 .map_err(control_storage_error)?;
             payload
-                .map(|json| deserialize_control(&json, "Astro settings"))
+                .map(|json| deserialize_control(&json, "card settings"))
                 .transpose()
         })
         .await
     }
 
-    async fn save_astro_settings(
+    async fn save_card_settings(
         &self,
-        settings: arb_domain::AstroGlobalSettings,
+        settings: arb_domain::CardGlobalSettings,
     ) -> Result<(), ControlStateError> {
         if !settings.is_valid() {
             return Err(ControlStateError::InvalidRequest(
-                "invalid Astro settings".into(),
+                "invalid card settings".into(),
             ));
         }
         self.with_control_connection(move |connection| {
             connection.execute(
-                "INSERT INTO astro_settings (id, payload_json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json",
+                "INSERT INTO card_settings (id, payload_json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json",
                 [serialize_control(&settings)?],
             ).map_err(control_storage_error)?;
             Ok(())
@@ -581,40 +581,40 @@ impl ControlStatePort for SqlitePersistenceAdapter {
         .await
     }
 
-    async fn load_astro_funding_snapshot(
+    async fn load_card_funding_snapshot(
         &self,
-    ) -> Result<Option<arb_domain::AstroFundingSnapshot>, ControlStateError> {
+    ) -> Result<Option<arb_domain::CardFundingSnapshot>, ControlStateError> {
         self.with_control_connection(|connection| {
             let payload: Option<String> = connection
                 .query_row(
-                    "SELECT payload_json FROM astro_funding_snapshot WHERE id = 1",
+                    "SELECT payload_json FROM card_funding_snapshot WHERE id = 1",
                     [],
                     |row| row.get(0),
                 )
                 .optional()
                 .map_err(control_storage_error)?;
             payload
-                .map(|payload| deserialize_control(&payload, "Astro funding snapshot"))
+                .map(|payload| deserialize_control(&payload, "card funding snapshot"))
                 .transpose()
         })
         .await
     }
 
-    async fn save_astro_funding_snapshot(
+    async fn save_card_funding_snapshot(
         &self,
-        snapshot: Option<arb_domain::AstroFundingSnapshot>,
+        snapshot: Option<arb_domain::CardFundingSnapshot>,
     ) -> Result<(), ControlStateError> {
         self.with_control_connection(move |connection| {
             if let Some(snapshot) = snapshot {
-                connection.execute("INSERT INTO astro_funding_snapshot (id, payload_json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json", params![serialize_control(&snapshot)?]).map_err(control_storage_error)?;
+                connection.execute("INSERT INTO card_funding_snapshot (id, payload_json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json", params![serialize_control(&snapshot)?]).map_err(control_storage_error)?;
             } else {
-                connection.execute("DELETE FROM astro_funding_snapshot", []).map_err(control_storage_error)?;
+                connection.execute("DELETE FROM card_funding_snapshot", []).map_err(control_storage_error)?;
             }
             Ok(())
         }).await
     }
 
-    async fn pause_astro_card(&self, id: &str) -> Result<(), ControlStateError> {
+    async fn pause_card(&self, id: &str) -> Result<(), ControlStateError> {
         let id = id.to_owned();
         self.with_control_connection(move |connection| {
             let transaction = connection
@@ -634,46 +634,46 @@ impl ControlStatePort for SqlitePersistenceAdapter {
         .await
     }
 
-    async fn load_astro_checkpoint(
+    async fn load_card_checkpoint(
         &self,
         id: &str,
-    ) -> Result<Option<arb_domain::AstroCardCheckpoint>, ControlStateError> {
+    ) -> Result<Option<arb_domain::CardCheckpoint>, ControlStateError> {
         let id = id.to_owned();
         self.with_control_connection(move |connection| {
             let value: Option<String> = connection
                 .query_row(
-                    "SELECT payload_json FROM astro_card_state WHERE hedging_id = ?1",
+                    "SELECT payload_json FROM card_state WHERE hedging_id = ?1",
                     params![id],
                     |row| row.get(0),
                 )
                 .optional()
                 .map_err(control_storage_error)?;
             value
-                .map(|value| deserialize_control(&value, "Astro card state"))
+                .map(|value| deserialize_control(&value, "card state"))
                 .transpose()
         })
         .await
     }
 
-    async fn save_astro_checkpoint(
+    async fn save_card_checkpoint(
         &self,
         id: &str,
-        value: arb_domain::AstroCardCheckpoint,
+        value: arb_domain::CardCheckpoint,
     ) -> Result<(), ControlStateError> {
         let id = id.to_owned();
         self.with_control_connection(move |connection| {
-            connection.execute("INSERT INTO astro_card_state (hedging_id, payload_json) SELECT id, ?2 FROM hedgings WHERE id = ?1 ON CONFLICT(hedging_id) DO UPDATE SET payload_json = excluded.payload_json", params![id, serialize_control(&value)?]).map_err(control_storage_error)?;
+            connection.execute("INSERT INTO card_state (hedging_id, payload_json) SELECT id, ?2 FROM hedgings WHERE id = ?1 ON CONFLICT(hedging_id) DO UPDATE SET payload_json = excluded.payload_json", params![id, serialize_control(&value)?]).map_err(control_storage_error)?;
             Ok(())
         }).await
     }
 
-    async fn apply_astro_adjustment(&self, id: &str, at_ms: i64) -> Result<(), ControlStateError> {
+    async fn apply_card_adjustment(&self, id: &str, at_ms: i64) -> Result<(), ControlStateError> {
         let id = id.to_owned();
         self.with_control_connection(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(control_storage_error)?;
             if let Some(mut record) = load_hedging_record(&transaction, &id)?
                 && record.execution.card_options.adjustment.is_some_and(|value| value.at_ms == at_ms)
-                && record.apply_astro_adjustment(at_ms.saturating_add(1)) {
+                && record.apply_card_adjustment(at_ms.saturating_add(1)) {
                 transaction.execute("UPDATE hedgings SET payload_json = ?2 WHERE id = ?1", params![id, serialize_control(&record.state.hedging)?]).map_err(control_storage_error)?;
                 transaction.execute("UPDATE hedging_execution_settings SET payload_json = ?2 WHERE hedging_id = ?1", params![id, serialize_control(&record.execution)?]).map_err(control_storage_error)?;
             }
@@ -681,40 +681,36 @@ impl ControlStatePort for SqlitePersistenceAdapter {
         }).await
     }
 
-    async fn list_astro_profits(
+    async fn list_card_profits(
         &self,
         id: &str,
-    ) -> Result<Vec<arb_domain::AstroProfit>, ControlStateError> {
+    ) -> Result<Vec<arb_domain::CardProfit>, ControlStateError> {
         let id = id.to_owned();
         self.with_control_connection(move |connection| {
-            let mut query = connection.prepare("SELECT payload_json FROM astro_profits WHERE hedging_id = ?1 ORDER BY created_at_ms DESC, id").map_err(control_storage_error)?;
+            let mut query = connection.prepare("SELECT payload_json FROM card_profits WHERE hedging_id = ?1 ORDER BY created_at_ms DESC, id").map_err(control_storage_error)?;
             let values = query.query_map(params![id], |row| row.get::<_, String>(0)).map_err(control_storage_error)?;
-            values.map(|value| deserialize_control(&value.map_err(control_storage_error)?, "Astro profit")).collect()
+            values.map(|value| deserialize_control(&value.map_err(control_storage_error)?, "card profit")).collect()
         }).await
     }
 
-    async fn insert_astro_profit(
+    async fn insert_card_profit(
         &self,
-        profit: arb_domain::AstroProfit,
+        profit: arb_domain::CardProfit,
     ) -> Result<(), ControlStateError> {
         validate_control_identity(&profit.id, "profit")?;
         validate_control_identity(&profit.hedging, "hedging")?;
         self.with_control_connection(move |connection| {
-            connection.execute("INSERT INTO astro_profits (id, hedging_id, created_at_ms, payload_json) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING", params![profit.id, profit.hedging, profit.created_at_ms, serialize_control(&profit)?]).map_err(control_storage_error)?;
+            connection.execute("INSERT INTO card_profits (id, hedging_id, created_at_ms, payload_json) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING", params![profit.id, profit.hedging, profit.created_at_ms, serialize_control(&profit)?]).map_err(control_storage_error)?;
             Ok(())
         }).await
     }
 
-    async fn delete_astro_profit(
-        &self,
-        id: &str,
-        profit_id: &str,
-    ) -> Result<(), ControlStateError> {
+    async fn delete_card_profit(&self, id: &str, profit_id: &str) -> Result<(), ControlStateError> {
         let (id, profit_id) = (id.to_owned(), profit_id.to_owned());
         self.with_control_connection(move |connection| {
             connection
                 .execute(
-                    "DELETE FROM astro_profits WHERE hedging_id = ?1 AND id = ?2",
+                    "DELETE FROM card_profits WHERE hedging_id = ?1 AND id = ?2",
                     params![id, profit_id],
                 )
                 .map_err(control_storage_error)?;

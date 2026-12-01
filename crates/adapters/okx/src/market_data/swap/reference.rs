@@ -794,7 +794,7 @@ pub(crate) fn parse_instruments(
                 .or(inferred_quote)
                 .ok_or(OkxReferenceError::MissingField("quoteCcy"))?;
             // lotSz/minSz/maxMktSz are contract counts; Engine and the swap execution port use
-            // base quantity, so scale them by ctVal (Astro: lotSz×ctVal, maxMktSz×ctVal).
+            // base quantity, so scale them by ctVal (lotSz×ctVal, maxMktSz×ctVal).
             let contract_multiplier = optional_decimal(&item, "ctVal")?;
             let base_quantity = |field: &'static str| -> Result<_, OkxReferenceError> {
                 Ok(optional_decimal(&item, field)?

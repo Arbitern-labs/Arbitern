@@ -5,8 +5,8 @@ import type {
   AccountView,
   CoinNameMapping,
   AccountMarketType,
-  AstroCardOptions,
-  AstroScheduledAdjustment,
+  CardOptions,
+  CardScheduledAdjustment,
   AdjustmentCursor,
   AdjustmentView,
   CreateHedgingRequest,
@@ -67,7 +67,6 @@ import {
 import { positionAmountQuoteUnit, ratioToRegressionPercent, ratioInputText, ratioInputRaw } from "./futuresRatio";
 import { VENUE_LABELS as VENUES } from "./VenueLogo";
 import { resolveStrategyMarket, strategyCoinSymbols, strategyCoinLabel, hedgingCoinLabel, mappedStrategySymbol, strategyCoinName, STRATEGY_COIN_FORMAT_ERROR } from "./strategyMarkets";
-import { exactAstroMarket, parseAstroQuickCopy, type AstroStrategyDraft } from "./astroImport";
 import { OpeningAmountFields, type OpeningAmountFieldsProps } from "./OpeningAmountFields";
 import { PositionLadderFields } from "./PositionLadderFields";
 import {
@@ -145,7 +144,7 @@ function parseEpisodeLeg(value: FormDataEntryValue | null): EpisodeLeg | null {
   return value === "long" || value === "short" ? value : null;
 }
 
-export const DEFAULT_ASTRO_CARD_OPTIONS: AstroCardOptions = {
+export const DEFAULT_CARD_OPTIONS: CardOptions = {
   start_time_ms: 0,
   adjustment: null,
   transfer: null,
@@ -176,16 +175,16 @@ function decimalFormValue(value: FormDataEntryValue | null): string | null {
   return text || null;
 }
 
-function readAstroCardOptions(
+function readCardOptions(
   data: FormData,
   ratioMode: boolean,
   transferAllowed: boolean,
-): AstroCardOptions {
+): CardOptions {
   const startText = String(data.get("start_time_local") ?? "");
   const startTime = datetimeLocalMillis(startText);
   if (startText.trim() && startTime == null) throw new Error(t("开始时间格式无效。"));
 
-  let adjustment: AstroScheduledAdjustment | null = null;
+  let adjustment: CardScheduledAdjustment | null = null;
   if (data.get("adjustment_enabled") !== null) {
     const atText = String(data.get("adjustment_at_local") ?? "");
     const atMs = datetimeLocalMillis(atText);
@@ -257,14 +256,14 @@ function StrategyCardFields({ coin, status, type, onType, mode, onMode, entry, e
   leverage: ReactNode; exchanges: ReactNode; slippage?: number;
 }) {
   const futuresRatio = ratio != null;
-  const astroFutures = type === "FR";
+  const cardFutures = type === "FR";
   const positionValueRatio = normalizeFuturesPositionValueRatio(ratio?.positionValueRatio);
   const [positionLimit, setPositionLimit] = useState(String(amounts.defaults?.max_position_notional ?? ""));
   const exchangeFields = <StrategyFormRow label={t("交易所")} required className="strategy-form-row--exchanges">{exchanges}</StrategyFormRow>;
   const leverageFields = <StrategyFormRow label={t("杠杆")} className="strategy-form-row--leverage"><div className="strategy-leverage-row">{leverage}</div></StrategyFormRow>;
   const modeFields = <StrategyFormRow label={t("交易模式")} required>
-    <div className="strategy-mode-options" role={astroFutures ? "group" : "radiogroup"} aria-label={t("交易模式")}>
-      {astroFutures ? <>
+    <div className="strategy-mode-options" role={cardFutures ? "group" : "radiogroup"} aria-label={t("交易模式")}>
+      {cardFutures ? <>
         <input type="hidden" name="execution_mode" value={mode} />
         {(["slow", "boost"] as const).map((value) => <label key={value}>
           <input type="checkbox" checked={mode === value} onChange={(event) => onMode(event.target.checked ? value : "standard")} />
@@ -277,10 +276,10 @@ function StrategyCardFields({ coin, status, type, onType, mode, onMode, entry, e
         </label>
       ))}
     </div>
-    {!astroFutures ? <small className="strategy-form-note">{TRADING_MODES[mode].description}{t("不是固定下单间隔。")}</small> : null}
+    {!cardFutures ? <small className="strategy-form-note">{TRADING_MODES[mode].description}{t("不是固定下单间隔。")}</small> : null}
   </StrategyFormRow>;
   const executionControls = <StrategyExecutionControls defaults={execution} ratioMode={futuresRatio}
-    allowAbFirst={type === "SF" || type === "SS"} inlineFutures={astroFutures} />;
+    allowAbFirst={type === "SF" || type === "SS"} inlineFutures={cardFutures} />;
   return <>
     <div className="strategy-basics-grid">
       <StrategyFormRow label={t("币种")} required>{coin}</StrategyFormRow>
@@ -288,31 +287,31 @@ function StrategyCardFields({ coin, status, type, onType, mode, onMode, entry, e
     <div className="strategy-options-grid">
       <StrategyFormRow label={t("状态")}>{status}</StrategyFormRow>
       <StrategyFormRow label={t("类型")} required>{type ? <StrategyTypePicker value={type} onChange={onType} /> : <span>{t("既有市场组合")}</span>}</StrategyFormRow>
-      {!astroFutures ? <>{exchangeFields}{modeFields}</> : null}
+      {!cardFutures ? <>{exchangeFields}{modeFields}</> : null}
     </div>
     {futuresRatio
       ? <FuturesRatioInputs defaults={ratio} ladder={ladder} fixedPositionValueRatio={type === "SR"}
-          positionValueRatio={positionValueRatio} execution={execution} positionLimit={positionLimit} defaultLadderEnabled={astroFutures && defaultLadderEnabled} />
+          positionValueRatio={positionValueRatio} execution={execution} positionLimit={positionLimit} defaultLadderEnabled={cardFutures && defaultLadderEnabled} />
       : <SpreadThresholdInputs defaultEntryBps={entry} defaultExitBps={exit} ladder={ladder}
           defaultLadderEnabled={defaultLadderEnabled} positionLimit={positionLimit} execution={execution} />}
     <OpeningAmountFields {...amounts} futuresRatio={futuresRatio}
       valueRatio={futuresRatio ? positionValueRatio : undefined} onPositionLimitChange={setPositionLimit} />
-    {astroFutures ? <>{leverageFields}{exchangeFields}</> : null}
-    <SingleOrderNotionalFields defaults={orderNotionals} compactLabels={astroFutures} />
-    {!astroFutures ? leverageFields : null}
-    {!astroFutures ? <p className="strategy-form-note">{futuresRatio
+    {cardFutures ? <>{leverageFields}{exchangeFields}</> : null}
+    <SingleOrderNotionalFields defaults={orderNotionals} compactLabels={cardFutures} />
+    {!cardFutures ? leverageFields : null}
+    {!cardFutures ? <p className="strategy-form-note">{futuresRatio
       ? t("比值策略金额按较大腿原币种名义值；两腿可为不同 USD 稳定币，比值按实时汇率换算。开清条件按当前价格比值判断，数量参考开仓均价与成本差，每批独立按盘口和产品规则定量。")
       : t("金额为逐腿持仓额度，每批按当前信号定量；现货不加杠杆。")}</p> : null}
-    {astroFutures ? <AstroCardOptionsControls defaults={execution} ratioMode transferAllowed={false}
+    {cardFutures ? <CardOptionsControls defaults={execution} ratioMode transferAllowed={false}
       inlineFutures
       afterStart={<>{modeFields}<StopLossField defaults={execution} ratioMode label={t("止损")} /></>} /> : null}
-    {astroFutures ? <details className="strategy-card-options"><summary>{t("高级设置")}</summary>
+    {cardFutures ? <details className="strategy-card-options"><summary>{t("高级设置")}</summary>
       <div className="strategy-card-options__body"><SlippageControl defaultTicks={slippage} />{executionControls}
         {positionValueRatio !== "1" ? <small className="strategy-form-note">{t("已有持仓比例（A/B）：")}{positionValueRatio}{t("，保存时保留。")}</small> : null}
       </div>
     </details> : <>
       <SlippageControl defaultTicks={slippage} />{executionControls}
-      <AstroCardOptionsControls defaults={execution} ratioMode={futuresRatio} transferAllowed={type === "FF"} />
+      <CardOptionsControls defaults={execution} ratioMode={futuresRatio} transferAllowed={type === "FF"} />
     </>}
     <StrategyExecutionRuleDetails futuresRatio={futuresRatio} />
   </>;
@@ -380,14 +379,14 @@ function StrategyExecutionControls({ defaults, allowAbFirst, ratioMode, inlineFu
   );
 }
 
-function AstroCardOptionsControls({ defaults, ratioMode, transferAllowed, inlineFutures = false, afterStart }: {
+function CardOptionsControls({ defaults, ratioMode, transferAllowed, inlineFutures = false, afterStart }: {
   defaults?: HedgingRecord["execution"];
   ratioMode: boolean;
   transferAllowed: boolean;
   inlineFutures?: boolean;
   afterStart?: ReactNode;
 }) {
-  const options = defaults?.card_options ?? DEFAULT_ASTRO_CARD_OPTIONS;
+  const options = defaults?.card_options ?? DEFAULT_CARD_OPTIONS;
   const adjustmentDefaults = options.adjustment;
   const [adjustmentEnabled, setAdjustmentEnabled] = useState(Boolean(adjustmentDefaults));
   const [adjustmentUnit, setAdjustmentUnit] = useState<SpreadInputUnit>("percent");
@@ -483,7 +482,7 @@ function AstroCardOptionsControls({ defaults, ratioMode, transferAllowed, inline
   );
   return (
     <Container className={`strategy-card-options${inlineFutures ? " strategy-card-options--inline" : ""}`}>
-      {!inlineFutures ? <summary>{t("Astro 卡片控制")}</summary> : null}
+      {!inlineFutures ? <summary>{t("卡片控制")}</summary> : null}
       <div className="strategy-card-options__body">
         <StrategyFormRow label={t("开始时间")}>
           <Input name="start_time_local" type="datetime-local" defaultValue={datetimeLocalValue(options.start_time_ms)} />
@@ -613,7 +612,7 @@ const EXIT_SPREAD_HELP = t("平仓价差（%）= 2 × (B 卖一 − A 买一) ÷
 const SPREAD_UNIT_HELP = t("页面默认使用百分比，也可切换为 bps；1% = 100 bps，0.8% = 80 bps。提交时统一换算为服务端的 bps。");
 const CYCLE_HELP = t("当前开仓价差严格大于开仓阈值时开始分批开仓；当前平仓价差严格小于平仓阈值时开始分批平仓。开仓和平仓阈值均可为正数、0 或负数，平仓阈值须小于开仓阈值。");
 
-function SpreadRuleHelp({ futuresRatio = false, astroFutures = false }: { futuresRatio?: boolean; astroFutures?: boolean } = {}) {
+function SpreadRuleHelp({ futuresRatio = false, cardFutures = false }: { futuresRatio?: boolean; cardFutures?: boolean } = {}) {
   return (
     <Popover
       title={futuresRatio ? t("比值策略开清条件说明") : t("价差规则说明")}
@@ -621,7 +620,7 @@ function SpreadRuleHelp({ futuresRatio = false, astroFutures = false }: { future
       trigger={["hover", "focus", "click"]}
       content={(
         <div className="spread-rule-help-content">
-          {astroFutures ? <>
+          {cardFutures ? <>
             <p>{t("回归值留空时显示 A/B 比值：当前开仓比值严格低于开仓汇率时开仓，当前清仓比值严格高于清仓汇率时清仓。")}</p>
             <p>{t("填写回归值后显示百分比，达到回归值时为 0%；开仓百分比严格高于开仓条件时开仓，清仓百分比严格低于清仓条件时清仓。")}</p>
             <p>{t("倍数同时缩放比值与回归值的显示；切换显示方式不改变已保存的原始开清阈值。")}</p>
@@ -904,14 +903,14 @@ function FuturesRatioInputs({ defaults, ladder, fixedPositionValueRatio = false,
   positionLimit: string;
   defaultLadderEnabled?: boolean;
 }) {
-  const astroFutures = !fixedPositionValueRatio;
+  const cardFutures = !fixedPositionValueRatio;
   const inputId = useId();
   const [entryRatio, setEntryRatio] = useState(String(defaults.entryRatio));
   const [exitRatio, setExitRatio] = useState(String(defaults.exitRatio));
   const [regressionRatio, setRegressionRatio] = useState(String(defaults.regressionRatio ?? ""));
   const [entryPercentDraft, setEntryPercentDraft] = useState<string | null>(null);
   const [exitPercentDraft, setExitPercentDraft] = useState<string | null>(null);
-  const percentMode = !astroFutures || regressionRatio.trim() !== "";
+  const percentMode = !cardFutures || regressionRatio.trim() !== "";
   const displayValue = (ratio: string, draft: string | null) => {
     if (draft != null) return draft;
     return ratioInputText(ratio, percentMode ? regressionRatio || "1" : "");
@@ -925,16 +924,16 @@ function FuturesRatioInputs({ defaults, ladder, fixedPositionValueRatio = false,
     setRatio(ratio == null ? "" : String(ratio));
   };
   const regressionField = <label className="strategy-form-row">
-    <span className="strategy-form-row__label">{astroFutures ? t("回归值（归零点）") : t("回归基准")}</span>
+    <span className="strategy-form-row__label">{cardFutures ? t("回归值（归零点）") : t("回归基准")}</span>
     <span className="strategy-form-row__control">
-      <Input name={astroFutures ? "regression_value" : "regression_ratio"} aria-label={astroFutures ? t("回归值（归零点）") : t("回归基准")}
-        type="number" min="0" step="any" placeholder={astroFutures ? t("不填：按比值显示") : undefined}
+      <Input name={cardFutures ? "regression_value" : "regression_ratio"} aria-label={cardFutures ? t("回归值（归零点）") : t("回归基准")}
+        type="number" min="0" step="any" placeholder={cardFutures ? t("不填：按比值显示") : undefined}
         value={regressionRatio}
         onChange={(event) => {
           setRegressionRatio(event.target.value);
           setEntryPercentDraft(null); setExitPercentDraft(null);
         }} />
-      <small className="spread-value-equivalent">{astroFutures
+      <small className="spread-value-equivalent">{cardFutures
         ? t("不填按比值；填写后按百分比显示，达到回归值时为 0%。")
         : t("未填写时按 1 展示；达到基准时为 0%")}</small>
     </span>
@@ -954,14 +953,14 @@ function FuturesRatioInputs({ defaults, ladder, fixedPositionValueRatio = false,
     </UnitField>,
   };
   return (
-    <div className={`spread-threshold-inputs futures-ratio-inputs${astroFutures ? " futures-ratio-inputs--astro" : ""}`}>
-      {!astroFutures ? <div className="spread-unit-control">
+    <div className={`spread-threshold-inputs futures-ratio-inputs${cardFutures ? " futures-ratio-inputs--card" : ""}`}>
+      {!cardFutures ? <div className="spread-unit-control">
         <span>{t("比值开清条件")}</span>
         <small>{t("A 多 / B 空；当前开仓条件 > 开仓阈值，清仓条件 < 清仓阈值")}</small>
         <SpreadRuleHelp futuresRatio />
       </div> : null}
       <div className="hedging-spread-grid">
-        {astroFutures ? <>
+        {cardFutures ? <>
           {regressionField}
           <input type="hidden" name="regression_ratio" value={regressionRatio} />
           <input type="hidden" name="position_value_ratio" value={positionValueRatio} />
@@ -977,9 +976,9 @@ function FuturesRatioInputs({ defaults, ladder, fixedPositionValueRatio = false,
           defaultEnabled={defaultLadderEnabled}
           positionLimit={positionLimit} baseThresholds={{ open: entryRatio, close: exitRatio }} singleInputs={thresholdInputs}
           disableOpen={execution?.disable_open} disableClose={execution?.disable_close} />
-        {!astroFutures ? regressionField : null}
+        {!cardFutures ? regressionField : null}
       </div>
-      {astroFutures ? <small className="strategy-form-note">{percentMode
+      {cardFutures ? <small className="strategy-form-note">{percentMode
         ? t("当前开仓百分比 > 开仓条件时开仓；当前清仓百分比 < 清仓条件时清仓。")
         : t("当前开仓比值 < 开仓汇率时开仓；当前清仓比值 > 清仓汇率时清仓。")}</small> : null}
       <input type="hidden" name="entry_raw_ratio" value={entryRatio} />
@@ -1543,7 +1542,7 @@ function positionDecimal(value: number | null | undefined): string {
   return value == null || !Number.isFinite(value) ? "0" : String(value);
 }
 
-const ASTRO_PROFIT_KIND_LABELS: Record<number, string> = {
+const CARD_PROFIT_KIND_LABELS: Record<number, string> = {
   0: t("SF 开平"),
   1: t("FF 开平"),
   2: t("SR 开平"),
@@ -1556,8 +1555,8 @@ const ASTRO_PROFIT_KIND_LABELS: Record<number, string> = {
   200: t("手工利润"),
 };
 
-function astroProfitKindLabel(profit: HedgingProfitRecord): string {
-  return ASTRO_PROFIT_KIND_LABELS[profit.type] ?? (profit.manual ? t("手工利润") : t("利润类型 {0}", [profit.type ?? t("未知")]));
+function cardProfitKindLabel(profit: HedgingProfitRecord): string {
+  return CARD_PROFIT_KIND_LABELS[profit.type] ?? (profit.manual ? t("手工利润") : t("利润类型 {0}", [profit.type ?? t("未知")]));
 }
 
 function profitTimestamp(value: number | null | undefined): string {
@@ -1575,7 +1574,7 @@ function profitAtOrAfter(items: HedgingProfitRecord[], from: number): HedgingPro
   return items.filter((item) => item.created_at_ms >= from);
 }
 
-function astroProfitPeriodStats(items: HedgingProfitRecord[], now = Date.now()) {
+function cardProfitPeriodStats(items: HedgingProfitRecord[], now = Date.now()) {
   const date = new Date(now);
   const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const monthStart = new Date(date.getFullYear(), date.getMonth(), 1).getTime();
@@ -1673,7 +1672,7 @@ function HedgingCardOperations({ record, onChanged }: { record: HedgingRecord; o
       setBusy(false);
     }
   };
-  const profitStats = astroProfitPeriodStats(profits);
+  const profitStats = cardProfitPeriodStats(profits);
   return (
     <details className="strategy-card-operations">
       <summary>{t("人工操作与卡片账务")}</summary>
@@ -1700,8 +1699,8 @@ function HedgingCardOperations({ record, onChanged }: { record: HedgingRecord; o
           </div>
         <Button type="submit" variant="outline" size="sm" disabled={busy}>{t("保存卡片账务投影")}</Button>
         </form>
-        {profitSummary ? <section className="strategy-card-operations__summary" aria-label={t("Astro展示账务")}>
-          <strong>{t("Astro 展示账务")}</strong>
+        {profitSummary ? <section className="strategy-card-operations__summary" aria-label={t("卡片展示账务")}>
+          <strong>{t("展示账务")}</strong>
           <dl>
             <div><dt>{t("已实现利润")}</dt><dd>{profitSummary.realized_profit == null ? "--" : number(profitSummary.realized_profit)}</dd></div>
             <div><dt>{t("A 开仓均价")}</dt><dd>{profitSummary.long_open_average == null ? "--" : number(profitSummary.long_open_average)}</dd></div>
@@ -1727,7 +1726,7 @@ function HedgingCardOperations({ record, onChanged }: { record: HedgingRecord; o
           </form>
           {profits.length ? <ul className="strategy-card-operations__profit-list">
             {profits.map((profit) => <li key={profit.id}>
-              <span><b>{profit.amount}</b> · {profit.remark}<small>{astroProfitKindLabel(profit)}  {t("· 开始")} {profitTimestamp(profit.start_ts_ms)}  {t("· 记录")} {new Date(profit.created_at_ms).toLocaleString("zh-CN", { hour12: false })}</small></span>
+              <span><b>{profit.amount}</b> · {profit.remark}<small>{cardProfitKindLabel(profit)}  {t("· 开始")} {profitTimestamp(profit.start_ts_ms)}  {t("· 记录")} {new Date(profit.created_at_ms).toLocaleString("zh-CN", { hour12: false })}</small></span>
               {profit.manual ? <Button type="button" variant="ghost" size="sm" aria-label={t("删除手工利润 {0}", [profit.id])} disabled={busy} onClick={() => void run(
                 async () => {
                   await deleteHedgingProfit(record.hedging.id, profit.id);
@@ -1965,7 +1964,7 @@ export function HedgingList({ onViewEpisodes }: { onViewEpisodes: (id: string, n
           <div className="strategy-stats">
             {isPositionCycleStrategy(current) ? (
               <section className="strategy-stats__group">
-                <h5>{ratioMode ? t("比值开清条件") : t("价差阈值")}<SpreadRuleHelp futuresRatio={ratioMode} astroFutures={current.hedging.strategy === FUTURES_RATIO_POSITION_STRATEGY_ID} /></h5>
+                <h5>{ratioMode ? t("比值开清条件") : t("价差阈值")}<SpreadRuleHelp futuresRatio={ratioMode} cardFutures={current.hedging.strategy === FUTURES_RATIO_POSITION_STRATEGY_ID} /></h5>
                 <div className="strategy-detail__live-values">
                   <div><span>{t("当前开仓")}</span><strong>{currentOpen}</strong></div>
                   <div><span>{t("当前平仓")}</span><strong>{currentClose}</strong></div>
@@ -2238,25 +2237,6 @@ export function defaultEligibleRouteId(routes: AccountRouteOption[], pair: Regis
   return eligible.sort((a, b) => a.id.localeCompare(b.id))[0]?.id ?? "";
 }
 
-async function resolveAstroMarkets(
-  draft: AstroStrategyDraft,
-  mappings: CoinNameMapping[],
-  signal: AbortSignal,
-): Promise<[RegisteredMarketView, RegisteredMarketView]> {
-  const resolve = async (input: AstroStrategyDraft["long"]) => {
-    const leg = { ...input, symbol: mappedStrategySymbol(input.symbol, input.venue, input.kind, mappings) };
-    const items: RegisteredMarketView[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await searchMarkets(leg.symbol, signal, { venue: leg.venue, kind: leg.kind }, cursor);
-      items.push(...page.items);
-      cursor = page.cursor;
-    } while (cursor);
-    return exactAstroMarket(leg, items);
-  };
-  return Promise.all([resolve(draft.long), resolve(draft.short)]);
-}
-
 export interface HedgingComposerPrefill {
   long: RegisteredMarketView;
   short: RegisteredMarketView;
@@ -2277,148 +2257,6 @@ export function catalogPairForLeg(leg: HedgingLeg): RegisteredMarketView | null 
 
 function sameHedgingLeg(a: HedgingLeg, b: HedgingLeg): boolean {
   return a.market === b.market && a.pair === b.pair && a.account === b.account;
-}
-
-export function AstroImportComposer({
-  onClose,
-  onCreated,
-}: {
-  onClose: () => void;
-  onCreated: () => void | Promise<void>;
-}) {
-  const formId = useId();
-  const [importText, setImportText] = useState("");
-  const [accounts, setAccounts] = useState<AccountView[]>([]);
-  const [coinMappings, setCoinMappings] = useState<CoinNameMapping[]>([]);
-  const [dependenciesLoading, setDependenciesLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const requestRef = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    void Promise.all([listAccounts(controller.signal), listCoinNameMappings(controller.signal)])
-      .then(([accountRows, mappings]) => {
-        if (controller.signal.aborted) return;
-        setAccounts(accountRows);
-        setCoinMappings(mappings);
-      })
-      .catch((reason: unknown) => {
-        if (!isAbort(reason)) setError(message(reason, t("策略导入依赖加载失败。")));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setDependenciesLoading(false);
-      });
-    return () => {
-      controller.abort();
-      requestRef.current?.abort();
-    };
-  }, []);
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!importText.trim()) {
-      setError(t("请粘贴完整的 ASTRO-QUICK-COPY 或 JSON。"));
-      return;
-    }
-    const controller = new AbortController();
-    requestRef.current?.abort();
-    requestRef.current = controller;
-    setBusy(true);
-    setError(null);
-    try {
-      const draft = parseAstroQuickCopy(importText);
-      const [long, short] = await resolveAstroMarkets(draft, coinMappings, controller.signal);
-      if (controller.signal.aborted) return;
-      const ratioMode = draft.type === "SR" || draft.type === "FR";
-      if (!positionAmountQuoteUnit(long.quote_asset, short.quote_asset)) {
-        throw new Error(t("两腿须有相同计价币，或同为 USD 稳定币（USDT/USDC/USD/FDUSD/USD1）；开平信号按实时汇率换算，金额仍按各腿原币计。"));
-      }
-      const routes = accountRouteOptions(accounts);
-      const longRouteId = defaultEligibleRouteId(routes, long);
-      const shortRouteId = defaultEligibleRouteId(routes, short);
-      const longRoute = routes.find((route) => route.id === longRouteId);
-      const shortRoute = routes.find((route) => route.id === shortRouteId);
-      if (!longRoute || !shortRoute) {
-        throw new Error(t("找不到两腿对应的可用账户市场，请先启用账户的现货或合约市场。"));
-      }
-      const longMarket = arbiternMarketId(long.venue, long.market_type);
-      const shortMarket = arbiternMarketId(short.venue, short.market_type);
-      if (!longMarket || !shortMarket) throw new Error(t("导入的合约不属于系统支持的市场。"));
-      if (longRoute.account.exchange_account_id === shortRoute.account.exchange_account_id
-        && longMarket === shortMarket && long.instrument === short.instrument) {
-        throw new Error(t("两腿不能指向同一个账户、市场和交易品种。"));
-      }
-      const request: CreateHedgingRequest = {
-        name: strategyCoinLabel(long.base_asset || long.instrument, short.base_asset || short.instrument),
-        long: { market: longMarket, pair: long.instrument, account: longRoute.account.exchange_account_id },
-        short: { market: shortMarket, pair: short.instrument, account: shortRoute.account.exchange_account_id },
-        max_position_notional: draft.max_position_notional,
-        min_order_notional: draft.min_order_notional,
-        max_order_notional: draft.max_order_notional,
-        entry_spread_bps: draft.entrySpreadBps ?? "0",
-        exit_spread_bps: draft.exitSpreadBps ?? "0",
-        ...(ratioMode ? {
-          futures_ratio: {
-            entry_ratio: draft.entryRatio!,
-            exit_ratio: draft.exitRatio!,
-            position_value_ratio: draft.positionValueRatio!,
-            regression_ratio: draft.regressionRatio,
-          },
-        } : {}),
-        position_ladder: draft.position_ladder ?? null,
-        enabled: draft.enabled,
-        disable_open: draft.disable_open,
-        disable_close: draft.disable_close,
-        stop_loss: draft.stop_loss,
-        full_to_disable_open: draft.full_to_disable_open,
-        ab_first: draft.ab_first,
-        card_options: draft.card_options,
-        execution_mode: draft.execution_mode,
-        slippage_ticks: 5,
-        ...(draft.long_leverage != null ? { long_leverage: draft.long_leverage } : {}),
-        ...(draft.short_leverage != null ? { short_leverage: draft.short_leverage } : {}),
-        mmr_forbid_open: "0",
-        mmr_force_reduce: "0",
-        liq_forbid_open: "0",
-        liq_force_reduce: "0",
-      };
-      await createHedging(request);
-      await onCreated();
-      onClose();
-    } catch (reason: unknown) {
-      if (!controller.signal.aborted) setError(message(reason, t("Astro 策略创建失败。")));
-    } finally {
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  };
-  return (
-    <div className="config-form config-form--creator strategy-card-form astro-import">
-      <WorkspaceModalHeader
-        title={t("导入策略")}
-        onClose={onClose}
-        actions={<>
-          <Button className="strategy-config-cancel" variant="ghost" size="sm" type="button" onClick={onClose} disabled={busy}>{t("取消")}</Button>
-          <Button size="sm" type="submit" form={formId} disabled={busy || dependenciesLoading || !importText.trim()}>
-            {busy ? t("正在匹配并创建…") : t("导入并创建")}
-          </Button>
-        </>}
-      />
-      <div className="config-form__body">
-        {dependenciesLoading ? <p className="inline-state" role="status">{t("正在读取账户市场…")}</p> : null}
-        <form id={formId} className="account-form inline-composer__form strategy-card-form__form" onSubmit={submit} autoComplete="off" aria-busy={busy || dependenciesLoading}>
-          <fieldset disabled={busy || dependenciesLoading}>
-            <StrategyFormRow label={t("配置")} required>
-              <div>
-                <textarea aria-label={t("Astro 配置")} rows={8} value={importText} placeholder="ASTRO-QUICK-COPY: {…}"
-                  onChange={(event) => { setImportText(event.target.value); setError(null); }} />
-                <small className="strategy-form-note">{t("支持 Astro SF/FF/FS/SS/SR/FR 的 ASTRO-QUICK-COPY 或 JSON；导入状态按原配置创建。")}</small>
-              </div>
-            </StrategyFormRow>
-            {error ? <div className="form-error" role="alert">{error}</div> : null}
-          </fieldset>
-        </form>
-      </div>
-    </div>
-  );
 }
 
 export function HedgingComposer({
@@ -2626,11 +2464,11 @@ export function HedgingComposer({
       setError(t("两腿杠杆必须在交易所允许范围内。"));
       return;
     }
-    let cardOptions: AstroCardOptions;
+    let cardOptions: CardOptions;
     try {
-      cardOptions = readAstroCardOptions(data, futuresRatio, type === "FF");
+      cardOptions = readCardOptions(data, futuresRatio, type === "FF");
     } catch (reason: unknown) {
-      setError(message(reason, t("Astro 卡片控制参数无效。")));
+      setError(message(reason, t("卡片控制参数无效。")));
       return;
     }
     const request: CreateHedgingRequest = {

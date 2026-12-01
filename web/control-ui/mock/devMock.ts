@@ -296,7 +296,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       ...(spot ? {} : { open_interest: "40434.3", open_interest_value: "2587795200" }),
     })));
   }
-  if (path === "/astro/settings") return send(res, 200, { settings: { max_hold: "0", mmr_forbid_open: "0", mmr_force_reduce: "0", liq_forbid_open: "0", liq_force_reduce: "0", adl_liq_clean: false }, configured: false, held_cost: "0" });
+  if (path === "/card/settings") return send(res, 200, { settings: { max_hold: "0", mmr_forbid_open: "0", mmr_force_reduce: "0", liq_forbid_open: "0", liq_force_reduce: "0", adl_liq_clean: false }, configured: false, held_cost: "0" });
   if (path === "/trading-reset") return send(res, 200, { phase: "idle", message: "", results: [] });
   if (path === "/markets/minimum-pair-order-amount" || path === "/markets/minimum-order-amount") return send(res, 200, "5");
   if (path === "/markets/leverage-limits") return send(res, 200, { min: "1", max: "50", step: "1" });

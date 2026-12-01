@@ -36,7 +36,7 @@
 
 用戶進一步明確：策略給出目標，執行與補倉向目標收斂；目標仍爲開倉金額時應補足，觸發清倉條件後目標歸零才執行對應清倉。金額目標需要先換算爲各腿合法數量，不保證恰好成交至指定金額。
 
-參考 arbitern 0.0.80 快照的 `Fyt`（約 88905 行）直接計算 `longDelta = quantity - actualLong` 和 `shortDelta = -quantity * scale - actualShort`，再交給各腿規劃。原參考的 500ms 調度屬於非生產合同；這裏只覈對目標決定訂單方向的業務語義，不移植其 timer 或 SQL 熱路徑。
+各腿以目標倉位減去實際倉位計算調整量：`longDelta = quantity - actualLong`，`shortDelta = -quantity * scale - actualShort`。各腿再依本產品的規則規劃訂單。
 
 故障版本沒有丟失目標：`repair_planning_input` 將目標傳給 `PairBalance::repair_mode`。本輪 A 目標 0.08，B 目標約 0.0111605690，均高於實際倉位，最初正確選擇了 `FillLess`。偏離發生在後續兩步：
 

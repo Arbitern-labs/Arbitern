@@ -57,7 +57,7 @@ impl PairUnderlying {
     }
 }
 
-/// Cross-market identity and unit conversion copied from `arbitern` 0.0.80's `pair.group` contract.
+/// Cross-market identity and unit conversion for pair groups.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PairGroup {
     pub name: String,

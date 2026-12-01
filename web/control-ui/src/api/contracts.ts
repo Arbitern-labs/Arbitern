@@ -224,7 +224,7 @@ export interface SettingsSummary {
   tokens: number;
 }
 
-export interface AstroGlobalRiskSettings {
+export interface CardGlobalRiskSettings {
   max_hold: DecimalString;
   mmr_forbid_open: DecimalString;
   mmr_force_reduce: DecimalString;
@@ -233,8 +233,8 @@ export interface AstroGlobalRiskSettings {
   adl_liq_clean: boolean;
 }
 
-export interface AstroGlobalRiskResponse {
-  settings: AstroGlobalRiskSettings;
+export interface CardGlobalRiskResponse {
+  settings: CardGlobalRiskSettings;
   configured: boolean;
   held_cost: DecimalString;
 }
@@ -514,9 +514,9 @@ export type HedgingStatus = "disabled" | "reduce-only" | "running";
 
 export type TradingMode = "standard" | "boost" | "slow";
 export type EpisodeLeg = "long" | "short";
-export type AstroTransferMode = "short-a-to-b" | "long-b-to-a";
+export type CardTransferMode = "short-a-to-b" | "long-b-to-a";
 
-export interface AstroScheduledAdjustment {
+export interface CardScheduledAdjustment {
   at_ms: number;
   done: boolean;
   entry: DecimalString | null;
@@ -525,10 +525,10 @@ export interface AstroScheduledAdjustment {
   max_order_notional: DecimalString | null;
 }
 
-export interface AstroCardOptions {
+export interface CardOptions {
   start_time_ms: number;
-  adjustment: AstroScheduledAdjustment | null;
-  transfer: AstroTransferMode | null;
+  adjustment: CardScheduledAdjustment | null;
+  transfer: CardTransferMode | null;
   disable_hl_reverse_close: boolean;
   price_alert: DecimalString | null;
   price_alert_only_rise: boolean;
@@ -641,7 +641,7 @@ export interface HedgingRecord {
     createdAt: number;
   };
   execution: {
-    card_options?: AstroCardOptions;
+    card_options?: CardOptions;
     disable_open: boolean;
     disable_close: boolean;
     stop_loss: number | DecimalString | null;
@@ -761,7 +761,7 @@ export interface CreateHedgingRequest {
   full_to_disable_open: boolean;
   stop_after_round?: boolean;
   ab_first: EpisodeLeg | null;
-  card_options: AstroCardOptions;
+  card_options: CardOptions;
   execution_mode: TradingMode;
   slippage_ticks: number;
   long_leverage?: number | DecimalString;
@@ -794,7 +794,7 @@ export interface UpdateHedgingRequest {
   full_to_disable_open?: boolean;
   stop_after_round?: boolean;
   ab_first?: EpisodeLeg | null;
-  card_options?: AstroCardOptions;
+  card_options?: CardOptions;
   long_leverage?: number | DecimalString;
   short_leverage?: number | DecimalString;
   mmr_forbid_open?: number | DecimalString;

@@ -1092,7 +1092,7 @@ fn validate_enabled_markets(markets: &[MarketType]) -> Result<()> {
 }
 
 fn remove_temporarily_unsupported_markets(accounts: &mut [StoredAccount]) -> bool {
-    // 启动迁移只保留 arbitern 0.0.80 正式账户产品；协议兼容别名和 Coin-M 不属于用户
+    // 启动迁移只保留受支持的账户产品；协议兼容别名和 Coin-M 不属于用户
     // enabledMarkets，不能继续以“已同步”出现在账户设置中。
     let mut changed = false;
     for account in accounts.iter_mut() {
@@ -1254,7 +1254,7 @@ fn migrate_v2_accounts(
             .iter_mut()
             .find(|existing| existing.venue == venue && existing.secrets == secrets)
         {
-            // 旧 Rust UI 曾把 Gate 与 Gate CrossEx 保存成两个账户；arbitern 的 `Gate.create()`
+            // 旧 Rust UI 曾把 Gate 与 Gate CrossEx 保存成两个账户；现在账户发现
             // 只返回一个逻辑账户和五个产品，因此相同凭据必须在迁移时合并。标准 Gate
             // 账户的 alias 优先，避免把历史 CrossEx 专用名称意外展示成主账户名。
             existing.markets.extend(markets);

@@ -20,7 +20,7 @@ Domain 保存統一訂單字段，Ports 表達 prepare/place/query/cancel/histor
 
 請求發送前通過 `begin_order_intent` 綁定精確賬戶產品、client ID、方向、數量和卡片歸屬。確認未受理的 `InvalidOrder`、`Authentication`、`UnsupportedMarket` 或原生明確資金拒絕 `InsufficientFunds` 記錄零成交拒絕並結束本次 Intent，包括本地校驗及 Adapter 按官方協議確認的參數或認證拒絕；Transport、Protocol、Rejected 和 Indeterminate 只要請求可能已經發出，就保留 pending。查詢報錯不能據此清除已有 pending。資金拒絕同時使內存可用保證金失效，等待後臺更新；卡片保留交易所原生錯誤碼和消息並暫停自動交易，手動清倉仍可執行。
 
-獨立 `RepairCoordinator` 每 333ms 掃描 pending。訂單發出至少 4.8 秒後才查詢原 locator，查詢之間至少間隔 4.8 秒；匹配終態或完整成交 ACK 結束原單；Binance Spot 的 WS 零成交終態仍保留 pending，REST 同終態結束原單，正成交 delta 直到權威倉位覆蓋前都保留。查詢、撤單和 requery 不換 ID 重發未知原單。Tick 的 Astro 重調是單獨規則：超過 8 秒時普通最多 2 次、風險減倉最多 12 次，重調使用原數量和新 client ID，並保留舊身份。
+獨立 `RepairCoordinator` 每 333ms 掃描 pending。訂單發出至少 4.8 秒後才查詢原 locator，查詢之間至少間隔 4.8 秒；匹配終態或完整成交 ACK 結束原單；Binance Spot 的 WS 零成交終態仍保留 pending，REST 同終態結束原單，正成交 delta 直到權威倉位覆蓋前都保留。查詢、撤單和 requery 不換 ID 重發未知原單。Tick 的超時重調是單獨規則：超過 8 秒時普通最多 2 次、風險減倉最多 12 次，重調使用原數量和新 client ID，並保留舊身份。
 
 跨賬號請求在進程內按 Venue/產品共享 key 限流：Spot/Futures 爲 10/1000ms，Binance Stock 爲 2/1000ms，Gate CrossEx 產品共用 key。風險一次恢復 supersede 卡片舊 pending 並清除 stopTrade/singleLeg；舊身份仍可查詢和記賬，控制面的 active/update 不清除該狀態。
 

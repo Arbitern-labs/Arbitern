@@ -32,7 +32,7 @@
 
 價格、輔助與元數據檔位獨立運行，共享既有 desired watch 和輸出隊列。`adapter_polling::rest::run_poll_jobs` 爲每個 instrument/端點或原生批次維護獨立週期、退避和在途請求；成功立即發佈並進入自己的下一週期，不再等待全檔最慢請求。併發許可只覆蓋請求與發佈，不覆蓋休眠；同一請求不重疊。訂閱變化取消舊請求集合後按新集合啓動，退出取消所有請求和等待，不遺留後臺任務。Binance、OKX Swap、Aster 和 Hyperliquid 的專用 REST 也複用該調度；Hyperliquid context 保留 Spot 單批與 Futures 原生/HIP-3 DEX 分區。
 
-有真實單位換算依賴的響應組合仍合併解析，例如 Binance OI 需要 mark、Gate Futures 數量需要合約乘數；這些網絡請求併發發起，且不參與 WS BBO 輸出。請求超時、併發上限、輸出背壓、Store 到達覆蓋順序和 BBO 的 2 秒 TTL 保持原有邊界；上游持續慢響應、限流或共享隊列擁塞仍可能導致過期，一秒是目標週期而非交付保證。本次按用戶要求進一步解除整輪等待，取代[先前 arbitern 選擇性修正](../audits/2026-09-06-arbitern-selective-fixes.md)中保留該等待的決定。
+有真實單位換算依賴的響應組合仍合併解析，例如 Binance OI 需要 mark、Gate Futures 數量需要合約乘數；這些網絡請求併發發起，且不參與 WS BBO 輸出。請求超時、併發上限、輸出背壓、Store 到達覆蓋順序和 BBO 的 2 秒 TTL 保持原有邊界；上游持續慢響應、限流或共享隊列擁塞仍可能導致過期，一秒是目標週期而非交付保證。
 
 | Adapter | 官方來源 | 直接字段 | Decimal 派生 | 官方未提供 |
 |---|---|---|---|---|
@@ -74,7 +74,7 @@ Kraken Spot 別名緩存只在短鎖內讀寫；5 分鐘後的按需刷新由獨
 - `SettleTimeNext` 的值始終是 Unix 納秒；`SettleInterval` 始終是納秒時長。
 - Bybit linear、Bitget 的 volume/OI 使用響應已聲明的 base/quote 單位。Gate Futures 原始 OI 是合約張數，必須先乘 `quanto_multiplier`。
 - 公共 BBO WS 的 OKX/Bybit/Bitget/Gate 事件時間按毫秒轉納秒；Kraken Spot RFC3339 轉納秒，Kraken Futures `time` 按毫秒轉納秒。Kraken JSON 解析啓用 `arbitrary_precision` 後才構造 Decimal，避免浮點中間值。
-- Gate Futures 把 ticker `total_size` 當作合約 OI，再乘 `quanto_multiplier` 得到 base OI，不除以 2。2026-08-17 對 quote-volume 前 40 個 USDT 合約做了兩次相隔約 27 分鐘的聯網橫截面對比：`total_size / contract_stats.open_interest` 的中位數分別約爲 `1.000099`、`0.999882`，兩次均有 39/40 落在 1 的 ±2% 內，接近 2 的爲 0。該證據支持當前公式並反駁 arbitern 的固定 `/2`；它是重複橫截面而非長期歷史回測，後續若 Gate 改變字段口徑仍應重新驗證。
+- Gate Futures 把 ticker `total_size` 當作合約 OI，再乘 `quanto_multiplier` 得到 base OI，不除以 2。2026-08-17 對 quote-volume 前 40 個 USDT 合約做了兩次相隔約 27 分鐘的聯網橫截面對比：`total_size / contract_stats.open_interest` 的中位數分別約爲 `1.000099`、`0.999882`，兩次均有 39/40 落在 1 的 ±2% 內，接近 2 的爲 0。該證據支持當前公式；它是重複橫截面而非長期歷史回測，後續若 Gate 改變字段口徑仍應重新驗證。
 - Hyperliquid 的 `oraclePx` 映射統一 `IndexPrice`。Kraken 沒有離散 next funding timestamp，因此不產生 `SettleTimeNext`。
 - Kraken Spot quote volume 是成交量與 24h VWAP 的精確 Decimal 乘積，不是交易所直接返回字段。
 

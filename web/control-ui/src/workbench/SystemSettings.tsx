@@ -3,14 +3,14 @@
 //! （App 的全局风控字段与校验、OperatorResources 的通知渠道配置）。不负责交易所账户（在设置页其他标签）与单个价差的规则。
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
-  clearSpreadHistory, confirmSetup, createNotification, deleteNotification, disableTotp, getAstroGlobalSettings, issueAccessToken,
+  clearSpreadHistory, confirmSetup, createNotification, deleteNotification, disableTotp, getCardGlobalSettings, issueAccessToken,
   listAccessTokens, listNotifications, loadSetupStatus, renameAccessToken, revokeAccessToken, setupConsole, testNotification,
-  saveUiLanguage, startFactoryReset, getTradingReset, updateAstroGlobalSettings, updateNotification, type SetupStatus, type TotpEnrollment,
+  saveUiLanguage, startFactoryReset, getTradingReset, updateCardGlobalSettings, updateNotification, type SetupStatus, type TotpEnrollment,
   listRecords,
 } from "../api/control-api";
-import type { AccessTokenView, AstroGlobalRiskSettings, ControlBootstrap, NotificationChannel, NotificationView } from "../api/contracts";
+import type { AccessTokenView, CardGlobalRiskSettings, ControlBootstrap, NotificationChannel, NotificationView } from "../api/contracts";
 import {
-  ASTRO_GLOBAL_RISK_FIELDS, DEFAULT_ASTRO_GLOBAL_SETTINGS, exportControlSnapshot, normalizeAstroGlobalSettings, validDecimalInput,
+  CARD_GLOBAL_RISK_FIELDS, DEFAULT_CARD_GLOBAL_SETTINGS, exportControlSnapshot, normalizeCardGlobalSettings, validDecimalInput,
 } from "../App";
 import { FormulaResourcePanel, type FormulaResourceKind } from "../FormulaResources";
 import { BARK_LEVELS, BARK_SOUNDS, BROWSER_PERMISSION_LABELS, CHANNEL_LABELS, formatMilliseconds, notificationConfig } from "../OperatorResources";
@@ -57,28 +57,28 @@ export function SystemSettings({ page, theme, snapshot }: { page: SystemPage; th
 
 /* ---------- 全局风控：覆盖所有策略卡的门槛，底部撤销 / 保存 ---------- */
 function GlobalRisk() {
-  const [saved, setSaved] = useState<AstroGlobalRiskSettings>(DEFAULT_ASTRO_GLOBAL_SETTINGS);
-  const [form, setForm] = useState<AstroGlobalRiskSettings>(DEFAULT_ASTRO_GLOBAL_SETTINGS);
+  const [saved, setSaved] = useState<CardGlobalRiskSettings>(DEFAULT_CARD_GLOBAL_SETTINGS);
+  const [form, setForm] = useState<CardGlobalRiskSettings>(DEFAULT_CARD_GLOBAL_SETTINGS);
   const [configured, setConfigured] = useState(false);
   const [held, setHeld] = useState("0");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>(null);
   useEffect(() => {
-    void getAstroGlobalSettings().then((r) => {
-      const s = normalizeAstroGlobalSettings(r.settings);
+    void getCardGlobalSettings().then((r) => {
+      const s = normalizeCardGlobalSettings(r.settings);
       setSaved(s); setForm(s); setConfigured(r.configured); setHeld(String(r.held_cost));
     }).catch((r: unknown) => setStatus({ text: message(r, t("全局风控设置读取失败")), bad: true })).finally(() => setLoading(false));
   }, []);
-  const dirty = (Object.keys(form) as Array<keyof AstroGlobalRiskSettings>).some((k) => form[k] !== saved[k]);
+  const dirty = (Object.keys(form) as Array<keyof CardGlobalRiskSettings>).some((k) => form[k] !== saved[k]);
   const save = async () => {
-    const pct = ASTRO_GLOBAL_RISK_FIELDS.slice(1).map(({ key }) => form[key]);
+    const pct = CARD_GLOBAL_RISK_FIELDS.slice(1).map(({ key }) => form[key]);
     if (!validDecimalInput(form.max_hold) || pct.some((v) => !validDecimalInput(v))) { setStatus({ text: t("金额和风险阈值必须是非负十进制数"), bad: true }); return; }
     if (pct.some((v) => Number(v) > 100)) { setStatus({ text: t("风险阈值必须在 0 到 100 之间，0 表示禁用"), bad: true }); return; }
     setBusy(true); setStatus(null);
     try {
-      const r = await updateAstroGlobalSettings({ ...form });
-      const s = normalizeAstroGlobalSettings(r.settings);
+      const r = await updateCardGlobalSettings({ ...form });
+      const s = normalizeCardGlobalSettings(r.settings);
       setSaved(s); setForm(s); setConfigured(r.configured); setHeld(String(r.held_cost));
       setStatus({ text: t("已保存"), bad: false });
     } catch (r: unknown) { setStatus({ text: message(r, t("保存失败")), bad: true }); } finally { setBusy(false); }
@@ -90,7 +90,7 @@ function GlobalRisk() {
       <SItem label={t("当前持仓成本")} desc={t("全部策略已确认持仓的成本合计")}><span className="ro-v">{held}</span></SItem>
     </SGrp>
     <SGrp title={t("门槛")} side={<small>{t("填 0 表示不启用这一项")}</small>}>
-      {ASTRO_GLOBAL_RISK_FIELDS.map(({ key, label }, i) => (
+      {CARD_GLOBAL_RISK_FIELDS.map(({ key, label }, i) => (
         <SItem key={key} label={label} desc={i === 0 ? t("全部策略持仓成本超过它后不再开仓") : key.endsWith("forbid_open") ? t("达到后禁止开仓") : t("达到后强制减仓")}>
           <div className="inp"><input inputMode="decimal" value={form[key]} disabled={loading || busy} aria-label={label}
             onChange={(e) => { const v = e.target.value; setForm((f) => ({ ...f, [key]: v })); }} /><span className="u">{i === 0 ? "USDT" : "%"}</span></div>

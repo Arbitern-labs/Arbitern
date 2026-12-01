@@ -31,7 +31,7 @@ assert.throws(() => resolveStrategyMarket("GOLD", "binance", "contract", items),
 assert.throws(() => resolveStrategyMarket("CL", "binance", "spot", items), /未找到/);
 assert.throws(() => resolveStrategyMarket("XAU", "binance", "contract", [...items, market("XAUUSDT_260925", "XAU")]), /多个产品/);
 assert.equal(resolveStrategyMarket("XAU", "binance", "contract", [items[1]]).quote_asset, "USDC");
-assert.equal(exactCatalogMarkets("XAU", "binance", "contract", items).length, 2, "Astro import still sees ambiguous native contracts");
+assert.equal(exactCatalogMarkets("XAU", "binance", "contract", items).length, 2, "exact catalog lookup still sees ambiguous native contracts");
 console.log("strategy market matching checks passed");
 
 const { mappedStrategySymbol, strategyCoinName } = await import("../web/control-ui/src/strategyMarkets.ts");

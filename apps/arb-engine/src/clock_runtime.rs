@@ -30,7 +30,7 @@ pub(crate) fn start_clock_calibration(
                 Ok(None) => tracing::warn!("exchange clock offset unavailable; retaining zero/current value"),
                 Err(ClockCalibrationError::OffsetOutOfRange(offset_ms)) => {
                     tracing::error!(offset_ms, "exchange clock offset exceeds the accepted bound; stopping application");
-                    // Astro invokes shutdownLoggingAndExit when AVG_TIME_DIFF exceeds 2222 ms.
+                    // Trigger shutdown when the calibrated clock offset exceeds the 2222 ms bound.
                     // Cancellation keeps the Rust runtime's detached startup callback behavior
                     // while ensuring the running application cannot continue trading after the
                     // same fatal calibration result.

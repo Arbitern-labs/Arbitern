@@ -373,7 +373,7 @@ pub(crate) fn first_optional_decimal(value: &Value, fields: &[&str]) -> Option<D
         .find_map(|field| optional_decimal(value, field))
 }
 
-/// Preserves Gate's account equity-to-maintenance ratio for Astro consumers.
+/// Preserves Gate's account equity-to-maintenance ratio for risk consumers.
 ///
 /// Gate names this value a maintenance margin rate, but its documented formula is equity divided
 /// by maintenance margin (for example, 4.8 means 1200 / 250 in `CrossEx`). The legacy probability

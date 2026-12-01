@@ -44,7 +44,7 @@ impl PositionField {
 
 /// One `arbitern`-compatible expression input.
 ///
-/// Market inputs intentionally contain only the 15 ticker categories exposed by `arbitern` 0.0.80's
+/// Market inputs contain only the 15 ticker categories in the
 /// expression schema. `AskSize`, `BidSize`, and margin interest rates remain valid domain ticks,
 /// but are not formula variables.
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
@@ -136,7 +136,7 @@ pub struct NumericFormula {
 }
 
 impl NumericFormula {
-    /// Parses a `arbitern` 0.0.80 numeric expression and validates all operand types and arities.
+    /// Parses a numeric expression and validates all operand types and arities.
     ///
     /// # Errors
     ///
@@ -201,7 +201,7 @@ pub struct BooleanFormula {
 }
 
 impl BooleanFormula {
-    /// Parses a `arbitern` 0.0.80 boolean expression and validates all operand types and arities.
+    /// Parses a boolean expression and validates all operand types and arities.
     ///
     /// # Errors
     ///
@@ -216,7 +216,7 @@ impl BooleanFormula {
     ///
     /// # Errors
     ///
-    /// Propagates controlled numeric evaluation failures from either operand. As in `arbitern` 0.0.80,
+    /// Propagates controlled numeric evaluation failures from either operand.
     /// `&&` and `||` evaluate both sides rather than short-circuiting.
     pub fn evaluate(&self, context: &FormulaContext) -> Result<bool, FormulaEvaluationError> {
         match evaluate(&self.expression, context)? {

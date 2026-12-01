@@ -20,7 +20,7 @@ pub struct NotificationHttpAdapter {
 }
 
 impl NotificationHttpAdapter {
-    /// Builds the three-channel HTTP delivery adapter used by arbitern 0.0.80.
+    /// Builds the three-channel HTTP delivery adapter.
     ///
     /// # Errors
     ///

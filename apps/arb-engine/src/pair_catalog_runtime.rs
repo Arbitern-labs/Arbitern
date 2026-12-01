@@ -31,7 +31,7 @@ use std::{
 use tokio::{sync::Semaphore, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-/// `arbitern` 0.0.80 refreshes every exchange product catalog every five minutes (`ui = 300000`).
+/// Every exchange product catalog is refreshed every five minutes.
 const REFRESH_INTERVAL: Duration = Duration::from_mins(5);
 const CATALOG_START_STAGGER: Duration = Duration::from_millis(750);
 const MAX_CONCURRENT_CATALOG_FETCHES: usize = 2;

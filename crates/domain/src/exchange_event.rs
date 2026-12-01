@@ -13,7 +13,7 @@ pub struct ExchangeFillEvent {
     pub leg: HedgingLeg,
 }
 
-/// `arbitern` 0.0.80's four execution-alert stages.
+/// The four execution-alert stages.
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExchangeAlertStage {

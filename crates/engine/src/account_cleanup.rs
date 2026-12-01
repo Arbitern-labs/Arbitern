@@ -7,7 +7,7 @@
 //! 凭据、产品装配、UI 与全局任务启停不属于本模块。
 
 use crate::{
-    ASTRO_ORDER_CHECK_DELAY, AccountMirror, ExecutionLeg, HedgingLegRole, LedgerService,
+    AccountMirror, CARD_ORDER_CHECK_DELAY, ExecutionLeg, HedgingLegRole, LedgerService,
     LegExecutionResult, LegPlanDecision, LegPlanningInput, PositionConvergenceExecutor, plan_leg,
 };
 use arb_domain::{
@@ -573,7 +573,7 @@ impl AccountCleanup {
     ) -> Result<OrderState, AccountCleanupError> {
         timeout(CONFIRM_TIMEOUT, async {
             loop {
-                sleep(ASTRO_ORDER_CHECK_DELAY).await;
+                sleep(CARD_ORDER_CHECK_DELAY).await;
                 let state = cleanup_read("原单终态查询", || async {
                     self.recovery.query_order(locator).await.map_err(Into::into)
                 })

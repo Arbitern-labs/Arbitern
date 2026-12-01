@@ -46,8 +46,17 @@ require_literal apps/arb-engine/src/hedging_runtime.rs 'validate_runtime_strateg
 
 # The Tick-to-place slice must stay in memory. It must not call control state, SQLite, the log
 # queue, or a repair handoff while deciding or submitting a normal pair.
-hot_path_source="$(sed -n '/impl HedgingStrategyWorker {/,/struct ThresholdMonitor/p' \
-  apps/arb-engine/src/hedging_runtime.rs)"
+# The slice is delimited by explicit markers so it stays correct when code around it moves.
+hot_path_file="$(rg -l 'execution-contract: hot-path-begin' apps crates)"
+if [[ "$(printf '%s\n' "$hot_path_file" | grep -c .)" -ne 1 ]]; then
+  echo "execution contract violation: expected exactly one hot-path-begin marker, found: $hot_path_file" >&2
+  exit 1
+fi
+hot_path_source="$(sed -n '/execution-contract: hot-path-begin/,/execution-contract: hot-path-end/p' "$hot_path_file")"
+if ! printf '%s\n' "$hot_path_source" | grep -q 'execution-contract: hot-path-end'; then
+  echo "execution contract violation: hot-path-end marker missing after hot-path-begin" >&2
+  exit 1
+fi
 hot_path_storage_matches="$(printf '%s\n' "$hot_path_source" | rg -n \
   'ControlStatePort|load_hedging|load_strategy|write_hedging_target|NumericFormula::parse|SQLite|try_emit_batch|PairRepairJob|\.enqueue\(|repairs\.|wake\.notify' || true)"
 if [[ -n "$hot_path_storage_matches" ]]; then
@@ -65,7 +74,7 @@ fi
 # owner. No storage failure may prevent original-order queries on the next scan.
 require_literal apps/arb-engine/src/repair_runtime.rs 'async fn run_card_persistence('
 require_literal apps/arb-engine/src/repair_runtime.rs 'async fn execute_forced_close('
-require_literal crates/engine/src/astro_forced_close.rs 'ForcedFillAllocationFact'
+require_literal crates/engine/src/card_forced_close.rs 'ForcedFillAllocationFact'
 require_literal apps/arb-engine/src/hedging_runtime.rs '&& !single_leg'
 
 # The independent scanner runs at 333ms, queries the original pending order after the shared
@@ -75,31 +84,31 @@ require_literal apps/arb-engine/src/repair_runtime.rs 'tokio::time::interval(REP
 require_literal apps/arb-engine/src/repair_runtime.rs 'recovery.query_order(&pending.locator)'
 require_literal apps/arb-engine/src/repair_runtime.rs 'close_only: true'
 require_literal apps/arb-engine/src/repair_runtime.rs '.execute_single('
-require_literal crates/engine/src/order_confirmation.rs 'ASTRO_ORDER_CHECK_DELAY: Duration = Duration::from_millis(4800)'
-require_literal crates/engine/src/astro_card.rs 'pending_count >= 2 || attempts >= attempt_limit'
-require_literal crates/engine/src/astro_card.rs '8_000_000_000'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'retry_astro_order(original).await?'
+require_literal crates/engine/src/order_confirmation.rs 'CARD_ORDER_CHECK_DELAY: Duration = Duration::from_millis(4800)'
+require_literal crates/engine/src/card.rs 'pending_count >= 2 || attempts >= attempt_limit'
+require_literal crates/engine/src/card.rs '8_000_000_000'
+require_literal apps/arb-engine/src/hedging_runtime.rs 'retry_card_order(original).await?'
 require_literal apps/arb-engine/src/hedging_runtime.rs 'order.client_order_id = execution_client_order_id()?'
 require_literal apps/arb-engine/src/hedging_runtime.rs 'if force_reduce { 12 } else { 2 }'
 
-# Card accounting reset is delayed bookkeeping only; Episode or account totals do not authorize a
-# normal order. The Astro native strategy families and their pre-trade/ratio planners remain in the
+# Strategy card accounting reset is delayed bookkeeping only; Episode or account totals do not authorize a
+# normal order. The native strategy families and their pre-trade/ratio planners remain in the
 # Engine path, while product-specific order encoding stays in each Adapter.
-require_literal crates/engine/src/strategy_positions.rs 'pub async fn settle_astro_cards('
+require_literal crates/engine/src/strategy_positions.rs 'pub async fn settle_cards('
 require_literal crates/engine/src/strategy_positions.rs 'closing_cards.contains(&id)'
-require_literal apps/arb-engine/src/control_api_astro.rs '.close_hedging(&id)'
+require_literal apps/arb-engine/src/control_api_card.rs '.close_hedging(&id)'
 require_literal apps/arb-engine/src/hedging_runtime.rs 'reason: "explicit-close"'
 require_literal crates/engine/src/position_convergence.rs 'check_opening_margin('
 require_literal apps/arb-engine/src/hedging_runtime/diagnostics.rs 'card.execution_error = Some(message)'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'astro_pretrade_rebalance('
+require_literal apps/arb-engine/src/hedging_runtime.rs 'card_pretrade_rebalance('
 require_literal apps/arb-engine/src/hedging_runtime.rs 'is_ratio_strategy(&hedging.strategy)'
 require_literal crates/engine/src/position_convergence.rs 'pub async fn execute_pair('
 require_literal crates/engine/src/position_convergence.rs 'pub async fn execute_single('
 require_literal crates/engine/src/position_convergence.rs 'begin_order_intent('
 
 # Clock and adaptive source-time structure are guarded by their owning modules. The application
-# calibration task is asynchronous; an offset beyond Astro's 2222ms bound cancels the runtime.
-require_literal crates/engine/src/astro_books.rs 'samples.len() == 100'
+# calibration task is asynchronous; an offset beyond the 2222ms bound cancels the runtime.
+require_literal crates/engine/src/card_books.rs 'samples.len() == 100'
 require_literal crates/adapters/polling/src/clock.rs 'pub const MAX_CLOCK_OFFSET_MS: i64 = 2_222'
 require_literal crates/adapters/polling/src/clock.rs 'async fn ntp_preflight() -> bool'
 require_literal apps/arb-engine/src/clock_runtime.rs 'shutdown.cancel()'

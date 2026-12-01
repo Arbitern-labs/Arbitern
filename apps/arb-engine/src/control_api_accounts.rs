@@ -146,7 +146,7 @@ pub(super) async fn create_account_inner(
     {
         Ok(view) => view,
         Err(error) => {
-            // arbitern 的 INSERT 使用 onConflictDoNothing；只有前置检查与写入之间出现同一
+            // 写入时忽略重复主键；只有前置检查与写入之间出现同一
             // `(id, venue)` 竞态时返回 created:false。并发 alias 冲突仍是显式冲突。
             let accounts = state.accounts.list().await;
             if let Some(view) = accounts.iter().find(|stored| {

@@ -15,7 +15,7 @@ pub(super) const PERSISTENT_GATE_AFTER: Duration = Duration::from_secs(30);
 pub(super) fn gate_outcome(kind: HedgingTickObservationKind) -> Option<&'static str> {
     match kind {
         HedgingTickObservationKind::PairLockBusy => Some("pair-lock-busy"),
-        HedgingTickObservationKind::BatchIdle(reason @ "astro-book-freshness") => Some(reason),
+        HedgingTickObservationKind::BatchIdle(reason @ "card-book-freshness") => Some(reason),
         _ => None,
     }
 }
@@ -89,7 +89,7 @@ mod tests {
     fn continuous_gate_logs_once_and_ends_when_cleared() {
         let mut gate = None;
         let start = Instant::now();
-        let stale = Some("astro-book-freshness");
+        let stale = Some("card-book-freshness");
         assert_eq!(observe(&mut gate, stale, start), None);
         assert_eq!(
             observe(&mut gate, stale, start + Duration::from_secs(29)),
@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(
             observe(&mut gate, stale, start + Duration::from_secs(31)),
             Some(GateTransition::Started {
-                outcome: "astro-book-freshness",
+                outcome: "card-book-freshness",
                 elapsed: Duration::from_secs(31),
             })
         );
@@ -109,7 +109,7 @@ mod tests {
         assert_eq!(
             observe(&mut gate, None, start + Duration::from_secs(90)),
             Some(GateTransition::Ended {
-                outcome: "astro-book-freshness",
+                outcome: "card-book-freshness",
                 elapsed: Duration::from_secs(90),
             })
         );
@@ -123,10 +123,8 @@ mod tests {
             Some("pair-lock-busy")
         );
         assert_eq!(
-            gate_outcome(HedgingTickObservationKind::BatchIdle(
-                "astro-book-freshness"
-            )),
-            Some("astro-book-freshness")
+            gate_outcome(HedgingTickObservationKind::BatchIdle("card-book-freshness")),
+            Some("card-book-freshness")
         );
         assert_eq!(
             gate_outcome(HedgingTickObservationKind::BatchIdle("no-current-signal")),

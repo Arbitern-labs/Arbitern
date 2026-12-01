@@ -83,7 +83,7 @@ pub struct OrderIntentFact {
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
 pub struct OrderOwnership {
     #[serde(default)]
-    pub transfer: Option<crate::AstroTransferMode>,
+    pub transfer: Option<crate::CardTransferMode>,
     pub hedging: String,
     pub long: crate::HedgingLeg,
     pub short: crate::HedgingLeg,
@@ -282,7 +282,7 @@ pub struct BalanceAdjustmentFact {
     pub reason: String,
 }
 
-/// Astro bookkeeping reset; it never claims the exchange position is zero or deletes fills.
+/// Strategy card bookkeeping reset; it never claims the exchange position is zero or deletes fills.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct StrategyPositionResetFact {
     /// Explicit liquidation verified completion, allowing only sub-step spot dust; retire prior

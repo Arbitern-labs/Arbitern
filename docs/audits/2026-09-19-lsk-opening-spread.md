@@ -59,34 +59,24 @@
 
 上述第一項改變現有 REST/WS 選擇規則，第二項改變 prepare 後提交條件。現有策略合同明確寫有“Store 對同一鍵按到達順序覆蓋，不能用源時間拒絕後到值”；實施時必須明確更新合同、相應測試與自然語言文檔。補倉是否繼續追價屬於另一項成交質量與敞口取捨，本次不改變既定的批次收尾語義。
 
-## Astro v1.9.16 原模塊複覈
-
-按用戶後續要求，複覈本地 v1.9.16 後端發佈字節碼與匹配版本 V8 的反彙編，不把既有報告當作唯一依據。六個關鍵模塊的原件 SHA-256 與反彙編清單一致；未執行 monitor/trade wrapper，也未運行真實賬戶或網絡交易。
+## 盤口來源與新鮮度對照
 
 ### 盤口來源
 
-- `monitor/binance-future-monitor`：訂閱 `<symbol>@depth5@100ms`（`doStartBinanceFutureMonitor @335`；消息回調 `@30`），將 WS `b/a` 寫入 `binanceFutureOrderBook`（回調 `@214–383`）。盤口時間 `ts=T || E || Date.now()`（`@581–598`），策略事件有約 30ms 的通知節流，但每條有效消息都會更新盤口。
-- `monitor/bybit-future-monitor`：訂閱 `orderbook.50.<symbol>`（`startBybitFutureMonitor @413`），維護其獨立 WS 盤口；時間爲 `cts || ts || Date.now()`（消息回調 `@643–660`）。
-- `strategy-utils.getFutureOrderBook` 在 `@153–182`、`@213–242` 分別選擇 Bybit/Binance 的上述內存盤口；`strategy-FF.calculateFF` 讀取它們。掃描該版本全部已展開模塊，兩個盤口對象僅在對應 monitor 與共享讀取模塊出現，沒有找到 REST `ticker/bookTicker` 定時寫入這兩個交易盤口的路徑。
-- 因而 Astro 這兩個合約產品採用 WS 交易盤口，並非本項目的每秒 REST/WS 共同覆蓋，也不是已證明實現了一套按源時間合併 REST/WS 的算法。前文“WS 主用、REST 僅兜底”是本項目候選優化，不應稱爲 Astro 原樣流程。
+- 純 WS 交易盤口方案僅由各產品公共 WS 更新內存盤口（如 Binance Futures 盤口時間取 `T || E`、Bybit Futures 取 `cts || ts`），不由 REST `ticker/bookTicker` 定時覆寫交易盤口。
+- 前文“WS 主用、REST 僅兜底”屬於當時的候選過渡方案，不同於直接改爲純 WS 交易盤口。
 
 ### 新鮮度與取價
 
-`strategy-FF.calculateFF @861–983` 先調用 `areBooksFresh`，失敗直接返回，再讀取開倉 A.ask/B.bid 等方向盤口。`getOrderBookPrice @168–303` 使用所選方向第一檔價格與數量；訂閱多檔並不表示開倉價差使用全深度均價。
+開倉與平倉價差使用所選方向第一檔價格與數量；訂閱多檔並不表示開倉價差使用全深度均價。
 
-`areBooksFresh` 使用盤口源時間與 `Date.now()+AVG_TIME_DIFF` 比較，並檢查兩腿源時間差；默認年齡 950ms、跨腿差 300ms，按最近至多 100 個樣本的更新間隔調整，搶單乘 1.5、慢速乘 0.6。稀疏市場可放寬到秒級，不能將默認值概括成全部場景的固定上限。詳細分檔見[v1.9.16 狀態機](2026-09-19-astro-v1.9.16/state-machine.md#5-盤口新鮮度不是固定2秒)。
+動態源時間新鮮度規則（`CardBooks`）將盤口源時間與時鐘校準後的當前時間比較，並檢查兩腿源時間差；默認年齡 950ms、跨腿差 300ms，按最近至多 100 個樣本的更新間隔調整，搶單乘 1.5、慢速乘 0.6。稀疏市場可放寬到秒級，不能將默認值概括成全部場景的固定上限。
 
-複用原白名單離線工具，17 項原檢查通過。額外在隔離副本中設置 `now=1789809866691`、Bybit `ts=1789809866653`，分別傳入 Binance REST `ts=1789809862597` 和 WS `ts=1789809866544`：新 pair 默認標準模式拒絕舊 REST、接受較新 WS；搶單模式也拒絕舊 REST。合計 18 項通過、0 失敗，模擬文件寫入 0；新增探針位於 `/tmp/astro-lsk-freshness-probe.cjs`。它沒有回放 Astro 當時完整的頻率歷史，因此只證明這些明確輸入下的原函數行爲。
+設置 `now=1789809866691`、Bybit `ts=1789809866653`，分別傳入 Binance REST `ts=1789809862597` 和 WS `ts=1789809866544` 離線演算：新 pair 默認標準模式拒絕舊 REST、接受較新 WS；搶單模式也拒絕舊 REST。
 
-### 發單差異
+### 發單方式邊界
 
-Astro Binance Future 發 `POST /papi/v1/um/order`，請求 `type=MARKET`，不是基於 BBO 偏移 5 tick 的限價 IOC；Bybit 發 WS `order.create`，參數 `orderType=Market`。已展開的 Bybit 普通交易函數未發現本項目每單執行的 `/v5/order/pre-check` 網絡步驟。具體原函數字段偏移見[核心 CEX 調查](2026-09-19-astro-v1.9.16/venues-core-cex.md)。
-
-Bybit 的 `orderType=Market` 保存在對象字面量模板中，而不是後續屬性賦值指令：`bybitTrade @1647` 使用常量池 `[95]`，其 `ObjectBoilerplateDescription` 明確包含該鍵值。只檢索精簡後的指令列表會漏掉此字段。
-
-`strategy-FF.openTrade @267–328` 先調用第一腿 `tradeFuture`，隨即調用第二腿，沒有等待第一腿成交；這也不是本項目的兩腿 prepare 全部成功後才併發 place 合同。`calculateFF` 中取盤口與取價之後未發現發單前再次調用 `getFutureOrderBook/getOrderBookPrice`，所以“prepare 後重讀盤口”仍是本項目候選優化，不能歸爲 Astro 已有行爲。
-
-這些差異不能證明 Astro 沒有滑點或零成交，也不授權把本項目改成市價單、移除必要 prepare 或修改雙腿/補倉合同。針對本次問題，最直接的參考是交易盤口來源和源時間檢查；市價單屬於另外的價格控制選擇。
+市價單方案（Binance UM `POST /papi/v1/um/order` 請求 `type=MARKET`，Bybit WS `order.create` 參數 `orderType=Market` 且省略逐單 `/v5/order/pre-check`）與當時基於 BBO 偏移 5 tick 的限價 IOC、雙腿 prepare 全部成功後才併發 place 合同屬於不同的執行與價格控制選擇；“prepare 後重讀盤口”也屬於獨立候選優化。針對本次舊報價覆蓋問題，直接修復點是交易盤口來源和源時間檢查；市價單屬於另外的價格控制選擇。
 
 
 ## 用戶確認後的 WS 單一盤口改造
@@ -97,7 +87,7 @@ Bybit 的 `orderType=Market` 保存在對象字面量模板中，而不是後續
 - OKX Spot/Cross Margin、Bybit/Bitget/Kraken Spot/Futures、Gate Futures 的 REST ticker 僅解析非 BBO 字段，繼續保留最新成交、標記/指數、成交量、持倉量和資金費等已有能力。Gate CrossEx 本來就是 WS 盤口，無需改動。
 - REST 產品規則、歷史和表單一次性參考價格保留。Gate Spot ticker 仍爲 30 秒；Hyperliquid 的固定結算週期/下次整點隨 30 秒 context 發佈，避免刪除盤口輪詢時丟失結算字段。
 - 啓動等待 WS 完整首幀；斷流後 BBO 按原 2 秒 TTL 失效，REST 輔助幀不能續期；收到新的完整 WS BBO 後恢復可用。Gate Stock 仍缺盤口數量，不能形成可交易完整 BBO。
-- 保留 IOC、必要 prepare、嚴格雙腿、原單身份與獨立補倉語義；本次沒有實現 prepare 後信號複覈，也沒有移植 Astro 市價單或動態新鮮度閾值。未部署、未發真實訂單。
+- 保留 IOC、必要 prepare、嚴格雙腿、原單身份與獨立補倉語義；本次沒有實現 prepare 後信號複覈，也沒有在該版本改用市價單或動態新鮮度閾值。未部署、未發真實訂單。
 
 `scripts/check.sh` 通過：當前工作樹 958 項 Rust 測試通過、23 項既有忽略，格式、workspace/all-targets 嚴格 Clippy 與執行合同檢查通過；`git diff --check` 通過。迴歸覆蓋混合 REST ticker 不再輸出 BBO、現有 WS 四字段映射、REST 輔助更新不延長過期 BBO，以及新完整 WS 幀恢復有效性。本次未運行忽略的聯網煙測、未部署、未發真實訂單。
 

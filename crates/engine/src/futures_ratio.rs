@@ -22,7 +22,7 @@ pub struct FuturesRatioQuotes {
     pub close_spread_bps: Option<Decimal>,
 }
 
-/// Astro refreshSideQty: strategy blocks are distinct from the exchange quantity step.
+/// Per-side quantity range refresh: strategy blocks are distinct from the exchange quantity step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RatioQuantityRange {
     pub reference_price: Decimal,
@@ -37,7 +37,7 @@ pub struct RatioQuantityRange {
 impl RatioQuantityRange {
     /// Existing entry average wins over the current midpoint. Refresh above a 10% change or
     /// when configuration/lot changes or the cached minimum no longer meets current exchange
-    /// filters; Decimal arithmetic replaces Astro's floating epsilon.
+    /// filters; exact Decimal arithmetic avoids floating-point epsilon tolerances.
     #[must_use]
     pub fn refresh(
         previous: Option<Self>,
@@ -176,7 +176,7 @@ impl FuturesRatioBatchInput {
     }
 }
 
-/// Astro FR openTrade, with per-leg capacity checked before the shared strict prepare.
+/// FR opening, with per-leg capacity checked before the shared strict prepare.
 /// Remaining capacity is only an opening ceiling, never a command to reduce existing holdings.
 #[must_use]
 pub fn futures_ratio_open_batch(input: FuturesRatioBatchInput) -> Option<(Decimal, Decimal)> {
@@ -188,12 +188,12 @@ pub fn futures_ratio_open_batch(input: FuturesRatioBatchInput) -> Option<(Decima
     }
     let a = input.bbo.long_price;
     let b = input.bbo.short_price;
-    let available_a = crate::astro_opening_capacity(
+    let available_a = crate::card_opening_capacity(
         input.position_limit,
         input.long_cost_price,
         input.long_quantity,
     );
-    let available_b = crate::astro_opening_capacity(
+    let available_b = crate::card_opening_capacity(
         input.position_limit,
         input.short_cost_price,
         input.short_quantity,
@@ -221,7 +221,7 @@ pub fn futures_ratio_open_batch(input: FuturesRatioBatchInput) -> Option<(Decima
     )
 }
 
-/// Astro FR closeTrade. Any enlarged tail is part of this explicit close batch, before prepare;
+/// FR closing. Any enlarged tail is part of this explicit close batch, before prepare;
 /// the generic leg planner still cannot increase these quantities or cross the batch endpoint.
 /// Positive ladder retention takes precedence over tail expansion and cost correction.
 #[must_use]
@@ -306,7 +306,7 @@ pub fn futures_ratio_close_batch(input: FuturesRatioBatchInput) -> Option<(Decim
     input.rounded_close(qa.min(a), qb.min(b))
 }
 
-/// v1.9.16 planOpenValues and selectRatioOpenQuantities, expressed in the larger leg's value
+/// Computes target leg values and ratio open quantities, expressed in the larger leg's value
 /// units. A planned zero leg may be replaced by one minimum block when that single leg strictly
 /// improves the current value-ratio error.
 fn ratio_open_batch(input: &FuturesRatioBatchInput) -> Option<(Decimal, Decimal)> {
@@ -345,12 +345,12 @@ fn ratio_open_batch(input: &FuturesRatioBatchInput) -> Option<(Decimal, Decimal)
     )?;
     // refreshSideQty applies the ratio after reserving 0.618 from the larger-leg limit.
     // A minimum block may improve the ratio while exceeding that leg's remaining capacity.
-    (qa <= crate::astro_opening_capacity(
+    (qa <= crate::card_opening_capacity(
         input.position_limit,
         input.long_cost_price / sa,
         input.long_quantity,
     ) && qb
-        <= crate::astro_opening_capacity(
+        <= crate::card_opening_capacity(
             input.position_limit,
             input.short_cost_price / sb,
             input.short_quantity,

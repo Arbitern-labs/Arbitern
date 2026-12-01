@@ -69,11 +69,11 @@ SQLite 實現、恢復/重放/審計 API 與確定性測試已經存在。`apps/
 4. Liquidation/ADL 且成交方向確實降低該腿風險時，以該 Hedging 的共享內存目標爲基準，用獨立冪等事件降低 long quantity、清空 written notional，並把 `running` 改爲 `reduce-only`；short 腿按 scale 換算回 long quantity，持久化成功後立即覆蓋運行快照；
 5. Funding 先取得持久賬單分配，只把本卡片份額歸入賬單時點的 Open/Settling Episode，並使用新鮮 LastPrice 完成 base→quote 換算；沒有可用價格時不僞造金額。
 
-`EpisodeSettler` 每 2 秒檢查 Open Episode。目標優先讀取 `RuntimeHedgingStore` 中逐 Tick 更新的動態 Formula 結果，運行快照尚未恢復時纔回退持久配置；目標爲零（或已刪除）、無 pending Intent 且賬戶同步後兩腿自有分賬連續至少 5 秒低於 lot step/minNotional dust 後：沒有 Fill/Funding 的空輪次刪除，有事實的輪次寫入 close time 並進入 Settling。內置價差循環在此之前保持目標爲零；僅成功持久化輪次邊界後，Settler 才釋放共享內存開倉許可，讓後續行情 Tick 再開倉。啓動先從 Open Episode 恢復等待狀態，控制面重建不清除許可；無訂單歸屬證據的舊倉位不自動認領或僞造零倉結算。上一輪的 10 秒歷史重建不阻塞新一輪，遲到的舊成交按已持久化 close time 排除出新 Open，早於新輪 open time 的資金費也不會混入，仍由原輪次權威歷史回填。dust 使用與執行器相同的 arbitern 產品 capability：20 個產品中 Binance Futures、Aster Futures 和 Kraken Futures 減倉豁免 minNotional，其餘產品的 notional dust 依賴 TTL 有效 LastPrice。Open Episode funding 監督器每輪完成後 60 秒繼續運行，使用兩小時重疊窗口和賬單原生身份冪等補拉；空響應或單腿失敗不會阻擋後續輪詢，其他腿繼續。Settling 滿 10 秒後按精確賬戶產品補拉權威歷史、全量重算 Closed，失敗 30 秒重試。刪除卡片即用戶放棄跟進：Open funding 補拉和 Settling 歷史重建只處理控制狀態中仍存在的卡片，已刪除卡片的未完成輪次保持原狀、不再請求交易所；唯一例外是刪除前剛平完的輪次：進入 Settling 後 10 分鐘內仍照常補拉歷史並結算爲 Closed，避免平倉後立即刪卡丟失本輪利潤；PWA 僅在卡片仍有倉位時刪除前提示用戶自行處理。20 個產品的 `ExecutionHistoryPort` 均已裝配，分頁/時間切片和冪等邊界見 [arbitern 產品執行矩陣](./arbitern-execution-matrix.md)。
+`EpisodeSettler` 每 2 秒檢查 Open Episode。目標優先讀取 `RuntimeHedgingStore` 中逐 Tick 更新的動態 Formula 結果，運行快照尚未恢復時纔回退持久配置；目標爲零（或已刪除）、無 pending Intent 且賬戶同步後兩腿自有分賬連續至少 5 秒低於 lot step/minNotional dust 後：沒有 Fill/Funding 的空輪次刪除，有事實的輪次寫入 close time 並進入 Settling。內置價差循環在此之前保持目標爲零；僅成功持久化輪次邊界後，Settler 才釋放共享內存開倉許可，讓後續行情 Tick 再開倉。啓動先從 Open Episode 恢復等待狀態，控制面重建不清除許可；無訂單歸屬證據的舊倉位不自動認領或僞造零倉結算。上一輪的 10 秒歷史重建不阻塞新一輪，遲到的舊成交按已持久化 close time 排除出新 Open，早於新輪 open time 的資金費也不會混入，仍由原輪次權威歷史回填。dust 使用與執行器相同的產品能力：20 個產品中 Binance Futures、Aster Futures 和 Kraken Futures 減倉豁免 minNotional，其餘產品的 notional dust 依賴 TTL 有效 LastPrice。Open Episode funding 監督器每輪完成後 60 秒繼續運行，使用兩小時重疊窗口和賬單原生身份冪等補拉；空響應或單腿失敗不會阻擋後續輪詢，其他腿繼續。Settling 滿 10 秒後按精確賬戶產品補拉權威歷史、全量重算 Closed，失敗 30 秒重試。刪除卡片即用戶放棄跟進：Open funding 補拉和 Settling 歷史重建只處理控制狀態中仍存在的卡片，已刪除卡片的未完成輪次保持原狀、不再請求交易所；唯一例外是刪除前剛平完的輪次：進入 Settling 後 10 分鐘內仍照常補拉歷史並結算爲 Closed，避免平倉後立即刪卡丟失本輪利潤；PWA 僅在卡片仍有倉位時刪除前提示用戶自行處理。20 個產品的 `ExecutionHistoryPort` 均已裝配，各產品按其歷史接口分頁或按時間切片，寫入按事實身份去重。
 
 查詢層按 arbitern 公式投影收益：單腿已實現值爲 `cashFlow + basisNotional`，輪次淨收益爲兩腿已實現值加兩腿 fee 與 funding；任一參與字段缺失時結果保持缺數。PWA 直接從 Episode 公共 DTO 計算並展示這兩個值，不建立第二套持久化收益字段。
 
-寫入使用 `BEGIN IMMEDIATE` 原子批次。重複分三類返回：`EventId`、`VenueOrderId`、`VenueFillId`。相同身份且歸一化事實字段相同由永久賬本返回冪等 `Duplicate`；採集來源與記錄時間採用首次寫入值，不參與歷史補拉和實時流之間的物質等價判斷。Fill 以及由同一原生 fill ID 拆出的 Fee 允許實時事件時間與歷史成交時間相差最多 1 秒，但數量、價格、費用資產和費用金額等事實字段仍嚴格一致；這覆蓋 Binance 私有流 envelope time 與 userTrades trade time 的正常差異，不吞掉費用衝突。實時與歷史重複 Fill 均繼續經過冪等歸屬投影，允許補齊曾經落庫但尚未投影的成交；不會重複增加倉位或收益。相同身份但事實字段不同返回 `Conflict`，不會像 arbitern 的 `ON CONFLICT DO NOTHING` 一樣靜默吞掉異載荷。
+寫入使用 `BEGIN IMMEDIATE` 原子批次。重複分三類返回：`EventId`、`VenueOrderId`、`VenueFillId`。相同身份且歸一化事實字段相同由永久賬本返回冪等 `Duplicate`；採集來源與記錄時間採用首次寫入值，不參與歷史補拉和實時流之間的物質等價判斷。Fill 以及由同一原生 fill ID 拆出的 Fee 允許實時事件時間與歷史成交時間相差最多 1 秒，但數量、價格、費用資產和費用金額等事實字段仍嚴格一致；這覆蓋 Binance 私有流 envelope time 與 userTrades trade time 的正常差異，不吞掉費用衝突。實時與歷史重複 Fill 均繼續經過冪等歸屬投影，允許補齊曾經落庫但尚未投影的成交；不會重複增加倉位或收益。相同身份但事實字段不同返回 `Conflict`。
 
 SQLite 連接啓用 WAL、5 秒 busy timeout 和 `NORMAL` synchronous；阻塞調用在 Tokio blocking pool 執行。數據庫文件、`-wal` 和 `-shm` 必須位於同一受保護目錄並一起備份/恢復。
 
@@ -94,11 +94,11 @@ SQLite 連接啓用 WAL、5 秒 busy timeout 和 `NORMAL` synchronous；阻塞�
 
 訂單狀態事實的 event ID 由訂單號、交易所版本、狀態、觀察時間和累計成交量組成；同一毫秒內同狀態的多條部分成交回報（Binance 常見）因累計成交量不同而各自落賬，完全相同的回報仍按同 ID 去重。
 
-當前沒有獨立 checkpoint 表。恢復方式是重新提交明確的 inclusive-exclusive 時間窗口；穩定原生 ID 與自然鍵負責去重。調用方可採用 arbitern 的重疊窗口經驗（例如從上次成功時間之前一小段重新拉），但重疊大小屬於各 Venue history 保留期與分頁語義，不在通用 Port 中猜測。
+當前沒有獨立 checkpoint 表。恢復方式是重新提交明確的 inclusive-exclusive 時間窗口；穩定原生 ID 與自然鍵負責去重。調用方可使用重疊窗口（例如從上次成功時間之前一小段重新拉），但重疊大小屬於各 Venue history 保留期與分頁語義，不在通用 Port 中猜測。
 
 ## 重啓恢復、窗口重放與審計
 
-- `recover_account` 返回賬本最高 sequence、尚無終態的訂單鏈和每個 PositionKey 的最新 Position Snapshot；這是不可變事實的重啓材料，不是 AccountMirror 的 live pending/補倉 claim 狀態。訂單無終態時仍必須按[訂單執行契約](./order-execution.md)通過 `OrderRecoveryPort` 查詢，禁止盲目重試；當前應用不會把 Astro pending 自動重新接管爲新的補倉任務。
+- `recover_account` 返回賬本最高 sequence、尚無終態的訂單鏈和每個 PositionKey 的最新 Position Snapshot；這是不可變事實的重啓材料，不是 AccountMirror 的 live pending/補倉 claim 狀態。訂單無終態時仍必須按[訂單執行契約](./order-execution.md)通過 `OrderRecoveryPort` 查詢，禁止盲目重試；當前應用不會把卡片 pending 自動重新接管爲新的補倉任務。
 - `recent(limit)` 按發生時間與 sequence 倒序返回最新事實，當前控制 API 固定讀取最多 200 條。
 - `replay` 強制 account、inclusive-exclusive 納秒窗口、最大 10,000 條 limit 和可選 kind/after-sequence，按插入 sequence 穩定返回；分頁調用使用上一頁最後 sequence。
 - `audit_order` 可按 venue order ID 或 client order ID 返回 Intent → Request → Acknowledgement → State → Fill → Fee 的實際已記錄鏈。
@@ -112,13 +112,13 @@ SQLite 連接啓用 WAL、5 秒 busy timeout 和 `NORMAL` synchronous；阻塞�
 
 ## 參考實現差異
 
-arbitern 0.0.80 的 `fills`/`fundings` 採用腿級穩定身份和衝突忽略，Episode 關閉前補拉成交/資金費並按時間與 ID 重算；資金費補拉使用重疊窗口。本項目復現 Episode 的摺疊和狀態語義，但繼續保留更嚴格的永久事實賬本：arbitern 沒有同樣的 Intent/Request/Acknowledgement/Order State 不可變鏈，也會清理舊輪次事實。
+成交與資金費以腿級穩定身份去重。Episode 關閉前補拉成交與資金費，按時間與 ID 重算；資金費補拉使用重疊窗口。永久事實賬本保留 Intent、Request、Acknowledgement 與 Order State 的不可變記錄。
 
 reference-tools 的交易所接口可把成交拆成 base/quote/fee 資產變化，並提供 funding/lending history 歸一化；其快照使用瀏覽器端 PGlite/Drizzle runtime，沒有發現業務賬本 schema、恢復、replay 或審計實現。本實現只借鑑事實拆分和歷史重疊思路，不復制其數據庫邊界。
 
 參考證據位於相鄰分析倉庫：
 
-- `SourceCode/qqq-bot-analysis/versions/qqq-bot-0.0.80/extracted/qqq-bot-0.0.80.pretty.js`：Episode fold、Open/Settling/Closed、歷史補拉和通知運行時的當前業務基線；
+
 - `arbitern-bot-analysis/sources/reference-tools/666d6a73/assets/database-CA9NgQtK.js` 與 `components-DkYP2Doc.js`。
 
 ## 卡片倉位與資金費分配（2026-09-21）
@@ -127,7 +127,7 @@ reference-tools 的交易所接口可把成交拆成 base/quote/fee 資產變化
 
 Tick→place 只安裝內存歸屬和事實；現有賬戶事實消費者在後臺 150ms 刷新與事實消費前寫入賬本。啓動先回放歸屬、ACK、訂單狀態、Fill、PositionSnapshot、FundingAllocation，再恢復原始未決 client ID 並補齊 Episode 投影。後臺歷史拉取覆蓋未決或缺少原始 Fill 的已知訂單。此實現不增加熱路徑持久預寫，因此發單後但歸屬尚未落庫即斷電的窗口仍不在恢復合同內，不能據賬戶總量自動認領舊倉位。
 
-資金費繼續使用交易所真實賬單，未採用 Astro 費率估算。按賬單時間前的賬戶數量檢查點與各卡片原始 Fill 份額分配，生成不可變 `FundingAllocationFact`：各卡片金額加未分配金額必須精確等於原始賬單；完整分配時尾項吸收十進制舍入餘量。賬戶有額外庫存時保留未分配份額；雙向混持、賬戶數量不足、缺少歷史檢查點或已知成交歷史尚未補齊時不猜測分配。每次分配修訂以同一原始賬單的完整份額和遞增 revision 追加到賬本（舊記錄默認爲 0），原始賬單和舊分攤不可修改。遲到歸屬補齊後重新按賬單時點計算；金額守恆且實際份額變化才追加 revision，相同賬單重複到達不增記。零份額保留在修訂中，以便撤回過期的歸屬。Episode 只能消費自身最新份額。
+資金費繼續使用交易所真實賬單，不採用整點費率估算。按賬單時間前的賬戶數量檢查點與各卡片原始 Fill 份額分配，生成不可變 `FundingAllocationFact`：各卡片金額加未分配金額必須精確等於原始賬單；完整分配時尾項吸收十進制舍入餘量。賬戶有額外庫存時保留未分配份額；雙向混持、賬戶數量不足、缺少歷史檢查點或已知成交歷史尚未補齊時不猜測分配。每次分配修訂以同一原始賬單的完整份額和遞增 revision 追加到賬本（舊記錄默認爲 0），原始賬單和舊分攤不可修改。遲到歸屬補齊後重新按賬單時點計算；金額守恆且實際份額變化才追加 revision，相同賬單重複到達不增記。零份額保留在修訂中，以便撤回過期的歸屬。Episode 只能消費自身最新份額。
 
 啓動先完整回放訂單、成交、倉位和分攤修訂，再重新覈對分攤並投影；60 秒資金費後臺也覈對已經保存的賬單，包含 Closed 輪次，不依賴重新下單或再次收到該賬單。EpisodeFunding 按原生賬單與輪次/腿的穩定身份保存最新 revision，替換舊投影並在同一事務重算資金費總額；舊版/重複通知不得覆蓋新版，狀態、成交和其他損益不變。分攤落賬成功但投影失敗時，後臺或重啓會冪等補投影。Settling 的最終重建若落後於庫中資金費 revision，放棄本輪寫入並重試，避免覆蓋剛修正的份額。
 

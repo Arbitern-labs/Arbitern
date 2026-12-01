@@ -17,7 +17,6 @@ import { Plus } from "@phosphor-icons/react/dist/csr/Plus";
 import { Robot } from "@phosphor-icons/react/dist/csr/Robot";
 import { ShieldCheck } from "@phosphor-icons/react/dist/csr/ShieldCheck";
 import { TerminalWindow } from "@phosphor-icons/react/dist/csr/TerminalWindow";
-import { UploadSimple } from "@phosphor-icons/react/dist/csr/UploadSimple";
 import { UserCirclePlus } from "@phosphor-icons/react/dist/csr/UserCirclePlus";
 import { XCircle } from "@phosphor-icons/react/dist/csr/XCircle";
 import {
@@ -43,8 +42,8 @@ import type {
   AccountStateView,
   AccountRouteView,
   AccountView,
-  AstroGlobalRiskResponse,
-  AstroGlobalRiskSettings,
+  CardGlobalRiskResponse,
+  CardGlobalRiskSettings,
   ConnectionState,
   ControlBootstrap,
   EpisodeCursor,
@@ -73,7 +72,7 @@ import {
   cachedEgressIp,
   getEpisode,
   createOpportunity,
-  getAstroGlobalSettings,
+  getCardGlobalSettings,
   loadExecutionApiLatency,
   listAccountRoutes,
   listAccounts,
@@ -84,7 +83,7 @@ import {
   searchMarkets,
   updateAccount,
   updateOpportunity,
-  updateAstroGlobalSettings,
+  updateCardGlobalSettings,
 } from "./api/control-api";
 import { useControlPlane } from "./useControlPlane";
 import { nullableTotal, episodeLegRealized, episodeNetProfit, formatEpisodeAmount, beijingDay, episodeCurrency, episodeProfitCurrency, summarizeProfit } from "./profit-display";
@@ -93,7 +92,6 @@ import {
   WatchedOpportunityList,
   WatchedOpportunityDetail,
   EpisodeAdjustments,
-  AstroImportComposer,
   HedgingComposer,
   HedgingList as ArbiternHedgingList,
   type HedgingComposerPrefill,
@@ -3057,7 +3055,7 @@ function SpreadHistorySettingsPanel({
   );
 }
 
-export const DEFAULT_ASTRO_GLOBAL_SETTINGS: AstroGlobalRiskSettings = {
+export const DEFAULT_CARD_GLOBAL_SETTINGS: CardGlobalRiskSettings = {
   max_hold: "0",
   mmr_forbid_open: "0",
   mmr_force_reduce: "0",
@@ -3066,8 +3064,8 @@ export const DEFAULT_ASTRO_GLOBAL_SETTINGS: AstroGlobalRiskSettings = {
   adl_liq_clean: true,
 };
 
-export const ASTRO_GLOBAL_RISK_FIELDS: Array<{
-  key: Exclude<keyof AstroGlobalRiskSettings, "adl_liq_clean">;
+export const CARD_GLOBAL_RISK_FIELDS: Array<{
+  key: Exclude<keyof CardGlobalRiskSettings, "adl_liq_clean">;
   label: string;
   hint: string;
 }> = [
@@ -3078,7 +3076,7 @@ export const ASTRO_GLOBAL_RISK_FIELDS: Array<{
   { key: "liq_force_reduce", label: t("强平距离强制减仓"), hint: t("百分比；0 表示禁用") },
 ];
 
-export function normalizeAstroGlobalSettings(settings: AstroGlobalRiskSettings): AstroGlobalRiskSettings {
+export function normalizeCardGlobalSettings(settings: CardGlobalRiskSettings): CardGlobalRiskSettings {
   return {
     max_hold: String(settings.max_hold),
     mmr_forbid_open: String(settings.mmr_forbid_open),
@@ -3093,8 +3091,8 @@ export function validDecimalInput(value: string): boolean {
   return /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value);
 }
 
-function AstroGlobalRiskPanel({ item, onBack }: { item: SettingItem; onBack: () => void }) {
-  const [settings, setSettings] = useState<AstroGlobalRiskSettings>(DEFAULT_ASTRO_GLOBAL_SETTINGS);
+function CardGlobalRiskPanel({ item, onBack }: { item: SettingItem; onBack: () => void }) {
+  const [settings, setSettings] = useState<CardGlobalRiskSettings>(DEFAULT_CARD_GLOBAL_SETTINGS);
   const [configured, setConfigured] = useState(false);
   const [heldCost, setHeldCost] = useState("0");
   const [loading, setLoading] = useState(true);
@@ -3104,10 +3102,10 @@ function AstroGlobalRiskPanel({ item, onBack }: { item: SettingItem; onBack: () 
 
   useEffect(() => {
     let active = true;
-    void getAstroGlobalSettings()
-      .then((response: AstroGlobalRiskResponse) => {
+    void getCardGlobalSettings()
+      .then((response: CardGlobalRiskResponse) => {
         if (!active) return;
-        setSettings(normalizeAstroGlobalSettings(response.settings));
+        setSettings(normalizeCardGlobalSettings(response.settings));
         setConfigured(response.configured);
         setHeldCost(String(response.held_cost));
       })
@@ -3124,7 +3122,7 @@ function AstroGlobalRiskPanel({ item, onBack }: { item: SettingItem; onBack: () 
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const percentageFields = ASTRO_GLOBAL_RISK_FIELDS.slice(1).map(({ key }) => settings[key]);
+    const percentageFields = CARD_GLOBAL_RISK_FIELDS.slice(1).map(({ key }) => settings[key]);
     if (!validDecimalInput(settings.max_hold) || percentageFields.some((value) => !validDecimalInput(value))) {
       setError(t("金额和风险阈值必须是非负十进制数。"));
       setNotice(null);
@@ -3139,8 +3137,8 @@ function AstroGlobalRiskPanel({ item, onBack }: { item: SettingItem; onBack: () 
     setError(null);
     setNotice(null);
     try {
-      const response = await updateAstroGlobalSettings({ ...settings });
-      setSettings(normalizeAstroGlobalSettings(response.settings));
+      const response = await updateCardGlobalSettings({ ...settings });
+      setSettings(normalizeCardGlobalSettings(response.settings));
       setConfigured(response.configured);
       setHeldCost(String(response.held_cost));
       setNotice(t("全局风控设置已保存。"));
@@ -3153,7 +3151,7 @@ function AstroGlobalRiskPanel({ item, onBack }: { item: SettingItem; onBack: () 
 
   return (
     <SettingDetailShell item={item} onBack={onBack}>
-      <p>{t("全局门槛会覆盖所有现有及未来的 Astro 策略卡。未保存全局设置时，继续使用每张卡自己的阈值。")}</p>
+      <p>{t("全局门槛会覆盖所有现有及未来的策略卡。未保存全局设置时，继续使用每张卡自己的阈值。")}</p>
       <dl>
         <div><dt>{t("当前持仓成本")}</dt><dd>{heldCost}</dd></div>
         <div><dt>{t("全局门槛状态")}</dt><dd>{configured ? t("已启用") : t("未配置，沿用卡片设置")}</dd></div>
@@ -3162,7 +3160,7 @@ function AstroGlobalRiskPanel({ item, onBack }: { item: SettingItem; onBack: () 
       <form className="global-risk-settings" onSubmit={(event) => void submit(event)}>
         <fieldset disabled={loading || busy}>
           <div className="global-risk-settings__grid">
-            {ASTRO_GLOBAL_RISK_FIELDS.map(({ key, label, hint }) => (
+            {CARD_GLOBAL_RISK_FIELDS.map(({ key, label, hint }) => (
               <label key={key}>
                 <span>{label}</span>
                 <Input
@@ -3227,7 +3225,7 @@ function SettingDetailPanel({
   }
 
   if (item.id === "global-risk") {
-    return <AstroGlobalRiskPanel item={item} onBack={onBack} />;
+    return <CardGlobalRiskPanel item={item} onBack={onBack} />;
   }
 
   if (item.id === "strategies") {
@@ -3390,7 +3388,6 @@ export default function App() {
   const [episodeScope, setEpisodeScope] = useState<{ id: string; name: string } | null>(null);
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
   const [composer, setComposer] = useState<"opportunity" | "hedging" | null>(null);
-  const [astroImportOpen, setAstroImportOpen] = useState(false);
   const [editingOpportunity, setEditingOpportunity] = useState<OpportunityView | null>(null);
   const [hedgingPrefill, setHedgingPrefill] = useState<HedgingComposerPrefill | null>(null);
   const [selectedSetting, setSelectedSetting] = useState<SettingId | null>(null);
@@ -3492,7 +3489,7 @@ export default function App() {
         >
           {activeSection === "trading" ? (
             <>
-              <PanelHeader title={t("交易策略")} secondaryAction={{ label: t("导入策略"), icon: <UploadSimple size={16} weight="bold" />, onClick: () => setAstroImportOpen(true) }} action={{ label: t("添加策略"), onClick: () => {
+              <PanelHeader title={t("交易策略")} action={{ label: t("添加策略"), onClick: () => {
                 setHedgingPrefill(null);
                 setComposer("hedging");
               } }} />
@@ -3589,13 +3586,6 @@ export default function App() {
         />
       </WorkspaceModal>
 
-      <WorkspaceModal open={astroImportOpen} size="strategy-form" label={t("导入策略")}
-        onClose={() => setAstroImportOpen(false)}>
-        <AstroImportComposer
-          onClose={() => setAstroImportOpen(false)}
-          onCreated={() => undefined}
-        />
-      </WorkspaceModal>
 
       <Button ref={debugButtonRef} className="debug-corner-trigger" variant="ghost"
         size="icon-sm" type="button" aria-label={t("打开 Store 调试")}

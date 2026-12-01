@@ -69,7 +69,7 @@ struct PendingIntent {
     order: PendingOrder,
 }
 
-/// Process-local Astro order registration. Account snapshots cannot resolve an unknown order.
+/// Process-local card order registration. Account snapshots cannot resolve an unknown order.
 #[derive(Debug, Clone)]
 pub struct PendingOrder {
     pub token: PositionIntentToken,
@@ -82,7 +82,7 @@ pub struct PendingOrder {
     not_found_streak: u32,
     pub resolved: bool,
     resolved_at: Option<Instant>,
-    /// Astro callback attempts include the original submission. Superseded identities remain
+    /// Submission attempts include the original order. Superseded identities remain
     /// queryable for audit, but no longer own the card's active pending descriptor.
     pub attempts: u32,
     pub superseded: bool,
@@ -141,7 +141,7 @@ struct RiskRecord {
     authority_revision: u64,
 }
 
-/// Process-local account truth with Astro order-bound optimistic intents and guarded REST reconcile.
+/// Process-local account truth with order-bound optimistic intents and guarded REST reconcile.
 ///
 /// Private stream frames update authoritative values immediately. Before an order is submitted,
 /// the execution service installs an intent so another convergence iteration observes the
@@ -149,7 +149,7 @@ struct RiskRecord {
 /// invalidated the request while it was in flight.
 pub struct AccountMirror {
     pub strategy_positions: std::sync::Arc<crate::StrategyPositions>,
-    pub forced_closes: crate::AstroForcedCloses,
+    pub forced_closes: crate::CardForcedCloses,
     state: RwLock<MirrorState>,
     fact_sender: mpsc::Sender<AccountFact>,
 }
@@ -159,7 +159,7 @@ impl AccountMirror {
     pub fn new(fact_sender: mpsc::Sender<AccountFact>) -> Self {
         Self {
             strategy_positions: std::sync::Arc::default(),
-            forced_closes: crate::AstroForcedCloses::default(),
+            forced_closes: crate::CardForcedCloses::default(),
             state: RwLock::new(MirrorState::default()),
             fact_sender,
         }
@@ -189,7 +189,7 @@ impl AccountMirror {
         id: &str,
         leg: &HedgingLeg,
         side: PositionSide,
-        transfer: Option<arb_domain::AstroTransferMode>,
+        transfer: Option<arb_domain::CardTransferMode>,
     ) -> Option<AccountPosition> {
         self.strategy_position_for_transfer_with_capabilities(id, leg, side, transfer, None)
             .await
@@ -203,7 +203,7 @@ impl AccountMirror {
         id: &str,
         leg: &HedgingLeg,
         side: PositionSide,
-        transfer: Option<arb_domain::AstroTransferMode>,
+        transfer: Option<arb_domain::CardTransferMode>,
         metadata: &InstrumentMetadata,
     ) -> Option<AccountPosition> {
         self.strategy_position_for_transfer_with_capabilities(
@@ -221,7 +221,7 @@ impl AccountMirror {
         id: &str,
         leg: &HedgingLeg,
         side: PositionSide,
-        transfer: Option<arb_domain::AstroTransferMode>,
+        transfer: Option<arb_domain::CardTransferMode>,
         capabilities: Option<arb_domain::MarketCapabilities>,
     ) -> Option<AccountPosition> {
         let account = AccountScope {
@@ -243,7 +243,7 @@ impl AccountMirror {
                 },
             )
             .await;
-        let side = transfer.map_or(side, arb_domain::AstroTransferMode::position_side);
+        let side = transfer.map_or(side, arb_domain::CardTransferMode::position_side);
         position.key.side = side;
         let requires_hedge = capabilities
             .or_else(|| arb_domain::arbitern_market_capabilities(leg.venue, leg.market_type))
@@ -655,7 +655,7 @@ impl AccountMirror {
             .collect()
     }
 
-    /// Registers before submission. An Astro retry replaces the active descriptor while keeping
+    /// Registers before submission. A card retry replaces the active descriptor while keeping
     /// the previous identity queryable; late facts still reconcile the original order.
     pub async fn begin_order_intent(
         &self,
@@ -762,7 +762,7 @@ impl AccountMirror {
             .collect()
     }
 
-    /// Only unresolved, current descriptors block the next Astro card calculation. Confirmed
+    /// Only unresolved, current descriptors block the next card calculation. Confirmed
     /// fill deltas awaiting account coverage and superseded requests remain accounting facts.
     pub async fn active_strategy_orders(&self, id: &str) -> Vec<PendingOrder> {
         let pending: Vec<_> = self
@@ -800,7 +800,7 @@ impl AccountMirror {
         }
     }
 
-    /// Astro risk recovery clears active card descriptors once, while old identities stay queryable.
+    /// Risk recovery clears active card descriptors once, while old identities stay queryable.
     pub async fn supersede_strategy_orders(&self, orders: &[PendingOrder]) {
         let mut state = self.state.write().await;
         for order in orders {
@@ -827,7 +827,7 @@ impl AccountMirror {
         if order.resolved != expected_resolved
             || (order.queried
                 && order.last_query_at.is_some_and(|last| {
-                    last.elapsed() < crate::astro_order_check_delay(order.order.market_type)
+                    last.elapsed() < crate::card_order_check_delay(order.order.market_type)
                 }))
         {
             return false;
@@ -1349,7 +1349,7 @@ impl AccountMirror {
     }
 }
 
-// Astro v1.9.16 Binance cash monitor preserves terminal zero fills for its retry callback.
+// Preserve terminal zero-fill orders on Binance Spot/Margin so retry callbacks can observe them.
 fn retains_zero_fill_terminal(
     venue: arb_domain::Venue,
     market: MarketType,
@@ -1651,7 +1651,7 @@ fn cover_resolved_intents(
             !(order.resolved
                 && order.resolved_at.is_some_and(|at| {
                     checkpoint.started_at.saturating_duration_since(at)
-                        >= crate::astro_order_check_delay(order.order.market_type)
+                        >= crate::card_order_check_delay(order.order.market_type)
                 }))
         });
         if record.pending.len() != before {
@@ -2041,7 +2041,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn astro_unconfirmed_order_survives_advanced_unversioned_and_missing_positions() {
+    async fn card_unconfirmed_order_survives_advanced_unversioned_and_missing_positions() {
         let mirror = mirror();
         mirror.apply_position_frame(position(0, Some(1))).await;
         let token = mirror
@@ -2087,7 +2087,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn astro_terminal_fact_is_bound_to_identity_and_fences_an_inflight_snapshot() {
+    async fn card_terminal_fact_is_bound_to_identity_and_fences_an_inflight_snapshot() {
         let mirror = mirror();
         mirror.apply_position_frame(position(0, Some(1))).await;
         let original = submitted_order("client-order-1");
@@ -2348,7 +2348,7 @@ mod tests {
         {
             let mut state = mirror.state.write().await;
             pending_order_mut(&mut state, &token).unwrap().last_query_at =
-                Some(Instant::now() - crate::ASTRO_ORDER_CHECK_DELAY);
+                Some(Instant::now() - crate::CARD_ORDER_CHECK_DELAY);
         }
         assert!(mirror.claim_order_query(&token, false).await);
         let mut locator = mirror
@@ -2750,7 +2750,7 @@ mod tests {
             .unwrap()
             .pending[0]
             .order
-            .resolved_at = Some(Instant::now() - crate::ASTRO_ORDER_CHECK_DELAY);
+            .resolved_at = Some(Instant::now() - crate::CARD_ORDER_CHECK_DELAY);
         reconcile(0).await;
         assert!(has_pending().await, "a disagreeing snapshot covers nothing");
         reconcile(3).await;

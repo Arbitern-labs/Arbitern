@@ -43,7 +43,7 @@ OKX SWAP ticker 不提供 24h quote currency 成交額字段（`volCcy24h` 在�
 ## ReferenceData
 
 - InstrumentMetadata：讀取 base/quote/settle、`ctVal` 合約乘數、`ctValCcy` 乘數資產、tickSz/lotSz/minSz/maxMktSz 和 state；端點無 server time，因此 `time=received`、`timeliness=0`。
-- 數量單位：`lotSz/minSz/maxMktSz` 與 `bbo-tbt` 檔位數量都是合約張數，Adapter 統一乘 `ctVal` 輸出基礎幣數量（與 Astro `lotSz×ctVal`、`maxMktSz×ctVal` 一致），和賬戶、執行路徑同單位；缺 `ctVal` 的合約不輸出數量規則。WS 在訂閱前一次讀取完整 SWAP 目錄緩存 `ctVal`，讀取失敗按斷線退避重連，缺乘數的 BBO 視爲協議錯誤而不按張數發佈。修復前 lotSz/minSz/maxMktSz 按張直接使用，`ctVal≠1` 時最小下單塊會被 maxMktSz 截小，導致對腿名義低於 minNotional（如 2026-10-16 dev 的 DOOD 卡片持續 `opening-leg-below-minimum`）。
+- 數量單位：`lotSz/minSz/maxMktSz` 與 `bbo-tbt` 檔位數量都是合約張數，Adapter 統一乘 `ctVal` 輸出基礎幣數量（`lotSz×ctVal`、`maxMktSz×ctVal`），和賬戶、執行路徑同單位；缺 `ctVal` 的合約不輸出數量規則。WS 在訂閱前一次讀取完整 SWAP 目錄緩存 `ctVal`，讀取失敗按斷線退避重連，缺乘數的 BBO 視爲協議錯誤而不按張數發佈。修復前 lotSz/minSz/maxMktSz 按張直接使用，`ctVal≠1` 時最小下單塊會被 maxMktSz 截小，導致對腿名義低於 minNotional（如 2026-10-16 dev 的 DOOD 卡片持續 `opening-leg-below-minimum`）。
 - KlineSeries：只接受 confirm=`1` 的閉合 1m K 線；`volCcy` 爲 base volume，`volCcyQuote` 爲 quote volume。
 - Funding 歷史：`fundingTime` 轉納秒並升序；正數語義爲 `PositiveLongPaysShort`，週期由相鄰歷史點推導。
 

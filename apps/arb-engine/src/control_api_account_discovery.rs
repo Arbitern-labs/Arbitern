@@ -130,7 +130,7 @@ pub(super) async fn discover_account_routes(
 /// v1/v2 账户升级后的单次启动发现入口。
 ///
 /// 旧格式把用户 alias 当成交易所账户 ID；只有重新执行与 `account.add` 完全相同的
-/// Venue `create()`/能力发现，才能取得 `arbitern` 语义下的权威账户 ID 和产品集合。这里把
+/// Venue 账户发现，才能取得权威账户 ID 和产品集合。这里把
 /// HTTP 层错误收敛为不含请求签名、凭据或第三方响应体的操作员消息，供装配根记录。
 pub(crate) async fn rediscover_persisted_account(
     verifier: &AccountVerifier,

@@ -2578,38 +2578,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn astro_global_settings_funding_snapshot_and_pause_survive_reopen() {
+    async fn card_global_settings_funding_snapshot_and_pause_survive_reopen() {
         let database = TestDatabase::new();
         let adapter = database.adapter();
-        let record = hedging_record("astro-global", HedgingStatus::Running);
+        let record = hedging_record("card-global", HedgingStatus::Running);
         adapter.insert_hedging(record).await.unwrap();
-        let settings = arb_domain::AstroGlobalSettings {
+        let settings = arb_domain::CardGlobalSettings {
             max_hold: Decimal::from(1234),
             mmr_force_reduce: Decimal::from(90),
             ..Default::default()
         };
-        adapter.save_astro_settings(settings).await.unwrap();
-        let snapshot = arb_domain::AstroFundingSnapshot {
+        adapter.save_card_settings(settings).await.unwrap();
+        let snapshot = arb_domain::CardFundingSnapshot {
             timestamp_ns: 123,
             cards: Vec::new(),
         };
         adapter
-            .save_astro_funding_snapshot(Some(snapshot.clone()))
+            .save_card_funding_snapshot(Some(snapshot.clone()))
             .await
             .unwrap();
-        adapter.pause_astro_card("astro-global").await.unwrap();
+        adapter.pause_card("card-global").await.unwrap();
         let reopened = database.adapter();
+        assert_eq!(reopened.load_card_settings().await.unwrap(), Some(settings));
         assert_eq!(
-            reopened.load_astro_settings().await.unwrap(),
-            Some(settings)
-        );
-        assert_eq!(
-            reopened.load_astro_funding_snapshot().await.unwrap(),
+            reopened.load_card_funding_snapshot().await.unwrap(),
             Some(snapshot)
         );
         assert_eq!(
             reopened
-                .load_hedging("astro-global")
+                .load_hedging("card-global")
                 .await
                 .unwrap()
                 .unwrap()
@@ -2618,10 +2615,10 @@ mod tests {
                 .status,
             HedgingStatus::Disabled
         );
-        reopened.save_astro_funding_snapshot(None).await.unwrap();
+        reopened.save_card_funding_snapshot(None).await.unwrap();
         assert!(
             reopened
-                .load_astro_funding_snapshot()
+                .load_card_funding_snapshot()
                 .await
                 .unwrap()
                 .is_none()
@@ -2629,34 +2626,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn astro_checkpoint_adjustment_and_manual_profit_survive_reopen() {
-        use arb_domain::{AstroCardCheckpoint, AstroProfit, AstroScheduledAdjustment};
+    async fn card_checkpoint_adjustment_and_manual_profit_survive_reopen() {
+        use arb_domain::{CardCheckpoint, CardProfit, CardScheduledAdjustment};
         let database = TestDatabase::new();
         let adapter = database.adapter();
-        let mut record = hedging_record("astro-controls", HedgingStatus::Disabled);
-        record.execution.card_options.adjustment = Some(AstroScheduledAdjustment {
+        let mut record = hedging_record("card-controls", HedgingStatus::Disabled);
+        record.execution.card_options.adjustment = Some(CardScheduledAdjustment {
             at_ms: 100,
             max_order_notional: Some(Decimal::from(120)),
             ..Default::default()
         });
         adapter.insert_hedging(record).await.unwrap();
-        let cache = AstroCardCheckpoint {
+        let cache = CardCheckpoint {
             single_leg: true,
             disable_open: true,
             position_rate: Some(Decimal::TWO),
-            ..AstroCardCheckpoint::default()
+            ..CardCheckpoint::default()
         };
         adapter
-            .save_astro_checkpoint("astro-controls", cache)
+            .save_card_checkpoint("card-controls", cache)
             .await
             .unwrap();
         adapter
-            .apply_astro_adjustment("astro-controls", 99)
+            .apply_card_adjustment("card-controls", 99)
             .await
             .unwrap();
         assert_eq!(
             adapter
-                .load_hedging("astro-controls")
+                .load_hedging("card-controls")
                 .await
                 .unwrap()
                 .unwrap()
@@ -2665,64 +2662,61 @@ mod tests {
             Decimal::from(100)
         );
         adapter
-            .apply_astro_adjustment("astro-controls", 100)
+            .apply_card_adjustment("card-controls", 100)
             .await
             .unwrap();
         adapter
-            .apply_astro_adjustment("astro-controls", 100)
+            .apply_card_adjustment("card-controls", 100)
             .await
             .unwrap();
-        let profit = AstroProfit {
+        let profit = CardProfit {
             id: "manual-1".into(),
-            hedging: "astro-controls".into(),
+            hedging: "card-controls".into(),
             amount: Decimal::new(-125, 2),
             remark: "correction".into(),
             created_at_ms: 110,
-            kind: arb_domain::AstroProfitKind::MANUAL,
+            kind: arb_domain::CardProfitKind::MANUAL,
             start_ts_ms: None,
             manual: true,
         };
-        adapter.insert_astro_profit(profit.clone()).await.unwrap();
-        adapter.insert_astro_profit(profit.clone()).await.unwrap();
+        adapter.insert_card_profit(profit.clone()).await.unwrap();
+        adapter.insert_card_profit(profit.clone()).await.unwrap();
         drop(adapter);
         let adapter = database.adapter();
         assert_eq!(
-            adapter
-                .load_astro_checkpoint("astro-controls")
-                .await
-                .unwrap(),
+            adapter.load_card_checkpoint("card-controls").await.unwrap(),
             Some(cache)
         );
         let record = adapter
-            .load_hedging("astro-controls")
+            .load_hedging("card-controls")
             .await
             .unwrap()
             .unwrap();
         assert_eq!(record.execution.max_order_notional, Decimal::from(120));
         assert!(record.execution.card_options.adjustment.unwrap().done);
         assert_eq!(
-            adapter.list_astro_profits("astro-controls").await.unwrap(),
+            adapter.list_card_profits("card-controls").await.unwrap(),
             vec![profit]
         );
         adapter
-            .delete_astro_profit("other-card", "manual-1")
+            .delete_card_profit("other-card", "manual-1")
             .await
             .unwrap();
         assert_eq!(
             adapter
-                .list_astro_profits("astro-controls")
+                .list_card_profits("card-controls")
                 .await
                 .unwrap()
                 .len(),
             1
         );
         adapter
-            .delete_astro_profit("astro-controls", "manual-1")
+            .delete_card_profit("card-controls", "manual-1")
             .await
             .unwrap();
         assert!(
             adapter
-                .list_astro_profits("astro-controls")
+                .list_card_profits("card-controls")
                 .await
                 .unwrap()
                 .is_empty()

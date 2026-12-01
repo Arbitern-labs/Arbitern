@@ -40,9 +40,9 @@ impl SqlitePersistenceAdapter {
             }
             transaction
                 .execute_batch(
-                    "DELETE FROM astro_funding_snapshot;
-                     DELETE FROM astro_card_state;
-                     DELETE FROM astro_profits;
+                    "DELETE FROM card_funding_snapshot;
+                     DELETE FROM card_state;
+                     DELETE FROM card_profits;
                      DELETE FROM episode_fills;
                      DELETE FROM episode_fundings;
                      DELETE FROM episodes;

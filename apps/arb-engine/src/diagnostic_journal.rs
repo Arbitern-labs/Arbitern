@@ -29,7 +29,7 @@ const IGNORED_CODES: [&str; 8] = [
     "invalid-bbo",
     "timestamp-overflow",
     "stale-bbo",
-    "astro-book-freshness",
+    "card-book-freshness",
 ];
 
 type Snapshot = HashMap<String, (&'static str, String)>;

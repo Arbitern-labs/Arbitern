@@ -6,15 +6,15 @@
 //! 工作区内其余 crate 都直接或间接依赖本 crate：这里的任何改动都会让它们全部重新编译，
 //! 只在确属交易所无关的共享模型时才放进来。
 
-mod astro_controls;
-mod astro_funding;
-mod astro_risk;
-pub use astro_controls::{
-    AstroCardCheckpoint, AstroCardOptions, AstroCardProfitSummary, AstroProfit, AstroProfitKind,
-    AstroRebalanceMode, AstroScheduledAdjustment, AstroTransferMode,
+mod card_controls;
+mod card_funding;
+mod card_risk;
+pub use card_controls::{
+    CardCheckpoint, CardOptions, CardProfit, CardProfitKind, CardProfitSummary, CardRebalanceMode,
+    CardScheduledAdjustment, CardTransferMode,
 };
-pub use astro_funding::{AstroFundingCard, AstroFundingLeg, AstroFundingSnapshot};
-pub use astro_risk::AstroGlobalSettings;
+pub use card_funding::{CardFundingCard, CardFundingLeg, CardFundingSnapshot};
+pub use card_risk::CardGlobalSettings;
 
 mod account;
 mod account_risk;

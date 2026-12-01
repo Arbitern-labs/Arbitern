@@ -87,7 +87,7 @@ pub(crate) struct Application {
     episode_runtime: EpisodeRuntime,
     log_task: JoinHandle<()>,
     clock_calibration: RunningClockCalibration,
-    funding_runtime: crate::astro_funding_runtime::AstroFundingRuntime,
+    funding_runtime: crate::card_funding_runtime::CardFundingRuntime,
     instrument_status: crate::instrument_status_runtime::InstrumentStatusRuntime,
 }
 
@@ -202,7 +202,7 @@ impl Application {
         println!("启动阶段 5/5 完成：所有运行时组件已启动");
 
         // 卡片和账户恢复完成后启动资金费估算；它只拥有后台公开查询与独立利润投影。
-        let funding_runtime = crate::astro_funding_runtime::AstroFundingRuntime::start(
+        let funding_runtime = crate::card_funding_runtime::CardFundingRuntime::start(
             state.persistence.clone(),
             Arc::clone(&state.runtime_hedgings.positions),
             Arc::clone(&state.market_store),

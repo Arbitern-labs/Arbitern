@@ -31,7 +31,7 @@
 
 ## arbitern 依據
 
-參考：本地 `SourceCode/qqq-bot-analysis/versions/qqq-bot-0.0.80/extracted/qqq-bot-0.0.80.pretty.js`。僅靜態閱讀，未執行完整 bundle。
+開倉資金檢查依產品模式執行，具體條件見下列產品說明。
 
 - 全局開倉檢查 `88849–88864`：BBO、數量步長、minNotional，沒有現金餘額參數。
 - Binance PM UM `65581–65657`：prepare 檢查名義額度/檔位，place 使用 PAPI UM order，不讀取獨立可用現金；私有流 `65485–65501` 只處理倉位而非賬戶消息中的餘額。

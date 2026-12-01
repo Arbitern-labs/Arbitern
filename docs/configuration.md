@@ -173,6 +173,6 @@ null
 
 通過“交易所 → 幣名映射”或 `/api/v1/coin-name-mappings` 管理，默認空，持久化在控制 SQLite；屬於非敏感配置，不放入環境變量或 `markets.json`。每項指定交易所、現貨/合約、完整原生品種及單個統一幣名。創建需通過目錄身份與名稱校驗，同作用域內原始名、統一名分別唯一。詳細約束和狀態碼見[控制 API](./control-api.md#幣名映射)。修改隻影響之後的選幣草稿，已保存交易腿保持原樣。
 
-## Astro 卡片擴展配置
+## 卡片擴展配置
 
-卡片 start_time_ms、定時參數、移倉和提醒字段通過控制 API 保存，詳見 [卡片操作接口](control-api.md#astro-卡片操作接口2026-09-23)。`ARB_HL_CLOSE_ALLOW_REVERSE_POSITION` 是部署環境的非敏感布爾值，只接受 `true`/`false`，默認 false；爲 true 且卡片未設置 disable_hl_reverse_close 時，HL 線性合約的邏輯平倉可清除交易所 reduce-only。邏輯平倉歸屬仍保留，其他交易所不使用該開關。
+卡片 start_time_ms、定時參數、移倉和提醒字段通過控制 API 保存，詳見 [卡片操作接口](control-api.md#卡片操作接口2026-09-23)。`ARB_HL_CLOSE_ALLOW_REVERSE_POSITION` 是部署環境的非敏感布爾值，只接受 `true`/`false`，默認 false；爲 true 且卡片未設置 disable_hl_reverse_close 時，HL 線性合約的邏輯平倉可清除交易所 reduce-only。邏輯平倉歸屬仍保留，其他交易所不使用該開關。

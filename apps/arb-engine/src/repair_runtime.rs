@@ -22,7 +22,7 @@ use arb_domain::{
     market_pair, market_pair_id,
 };
 #[cfg(test)]
-use arb_engine_core::ASTRO_ORDER_CHECK_DELAY;
+use arb_engine_core::CARD_ORDER_CHECK_DELAY;
 use arb_engine_core::{
     AccountMirror, ExecutionLeg, ExecutionQuote, FreshBboSnapshot, HedgingLegRole, LegPlanDecision,
     LegPlanningInput, MarketStore, PairLockRegistry, PairLockToken, PlannedLeg,
@@ -91,10 +91,10 @@ pub(crate) struct RepairCoordinator {
     runtime_hedgings: Arc<RuntimeHedgingStore>,
     trade_logs: Arc<TradeTraceLog>,
     control_state: Option<Arc<dyn arb_ports::ControlStatePort>>,
-    saved_cards: Mutex<HashMap<String, arb_domain::AstroCardCheckpoint>>,
+    saved_cards: Mutex<HashMap<String, arb_domain::CardCheckpoint>>,
     card_persistence: Mutex<()>,
     jobs: Mutex<HashMap<String, PairRepairJob>>,
-    forced_jobs: Mutex<VecDeque<arb_engine_core::AstroForcedClose>>,
+    forced_jobs: Mutex<VecDeque<arb_engine_core::CardForcedClose>>,
     shutdown: CancellationToken,
     task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -159,18 +159,18 @@ impl RepairCoordinator {
             };
             if pause {
                 if h.status == HedgingStatus::Disabled {
-                    state.pause_astro_card(&h.id).await?;
+                    state.pause_card(&h.id).await?;
                 }
                 card.lock().await.pause_to_persist = false;
             }
             if let Some(at_ms) = adjustment {
-                state.apply_astro_adjustment(&h.id, at_ms).await?;
+                state.apply_card_adjustment(&h.id, at_ms).await?;
                 let mut card = card.lock().await;
                 if card.adjustment_to_persist == Some(at_ms) {
                     card.adjustment_to_persist = None;
                 }
             }
-            let checkpoint = arb_domain::AstroCardCheckpoint {
+            let checkpoint = arb_domain::CardCheckpoint {
                 single_leg,
                 disable_open,
                 position_rate: self
@@ -182,7 +182,7 @@ impl RepairCoordinator {
                 stop_loss_at_ms: stop_loss.1,
             };
             if self.saved_cards.lock().await.get(&h.id) != Some(&checkpoint) {
-                state.save_astro_checkpoint(&h.id, checkpoint).await?;
+                state.save_card_checkpoint(&h.id, checkpoint).await?;
                 self.saved_cards
                     .lock()
                     .await
@@ -191,7 +191,7 @@ impl RepairCoordinator {
         }
         let profits = self.accounts.strategy_positions.pending_profits().await;
         for profit in &profits {
-            state.insert_astro_profit(profit.clone()).await?;
+            state.insert_card_profit(profit.clone()).await?;
         }
         self.accounts
             .strategy_positions
@@ -291,7 +291,7 @@ impl RepairCoordinator {
         for id in self
             .accounts
             .strategy_positions
-            .settle_astro_cards(unix_timestamp_ns()?, &protected)
+            .settle_cards(unix_timestamp_ns()?, &protected)
             .await
         {
             self.runtime_hedgings.clear_closing_ratio(&id).await;
@@ -433,10 +433,7 @@ impl RepairCoordinator {
         Ok(())
     }
 
-    async fn execute_forced_close(
-        &self,
-        job: &mut arb_engine_core::AstroForcedClose,
-    ) -> Result<()> {
+    async fn execute_forced_close(&self, job: &mut arb_engine_core::CardForcedClose) -> Result<()> {
         let h = &job.record.state.hedging;
         let (leg, role, label) = if job.leg == arb_domain::EpisodeLeg::Long {
             (&h.long, HedgingLegRole::Long, "long")
@@ -488,7 +485,7 @@ impl RepairCoordinator {
             close_only: true,
             now_ns,
         })
-        .into_astro_market(price, role);
+        .into_card_market(price, role);
         let plan = match &decision {
             LegPlanDecision::Ready(plan) => plan,
             LegPlanDecision::Noop => {
@@ -521,7 +518,7 @@ impl RepairCoordinator {
             ) => {
                 job.remaining = (job.remaining - requested).max(Decimal::ZERO);
             }
-            // Astro's compensation queue consumes one command, it does not retry a rejected
+            // Compensation consumes each command once; it does not retry a rejected
             // chunk indefinitely or convert that rejection into a new global position target.
             arb_engine_core::LegExecutionResult::SubmitFailed(_)
             | arb_engine_core::LegExecutionResult::PreparationFailed(_) => {
@@ -662,7 +659,7 @@ impl RepairCoordinator {
     }
 
     /// Repeated original-order queries, independent of normal HTTP completion. The
-    /// existing 333ms scanner replaces Astro's 333ms timer without adding another activity.
+    /// shared 333ms scanner drives these checks without adding a separate timer task.
     async fn query_pending_orders(&self, record: &HedgingRecord) {
         let hedging = &record.state.hedging;
         self.query_pending_legs(
@@ -694,7 +691,7 @@ impl RepairCoordinator {
                     }
                     continue;
                 }
-                let delay = arb_engine_core::astro_order_check_delay(leg.market_type);
+                let delay = arb_engine_core::card_order_check_delay(leg.market_type);
                 if pending.started_at.elapsed() < delay {
                     continue;
                 }
@@ -1275,7 +1272,7 @@ mod tests {
             positions: Vec::new(),
         });
         install_manual_close_verification_ports(&coordinator, &record, snapshot.clone()).await;
-        initial_astro_pair(&coordinator, &record).await;
+        initial_card_pair(&coordinator, &record).await;
         record.state.hedging.status = HedgingStatus::ReduceOnly;
         record.state.hedging.quantity = Decimal::ZERO;
         coordinator.runtime_hedgings.install(record.clone()).await;
@@ -1518,7 +1515,7 @@ mod tests {
             &self,
             locator: &arb_domain::OrderLocator,
         ) -> Result<arb_domain::OrderState, OrderExecutionError> {
-            assert!(self.allow_cancel, "ordinary Astro queries must not cancel");
+            assert!(self.allow_cancel, "ordinary order queries must not cancel");
             self.cancellations.lock().await.push(locator.clone());
             if self.terminal_on_cancel {
                 return Ok(arb_domain::OrderState {
@@ -2352,7 +2349,7 @@ mod tests {
         );
     }
 
-    async fn initial_astro_pair(coordinator: &RepairCoordinator, record: &HedgingRecord) {
+    async fn initial_card_pair(coordinator: &RepairCoordinator, record: &HedgingRecord) {
         let hedging = &record.state.hedging;
         let now = unix_timestamp_ns().unwrap();
         let mut decisions = Vec::new();
@@ -2481,7 +2478,7 @@ mod tests {
             long.clone(),
         )
         .await;
-        initial_astro_pair(&coordinator, &record).await;
+        initial_card_pair(&coordinator, &record).await;
         let held = Decimal::from(250_u32);
         let mut confirmed = position(&record.state.hedging.long, PositionSide::Long, held);
         confirmed.source_version = Some(2);
@@ -2538,7 +2535,7 @@ mod tests {
             ..PendingPort::default()
         });
         install_pending_port(&coordinator, &record.state.hedging.short, short.clone()).await;
-        initial_astro_pair(&coordinator, &record).await;
+        initial_card_pair(&coordinator, &record).await;
         let mut confirmed = position(&record.state.hedging.long, PositionSide::Long, Decimal::ONE);
         confirmed.source_version = Some(2);
         coordinator.accounts.apply_position_frame(confirmed).await;
@@ -2725,7 +2722,7 @@ mod tests {
             coordinator
                 .accounts
                 .strategy_positions
-                .settle_astro_cards(unix_timestamp_ns().unwrap() + 5_000_000_000, &protected)
+                .settle_cards(unix_timestamp_ns().unwrap() + 5_000_000_000, &protected)
                 .await
                 .is_empty()
         );
@@ -2796,14 +2793,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn unknown_order_is_queried_without_retrying_or_changing_identity() {
-        let mut record = repair_record("astro-retry");
+        let mut record = repair_record("card-retry");
         record.state.hedging.status = HedgingStatus::Running;
         let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
         let short = &record.state.hedging.short;
         let port = Arc::new(PendingPort::default());
         install_pending_port(&coordinator, short, port.clone()).await;
 
-        initial_astro_pair(&coordinator, &record).await;
+        initial_card_pair(&coordinator, &record).await;
         let mut long_fill = position(&record.state.hedging.long, PositionSide::Long, Decimal::ONE);
         long_fill.source_version = Some(2);
         coordinator.accounts.apply_position_frame(long_fill).await;
@@ -2849,8 +2846,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn astro_queries_pending_submit_while_normal_pair_lock_is_still_held() {
-        let mut record = repair_record("astro-inflight");
+    async fn card_queries_pending_submit_while_normal_pair_lock_is_still_held() {
+        let mut record = repair_record("card-inflight");
         record.state.hedging.status = HedgingStatus::Running;
         let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
         let port = Arc::new(PendingPort::default());
@@ -2866,8 +2863,8 @@ mod tests {
             )
             .await
             .unwrap();
-        initial_astro_pair(&coordinator, &record).await;
-        tokio::time::advance(ASTRO_ORDER_CHECK_DELAY).await;
+        initial_card_pair(&coordinator, &record).await;
+        tokio::time::advance(CARD_ORDER_CHECK_DELAY).await;
         // Simulate a blocked storage write: original-order queries must remain independent.
         let persistence = coordinator.card_persistence.lock().await;
         tokio::time::timeout(Duration::from_millis(100), coordinator.scan_once())
@@ -2894,7 +2891,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn two_unresolved_legs_remain_pending_without_resubmitting_either_leg() {
-        let mut record = repair_record("astro-both");
+        let mut record = repair_record("card-both");
         record.state.hedging.status = HedgingStatus::Running;
         let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
         let port = Arc::new(PendingPort::default());
@@ -2902,7 +2899,7 @@ mod tests {
             install_pending_port(&coordinator, leg, port.clone()).await;
         }
 
-        initial_astro_pair(&coordinator, &record).await;
+        initial_card_pair(&coordinator, &record).await;
         tokio::time::advance(Duration::from_secs(8)).await;
         coordinator.scan_once().await.unwrap();
         assert_eq!(port.submissions.lock().await.len(), 2);
@@ -2919,8 +2916,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn astro_fallback_fill_prevents_retry_and_waits_for_position_coverage() {
-        let mut record = repair_record("astro-confirmed");
+    async fn card_fallback_fill_prevents_retry_and_waits_for_position_coverage() {
+        let mut record = repair_record("card-confirmed");
         record.state.hedging.status = HedgingStatus::Running;
         let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
         let short = &record.state.hedging.short;
@@ -2930,8 +2927,8 @@ mod tests {
         });
         install_pending_port(&coordinator, short, port.clone()).await;
 
-        initial_astro_pair(&coordinator, &record).await;
-        tokio::time::advance(ASTRO_ORDER_CHECK_DELAY).await;
+        initial_card_pair(&coordinator, &record).await;
+        tokio::time::advance(CARD_ORDER_CHECK_DELAY).await;
         coordinator.scan_once().await.unwrap();
         let pending = coordinator
             .accounts
@@ -2960,13 +2957,13 @@ mod tests {
         let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
         let port = Arc::new(PendingPort::default());
         install_pending_port(&coordinator, &record.state.hedging.short, port.clone()).await;
-        initial_astro_pair(&coordinator, &record).await;
+        initial_card_pair(&coordinator, &record).await;
         let original = port.submissions.lock().await[0].client_order_id.clone();
         coordinator
             .runtime_hedgings
             .remove(&record.state.hedging.id)
             .await;
-        tokio::time::advance(ASTRO_ORDER_CHECK_DELAY).await;
+        tokio::time::advance(CARD_ORDER_CHECK_DELAY).await;
         coordinator.scan_once().await.unwrap();
         assert_eq!(port.queries.lock().await.len(), 1);
         assert_eq!(port.queries.lock().await[0].client_order_id, original);
@@ -2975,13 +2972,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn blocked_pending_order_is_queried_without_retry() {
-        let mut record = repair_record("astro-blocked-pending");
+        let mut record = repair_record("card-blocked-pending");
         record.state.hedging.status = HedgingStatus::Running;
         let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
         let short = &record.state.hedging.short;
         let port = Arc::new(PendingPort::default());
         install_pending_port(&coordinator, short, port.clone()).await;
-        initial_astro_pair(&coordinator, &record).await;
+        initial_card_pair(&coordinator, &record).await;
         let mut long_fill = position(&record.state.hedging.long, PositionSide::Long, Decimal::ONE);
         long_fill.source_version = Some(2);
         coordinator.accounts.apply_position_frame(long_fill).await;
@@ -2991,7 +2988,7 @@ mod tests {
         assert_eq!(port.submissions.lock().await.len(), 1);
         assert_eq!(port.prepare_calls.load(Ordering::SeqCst), 1);
         coordinator.scan_once().await.unwrap();
-        tokio::time::advance(ASTRO_ORDER_CHECK_DELAY).await;
+        tokio::time::advance(CARD_ORDER_CHECK_DELAY).await;
         coordinator.scan_once().await.unwrap();
         assert_eq!(port.queries.lock().await.len(), 1);
         assert_eq!(port.submissions.lock().await.len(), 1);
@@ -3097,7 +3094,7 @@ mod tests {
         let h = &record.state.hedging;
         let opening = Arc::new(PendingPort::default());
         install_pending_port(&coordinator, &h.short, opening.clone()).await;
-        initial_astro_pair(&coordinator, &record).await;
+        initial_card_pair(&coordinator, &record).await;
         let mut filled = position(&h.long, PositionSide::Long, Decimal::ONE);
         filled.source_version = Some(2);
         coordinator.accounts.apply_position_frame(filled).await;

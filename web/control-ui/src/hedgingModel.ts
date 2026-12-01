@@ -151,7 +151,7 @@ export function finiteMetric(record: Pick<HedgingRecord, "metrics">, index: numb
 export function hasUnavailableMarketData(record: HedgingRecord): boolean {
   return record.hedging.status !== "disabled" && [
     "missing-market", "missing-bbo-field", "mixed-frame-version",
-    "invalid-bbo", "timestamp-overflow", "stale-bbo", "astro-book-freshness",
+    "invalid-bbo", "timestamp-overflow", "stale-bbo", "card-book-freshness",
   ].includes(record.execution_diagnostic?.code ?? "");
 }
 

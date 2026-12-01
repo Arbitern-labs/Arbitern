@@ -2,7 +2,7 @@
 
 全賬戶清理通過獨立 `fetch_instrument_metadata` 複用 Equity exchange-info 與 tokenised-assets 規則查詢；不調用要求 REST LastPrice 的表單快照。空錢包無需規則和盤口，非空資產實際賣出仍等待有效 WS BBO。
 
-Binance Stock 與 arbitern 0.0.80 一致，是 Binance Equity / bStocks 獨立產品，不是 USDⓈ-M `fapi` 中的 `TRADIFI_PERPETUAL`。領域層使用獨立 `MarketType::Stock`；Pair 的原生 instrument 與 `EQ_` Funding Wallet 資產後綴一致，例如 `arbitern` ↔ `EQ_arbitern`。
+Binance Stock 是 Binance Equity / bStocks 獨立產品，不是 USDⓈ-M `fapi` 中的 `TRADIFI_PERPETUAL`。領域層使用獨立 `MarketType::Stock`；Pair 的原生 instrument 與 `EQ_` Funding Wallet 資產後綴一致。
 
 | 能力 | 上游接口 | 歸一化邊界 |
 |---|---|---|
@@ -14,7 +14,7 @@ Binance Stock 與 arbitern 0.0.80 一致，是 Binance Equity / bStocks 獨立�
 
 Stock 全量規則響應可超過 2 MB。目錄發現、行情元數據和執行初始化的公開規則/日曆讀取共用 180 秒目錄超時；簽名私有請求仍爲 10 秒。調用方原有取消與重試負責生命週期，不因規則讀取較慢擴大私有訂單等待時間。
 
-Binance Stock 不使用 `apiRestrictions.enableFutures`。按 arbitern 0.0.80，Classic 賬戶無條件發現 Stock（Spot 仍由 `enableSpotAndMarginTrading` 控制）；Portfolio Margin 不請求 `apiRestrictions`，直接發現 USDⓈ-M、Spot、Stock。arbitern schema 外的 `enableReading/enableWithdrawals` 不作爲保存門禁。
+Binance Stock 不使用 `apiRestrictions.enableFutures`。Classic 賬戶無條件發現 Stock（Spot 仍由 `enableSpotAndMarginTrading` 控制）；Portfolio Margin 不請求 `apiRestrictions`，直接發現 USDⓈ-M、Spot、Stock。 `enableReading/enableWithdrawals` 不作爲保存門禁。
 
 真實憑據煙測必須使用無提現/劃轉權限密鑰；日誌和錯誤不得輸出 key、secret、signature、完整私有響應或 Funding Wallet 資產明細。
 

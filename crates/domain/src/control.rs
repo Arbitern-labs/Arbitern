@@ -443,8 +443,8 @@ pub struct HedgingPage {
 }
 
 impl HedgingRecord {
-    /// Consume Astro's one-shot adjustment only strictly after its timestamp. Zero fields are noops.
-    pub fn apply_astro_adjustment(&mut self, now_ms: i64) -> bool {
+    /// Consume the card's one-shot adjustment only strictly after its timestamp. Zero fields are noops.
+    pub fn apply_card_adjustment(&mut self, now_ms: i64) -> bool {
         let Some(adjustment) = self.execution.card_options.adjustment.as_mut() else {
             return false;
         };
@@ -555,7 +555,7 @@ impl HedgingNotionalExecutionSettings {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 pub struct HedgingExecutionSettings {
     #[serde(default)]
-    pub card_options: crate::AstroCardOptions,
+    pub card_options: crate::CardOptions,
     /// Prevent opening new exposure while keeping close/recovery behavior available.
     #[serde(default)]
     pub disable_open: bool,
@@ -594,7 +594,7 @@ pub struct HedgingExecutionSettings {
         with = "rust_decimal::serde::str"
     )]
     pub max_order_notional: Decimal,
-    /// Explicit per-leg leverage; omitted legacy values use Astro's 1x default.
+    /// Explicit per-leg leverage; omitted legacy values default to 1x.
     #[serde(default = "default_leverage", with = "rust_decimal::serde::str_option")]
     pub long_leverage: Option<Decimal>,
     #[serde(default = "default_leverage", with = "rust_decimal::serde::str_option")]
@@ -669,7 +669,7 @@ fn default_max_order_notional() -> Decimal {
 impl Default for HedgingExecutionSettings {
     fn default() -> Self {
         Self {
-            card_options: crate::AstroCardOptions::default(),
+            card_options: crate::CardOptions::default(),
             disable_open: false,
             disable_close: false,
             stop_loss: None,
@@ -1854,7 +1854,7 @@ mod tests {
         assert_eq!(
             HedgingExecutionSettings::default(),
             HedgingExecutionSettings {
-                card_options: crate::AstroCardOptions::default(),
+                card_options: crate::CardOptions::default(),
                 disable_open: false,
                 disable_close: false,
                 stop_loss: None,
