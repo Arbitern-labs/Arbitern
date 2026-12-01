@@ -9,7 +9,8 @@
 
 use arb_domain::HEDGING_DIAGNOSTIC_LOG_EVENT;
 
-use crate::{hedging_runtime::HedgingRuntime, runtime_support::wait_or_cancel};
+use crate::runtime_support::wait_or_cancel;
+use arb_engine_core::hedging_runtime::HedgingRuntime;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;

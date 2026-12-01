@@ -1,13 +1,12 @@
 //! 应用运行时共享的无业务状态基础工具。
 //!
-//! 本模块统一提供 Unix/RFC3339 时间转换、随机资源 ID，并复用 Engine 的 Unix 时钟、可取消等待和 Worker 退避，
+//! 本模块统一提供 Unix/RFC3339 时间转换、随机资源 ID，并复用 Engine 的 Unix 时钟和可取消等待，
 //! 避免各运行时复制溢出检查与重试规则。它不得持有任务或 Store，不得读取配置，也不得加入
 //! 任何策略、账户或交易所协议分支。
 
 use anyhow::{Context, Result};
-use arb_domain::ClientOrderId;
 pub(crate) use arb_engine_core::{
-    WorkerBackoff, unix_timestamp_ms, unix_timestamp_ns, wait_or_cancel,
+    execution_client_order_id, unix_timestamp_ms, unix_timestamp_ns, wait_or_cancel,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -26,17 +25,6 @@ pub(crate) fn random_resource_id() -> Result<String> {
         &encoded[16..20],
         &encoded[20..32]
     ))
-}
-
-/// Generates an 18-character alphanumeric ID for normal, repair and cleanup execution.
-/// OKX requires alphanumerics; Kraken Spot free-text IDs allow at most 18 characters.
-pub(crate) fn execution_client_order_id() -> Result<ClientOrderId> {
-    let mut bytes = [0_u8; 11];
-    getrandom::fill(&mut bytes).context("failed to generate client order id")?;
-    Ok(ClientOrderId::new(base32::encode(
-        base32::Alphabet::Rfc4648 { padding: false },
-        &bytes,
-    ))?)
 }
 
 pub(crate) fn timestamp_ns_rfc3339(timestamp_ns: i64) -> Result<String> {

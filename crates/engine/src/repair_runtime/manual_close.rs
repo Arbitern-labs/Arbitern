@@ -200,31 +200,26 @@ impl RepairCoordinator {
                     execution: ports.execution.as_ref(),
                 })
                 .await;
-            crate::hedging_runtime::record_execution_errors(
-                &self.runtime_hedgings,
-                &h.id,
-                &[(leg, &result)],
-            )
-            .await;
+            crate::record_execution_errors(&self.runtime_hedgings, &h.id, &[(leg, &result)]).await;
             self.trade_logs
                 .emit_repair_result(&h.id, label, leg, &result);
             keep_lock = true;
             status = match result {
-                arb_engine_core::LegExecutionResult::Submitted(_) => {
+                crate::LegExecutionResult::Submitted(_) => {
                     "人工平仓单已提交，持续核对成交并处理剩余仓位。".into()
                 }
-                arb_engine_core::LegExecutionResult::SubmitFailed(_)
-                | arb_engine_core::LegExecutionResult::PreparationFailed(_) => {
+                crate::LegExecutionResult::SubmitFailed(_)
+                | crate::LegExecutionResult::PreparationFailed(_) => {
                     "人工平仓提交失败或结果未知；后台继续核查，具体失败见交易日志。".into()
                 }
-                arb_engine_core::LegExecutionResult::Blocked(reason) => {
+                crate::LegExecutionResult::Blocked(reason) => {
                     manual_close_blocked_message(leg, reason)
                 }
-                arb_engine_core::LegExecutionResult::Noop => {
+                crate::LegExecutionResult::Noop => {
                     "人工清仓本轮未产生可执行订单，继续核验仓位及原单；其他腿继续处理。".into()
                 }
             };
-            if !manual && matches!(result, arb_engine_core::LegExecutionResult::Submitted(_)) {
+            if !manual && matches!(result, crate::LegExecutionResult::Submitted(_)) {
                 break;
             }
         }
@@ -294,7 +289,7 @@ impl RepairCoordinator {
                 .await
                 .retain(|job| job.record.state.hedging.id != h.id);
             self.accounts.forced_closes.clear_card(&h.id).await;
-            *card.lock().await = arb_engine_core::CardState::default();
+            *card.lock().await = crate::CardState::default();
             self.runtime_hedgings.clear_closing_ratio(&h.id).await;
             return Ok(true);
         }
@@ -411,7 +406,7 @@ impl RepairCoordinator {
     async fn verify_empty_card(
         &self,
         record: &HedgingRecord,
-    ) -> Result<Option<Vec<arb_engine_core::PendingOrder>>> {
+    ) -> Result<Option<Vec<crate::PendingOrder>>> {
         let h = &record.state.hedging;
         let mut retired = Vec::new();
         for (leg, side) in [
@@ -446,7 +441,7 @@ impl RepairCoordinator {
                     .is_some_and(|owner| owner.hedging == h.id)
                 {
                     if pending.started_at.elapsed()
-                        < arb_engine_core::card_order_check_delay(leg.venue, leg.market_type)
+                        < crate::card_order_check_delay(leg.venue, leg.market_type)
                     {
                         return Ok(None);
                     }
@@ -521,11 +516,11 @@ impl RepairCoordinator {
 
 fn manual_close_blocked_message(
     leg: &arb_domain::HedgingLeg,
-    reason: arb_engine_core::PlanBlockReason,
+    reason: crate::PlanBlockReason,
 ) -> String {
     format!(
         "人工清仓 {}：{}；其他腿继续处理。",
         leg.instrument,
-        crate::hedging_runtime::execution_result_label(reason.code()),
+        crate::execution_result_label(reason.code()),
     )
 }

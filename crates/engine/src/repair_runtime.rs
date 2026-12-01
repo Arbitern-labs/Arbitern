@@ -9,24 +9,22 @@
 //! 卡片配置、checkpoint 和利润由独立后台循环持久化；慢写入或失败不阻塞原单查询。
 //! 本模块不计算正常交易信号，不追逐普通/FR 全局目标，不产生旧版成交比例补齐。
 
+#[cfg(test)]
+use crate::CARD_ORDER_CHECK_DELAY;
+use crate::trade_trace::TradeTraceLog;
 use crate::{
-    runtime_support::{execution_client_order_id, unix_timestamp_ns},
-    trade_trace::TradeTraceLog,
+    AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, ExecutionLeg, ExecutionQuote,
+    FreshBboSnapshot, HedgingLegRole, LegPlanDecision, LegPlanningInput, MarketStore,
+    PairLockRegistry, PairLockToken, PlannedLeg, PositionConvergenceExecutor, RuntimeHedgingStore,
+    StrategistMarketInput, TickStore, bbo_order_quantity, hedging_account_scope as leg_account,
+    hedging_pair as leg_pair, minimum_order_quantity, pair_leg_lock_key as pair_lock_key, plan_leg,
 };
+use crate::{execution_client_order_id, unix_timestamp_ns};
 use anyhow::Result;
 #[cfg(test)]
 use arb_domain::AccountPosition;
 use arb_domain::{
-    AccountScope, HedgingLeg, HedgingRecord, HedgingStatus, InstrumentMetadata, PositionSide,
-    market_pair, market_pair_id,
-};
-#[cfg(test)]
-use arb_engine_core::CARD_ORDER_CHECK_DELAY;
-use arb_engine_core::{
-    AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, ExecutionLeg, ExecutionQuote,
-    FreshBboSnapshot, HedgingLegRole, LegPlanDecision, LegPlanningInput, MarketStore,
-    PairLockRegistry, PairLockToken, PlannedLeg, PositionConvergenceExecutor, RuntimeHedgingStore,
-    StrategistMarketInput, TickStore, bbo_order_quantity, minimum_order_quantity, plan_leg,
+    HedgingLeg, HedgingRecord, HedgingStatus, InstrumentMetadata, PositionSide, market_pair_id,
 };
 use futures_util::{StreamExt, stream};
 use rust_decimal::Decimal;
@@ -40,14 +38,14 @@ use tokio_util::sync::CancellationToken;
 
 mod manual_close;
 
-pub(crate) const REPAIR_INTERVAL: Duration = Duration::from_millis(333);
+const REPAIR_INTERVAL: Duration = Duration::from_millis(333);
 const REPAIR_CONCURRENCY: usize = 16;
 
 #[derive(Clone)]
 struct PairRepairJob {
     id: String,
-    long_key: arb_engine_core::PairLegLockKey,
-    short_key: arb_engine_core::PairLegLockKey,
+    long_key: crate::PairLegLockKey,
+    short_key: crate::PairLegLockKey,
     lock: PairLockToken,
 }
 
@@ -93,7 +91,7 @@ pub(crate) struct RepairCoordinator {
     saved_cards: Mutex<HashMap<String, arb_domain::CardCheckpoint>>,
     card_persistence: Mutex<()>,
     jobs: Mutex<HashMap<String, PairRepairJob>>,
-    forced_jobs: Mutex<VecDeque<arb_engine_core::CardForcedClose>>,
+    forced_jobs: Mutex<VecDeque<crate::CardForcedClose>>,
     shutdown: CancellationToken,
     task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -138,6 +136,10 @@ impl RepairCoordinator {
     }
 
     /// The background owner saves card cache and consumed configuration; Tick only mutates memory.
+    /// Persists dirty card state through the configured control port.
+    ///
+    /// # Errors
+    /// Returns the first persistence error.
     pub(crate) async fn persist_card_state(&self) -> Result<()> {
         let _persistence = self.card_persistence.lock().await;
         let Some(state) = &self.control_state else {
@@ -241,7 +243,7 @@ impl RepairCoordinator {
                 () = self.shutdown.cancelled() => return,
                 _ = interval.tick() => {
                     if let Err(error) = self.scan_once().await {
-                        tracing::warn!(%error, "independent pair repair scan failed; retrying on the next 333ms round");
+                        tracing::warn!(target: "arb_engine::repair_runtime", %error, "independent pair repair scan failed; retrying on the next 333ms round");
                     }
                 }
             }
@@ -256,7 +258,7 @@ impl RepairCoordinator {
                 () = self.shutdown.cancelled() => return,
                 _ = interval.tick() => {
                     if let Err(error) = self.persist_card_state().await {
-                        tracing::warn!(%error, "card persistence failed; retrying independently of order queries");
+                        tracing::warn!(target: "arb_engine::repair_runtime", %error, "card persistence failed; retrying independently of order queries");
                     }
                 }
             }
@@ -432,7 +434,7 @@ impl RepairCoordinator {
         Ok(())
     }
 
-    async fn execute_forced_close(&self, job: &mut arb_engine_core::CardForcedClose) -> Result<()> {
+    async fn execute_forced_close(&self, job: &mut crate::CardForcedClose) -> Result<()> {
         let h = &job.record.state.hedging;
         let (leg, role, label) = if job.leg == arb_domain::EpisodeLeg::Long {
             (&h.long, HedgingLegRole::Long, "long")
@@ -511,16 +513,16 @@ impl RepairCoordinator {
         self.trade_logs
             .emit_repair_result(&h.id, label, leg, &result);
         match result {
-            arb_engine_core::LegExecutionResult::Submitted(_)
-            | arb_engine_core::LegExecutionResult::SubmitFailed(
+            crate::LegExecutionResult::Submitted(_)
+            | crate::LegExecutionResult::SubmitFailed(
                 arb_ports::OrderExecutionError::Indeterminate { .. },
             ) => {
                 job.remaining = (job.remaining - requested).max(Decimal::ZERO);
             }
             // Compensation consumes each command once; it does not retry a rejected
             // chunk indefinitely or convert that rejection into a new global position target.
-            arb_engine_core::LegExecutionResult::SubmitFailed(_)
-            | arb_engine_core::LegExecutionResult::PreparationFailed(_) => {
+            crate::LegExecutionResult::SubmitFailed(_)
+            | crate::LegExecutionResult::PreparationFailed(_) => {
                 job.remaining = Decimal::ZERO;
             }
             _ => {}
@@ -570,7 +572,7 @@ impl RepairCoordinator {
                 self.trade_logs.complete_if_active(&id);
             }
             Err(error) => {
-                tracing::warn!(hedging = %id, %error, "pair repair inspection failed; retaining lock until the next 333ms round");
+                tracing::warn!(target: "arb_engine::repair_runtime", hedging = %id, %error, "pair repair inspection failed; retaining lock until the next 333ms round");
             }
         }
     }
@@ -589,7 +591,7 @@ impl RepairCoordinator {
                 None
             }
             Err(error) => {
-                tracing::warn!(hedging = %record.state.hedging.id, %error, "independent pair repair precheck failed");
+                tracing::warn!(target: "arb_engine::repair_runtime", hedging = %record.state.hedging.id, %error, "independent pair repair precheck failed");
                 None
             }
         }
@@ -690,7 +692,7 @@ impl RepairCoordinator {
                     }
                     continue;
                 }
-                let delay = arb_engine_core::card_order_check_delay(leg.venue, leg.market_type);
+                let delay = crate::card_order_check_delay(leg.venue, leg.market_type);
                 if pending.started_at.elapsed() < delay {
                     continue;
                 }
@@ -746,6 +748,7 @@ impl RepairCoordinator {
                             && self.absent_from_open_orders(&ports, leg, &pending).await
                         {
                             tracing::warn!(
+                                target: "arb_engine::repair_runtime",
                                 client_order_id = %pending.locator.client_order_id,
                                 instrument = %leg.instrument,
                                 "venue repeatedly reports no such order and lists none; settling it as a zero fill"
@@ -766,7 +769,7 @@ impl RepairCoordinator {
         &self,
         ports: &AccountExecutionPorts,
         leg: &HedgingLeg,
-        pending: &arb_engine_core::PendingOrder,
+        pending: &crate::PendingOrder,
     ) -> bool {
         let Some(recovery) = &ports.recovery else {
             return false;
@@ -836,7 +839,7 @@ impl RepairCoordinator {
 const ORDER_NOT_FOUND_CONFIRMATIONS: u32 = 2;
 
 /// The venue never accepted this request: a zero fill under the original identity.
-fn not_found_zero_fill(pending: &arb_engine_core::PendingOrder) -> arb_domain::OrderState {
+fn not_found_zero_fill(pending: &crate::PendingOrder) -> arb_domain::OrderState {
     arb_domain::OrderState {
         locator: pending.locator.clone(),
         venue_order_id: None,
@@ -884,24 +887,10 @@ fn repair_order_limit(
     bbo_order_quantity(size, minimum)
 }
 
-fn leg_account(leg: &HedgingLeg) -> AccountScope {
-    AccountScope {
-        venue: leg.venue,
-        account_id: leg.account_id.clone(),
-    }
-}
-
-fn pair_lock_key(leg: &HedgingLeg) -> arb_engine_core::PairLegLockKey {
-    arb_engine_core::PairLegLockKey::new(leg_account(leg), leg.market_type, leg.instrument.clone())
-}
-
-fn leg_pair(leg: &HedgingLeg) -> String {
-    market_pair(leg.venue, leg.market_type, &leg.instrument)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AccountExecutionPorts, OpeningBalancePolicy};
     use arb_domain::PositionKey;
     use arb_domain::{
         AccountBalance, BalanceKey, EpisodeLeg, Hedging, HedgingExecutionSettings,
@@ -910,7 +899,6 @@ mod tests {
         ReferenceData, RiskLimitSource, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, StoredHedging,
         SubmitOrder, TickType, TimeInForce, Venue,
     };
-    use arb_engine_core::{AccountExecutionPorts, OpeningBalancePolicy};
     use arb_ports::{OrderExecutionError, OrderExecutionPort, OrderPreparationPort};
     use async_trait::async_trait;
     use std::{
@@ -923,8 +911,8 @@ mod tests {
         Arc<TradeTraceLog>,
         mpsc::Receiver<Vec<arb_domain::NewOperatorLogRecord>>,
     ) {
-        let (_layer, emitter, receiver, _dropped) =
-            crate::log_runtime::OperatorLogCaptureLayer::new();
+        let (sender, receiver) = mpsc::channel(8);
+        let emitter = crate::OperatorLogEmitter::new(sender, Arc::default());
         (Arc::new(TradeTraceLog::new(emitter)), receiver)
     }
 
@@ -1326,7 +1314,7 @@ mod tests {
             .strategy_positions
             .pending_events()
             .await;
-        let restored = arb_engine_core::StrategyPositions::default();
+        let restored = crate::StrategyPositions::default();
         for event in &events {
             restored.replay(event).await;
         }
@@ -1584,7 +1572,7 @@ mod tests {
                 .instrument(&leg_pair(leg))
                 .await
                 .unwrap();
-            ports.supervisor = Some(Arc::new(arb_engine_core::AccountSupervisor::new(
+            ports.supervisor = Some(Arc::new(crate::AccountSupervisor::new(
                 arb_domain::AccountSnapshotRequest {
                     account: leg_account(leg),
                     instruments: vec![arb_domain::AccountInstrument {
@@ -1733,7 +1721,7 @@ mod tests {
                     .iter()
                     .all(|reset| reset.hedging == h.id && reset.quantity.is_zero())
             );
-            let restored = arb_engine_core::StrategyPositions::default();
+            let restored = crate::StrategyPositions::default();
             for event in &events {
                 restored.replay(event).await;
             }
@@ -2105,7 +2093,7 @@ mod tests {
                 .count(),
             2
         );
-        let restored = arb_engine_core::StrategyPositions::default();
+        let restored = crate::StrategyPositions::default();
         for event in &events {
             restored.replay(event).await;
         }
@@ -3710,7 +3698,7 @@ mod tests {
         coordinator.accounts.forced_closes.observe(&fill).await;
         coordinator.scan_once().await.unwrap();
         assert_eq!(port.orders.lock().await.len(), 1);
-        let replay = arb_engine_core::StrategyPositions::default();
+        let replay = crate::StrategyPositions::default();
         for event in positions.pending_events().await {
             assert!(
                 event.is_valid(),

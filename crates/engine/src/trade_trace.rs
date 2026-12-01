@@ -3,9 +3,9 @@
 //! 本模块只在一次下单执行返回后把结果组装成内存记录，并用一次 `try_send` 交给日志后台任务；
 //! 它不在 prepare/place 期间格式化或持久化日志，不等待队列/SQLite，也不改变订单与策略决策。
 
-use crate::{log_runtime::OperatorLogEmitter, runtime_support::unix_timestamp_ms};
+use crate::{LegExecutionResult, PairExecutionReport};
+use crate::{OperatorLogEmitter, unix_timestamp_ms};
 use arb_domain::{HedgingLeg, NewOperatorLogRecord, OperatorLogLevel};
-use arb_engine_core::{LegExecutionResult, PairExecutionReport};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use std::{
@@ -451,8 +451,8 @@ mod tests {
 
     #[test]
     fn normal_pair_is_enqueued_once_and_reuses_trace_for_followup_tranche() {
-        let (_layer, emitter, mut receiver, _dropped) =
-            crate::log_runtime::OperatorLogCaptureLayer::new();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let emitter = OperatorLogEmitter::new(sender, Arc::default());
         let logs = TradeTraceLog::new(emitter);
         let long = leg(Venue::Bybit, "bybit-main");
         let short = leg(Venue::Binance, "binance-main");

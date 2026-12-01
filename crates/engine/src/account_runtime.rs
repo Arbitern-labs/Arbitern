@@ -1057,36 +1057,7 @@ mod tests {
     use arb_ports::{AccountDataError, OrderExecutionError};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct EmptyInstrumentScope;
-
-    #[async_trait::async_trait]
-    impl AccountPipelineFactory for EmptyInstrumentScope {
-        async fn market_metadata_ready(&self, _: &RuntimeAccount) -> bool {
-            unreachable!()
-        }
-
-        async fn build_runtime(
-            &self,
-            _: &RuntimeAccount,
-        ) -> Result<AccountRuntimePorts, AccountDataError> {
-            unreachable!()
-        }
-
-        async fn runtime_instruments(
-            &self,
-            _: &RuntimeAccount,
-        ) -> Result<Vec<AccountInstrument>, AccountDataError> {
-            Ok(Vec::new())
-        }
-
-        async fn build_trading_execution(
-            &self,
-            _: &RuntimeAccount,
-            _: &[String],
-        ) -> Result<Option<arb_ports::venue_module::ExecutionPorts>, AccountDataError> {
-            unreachable!()
-        }
-    }
+    use crate::test_support::EmptyInstrumentScope;
 
     #[tokio::test]
     async fn projects_supervisor_health_without_exposing_adapter_details() {

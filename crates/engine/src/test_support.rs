@@ -1,13 +1,13 @@
-//! 共享离线交易夹具：用明确归属的订单成交建立卡片初始仓位。
+//! 共享离线交易夹具，建立已归属的卡片仓位并提供空账户产品范围。
 //!
 //! 输入是测试卡片、方向和目标数量，输出仅内存的订单/成交投影；账户快照由测试另行提供，
-//! 不把账户变动自动归属给卡片，不连接交易所、不写数据库或控制生产生命周期。
+//! 空产品工厂仅供离线账户运行时使用。交易所连接、存储与生产任务由调用方装配。
 
+use crate::{AccountMirror, execution_client_order_id, unix_timestamp_ns};
 use arb_domain::{
     AccountFact, AccountOrderCause, AccountScope, EpisodeLeg, Hedging, LiquidityRole,
     OrderIntentFact, OrderOwnership, OrderSide, PositionSide, TimeInForce, TradeFill,
 };
-use arb_engine_core::AccountMirror;
 use rust_decimal::Decimal;
 
 pub(crate) async fn seed_owned_position(
@@ -36,7 +36,7 @@ pub(crate) async fn seed_owned_position(
     if delta.is_zero() {
         return;
     }
-    let client = crate::runtime_support::execution_client_order_id().unwrap();
+    let client = execution_client_order_id().unwrap();
     let account = AccountScope {
         venue: leg.venue,
         account_id: leg.account_id.clone(),
@@ -46,7 +46,7 @@ pub(crate) async fn seed_owned_position(
     } else {
         OrderSide::Sell
     };
-    let now = crate::runtime_support::unix_timestamp_ns().unwrap();
+    let now = unix_timestamp_ns().unwrap();
     accounts
         .strategy_positions
         .register(
@@ -102,4 +102,40 @@ pub(crate) async fn seed_owned_position(
             source: "attributed-test-fill".into(),
         }))
         .await;
+}
+
+// Offline tests never connect to venues through this factory.
+use arb_domain::AccountInstrument;
+use arb_ports::account_repository::RuntimeAccount;
+use arb_ports::{AccountDataError, AccountPipelineFactory, AccountRuntimePorts};
+
+pub(crate) struct EmptyInstrumentScope;
+
+#[async_trait::async_trait]
+impl AccountPipelineFactory for EmptyInstrumentScope {
+    async fn market_metadata_ready(&self, _: &RuntimeAccount) -> bool {
+        unreachable!()
+    }
+
+    async fn build_runtime(
+        &self,
+        _: &RuntimeAccount,
+    ) -> Result<AccountRuntimePorts, AccountDataError> {
+        unreachable!()
+    }
+
+    async fn runtime_instruments(
+        &self,
+        _: &RuntimeAccount,
+    ) -> Result<Vec<AccountInstrument>, AccountDataError> {
+        Ok(Vec::new())
+    }
+
+    async fn build_trading_execution(
+        &self,
+        _: &RuntimeAccount,
+        _: &[String],
+    ) -> Result<Option<arb_ports::venue_module::ExecutionPorts>, AccountDataError> {
+        unreachable!()
+    }
 }

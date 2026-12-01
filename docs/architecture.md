@@ -49,9 +49,9 @@ Registry 註冊精確的賬戶與產品路由。範圍變更時先停止舊 Supe
 
 ## 正常 Tick
 
-每個 Hedging Worker 訂閱兩腿行情 Watch。兩腿更新後讀取內存快照，按 source time、BBO、賬戶狀態、風險和當前信號取得精確兩腿組合鎖；Tick→place 不讀 ControlStatePort、SQLite 或日誌隊列，也不創建修復任務。SF/FF/FS/SS、FR/SR 的數量規劃在 Engine 分開實現，SF/SS 的 AB/pre-trade 與 Gate/Bitget 產品 pre-trade 通過共享執行端口進入原生 Adapter。
+Engine 的 `HedgingRuntime` 管理每張卡片的 Worker，訂閱兩腿行情 Watch。兩腿更新後讀取內存快照，按 source time、BBO、賬戶狀態、風險和當前信號取得精確兩腿組合鎖；Tick→place 不讀 ControlStatePort、SQLite 或日誌隊列，也不創建修復任務。SF/FF/FS/SS、FR/SR 的數量規劃在 Engine 分開實現，SF/SS 的 AB/pre-trade 與 Gate/Bitget 產品 pre-trade 通過共享執行端口進入原生 Adapter。
 
-舊雙腿 `Ready` 總 gate、Episode 放行、`single_round` 目標鎖存、固定目標/網格/Formula 自動交易和週期正常下單不屬於當前架構。執行 Future 返回後釋放組合鎖，日誌和控制面只消費後續內存/賬本事實。
+舊雙腿 `Ready` 總 gate、Episode 放行、`single_round` 目標鎖存、固定目標/網格/Formula 自動交易和週期正常下單不屬於當前架構。正常雙腿執行 Future 返回後，在組合鎖內非阻塞投遞一次結果日誌，再結束評估並釋鎖。控制面讀取內存診斷與賬本事實。
 
 ## 賬戶、修復和卡片
 
@@ -67,7 +67,7 @@ AccountMirror 保存精確賬戶產品的權威倉位、餘額、風險、訂單
 
 ## 生命週期與維護例外
 
-Engine 實作 Episode 結算與對賬、價差歷史採集、穩定幣匯率刷新和品種交易狀態巡檢。
+Engine 實作 Hedging、333ms 修復與卡片人工全平、Episode 結算與對賬、價差歷史採集、穩定幣匯率刷新和品種交易狀態巡檢。Apps 注入控制狀態 Port、訂閱協調器和有界日誌發送端，並驅動恢復和停機。
 Apps 注入共享 Store、既有 Ports 和取消訊號，持有任務句柄並等待退出。Episode Settler
 先啓動，Reconciler 在執行註冊表就緒後加入。Application 先恢復控制面監控，再啓動匯率刷新，
 恢復交易 Worker，啓動價差歷史與診斷，最後綁定 HTTP。清理未完成時跳過交易 Worker 恢復。
@@ -85,7 +85,7 @@ Domain 的 CardOptions/CardCheckpoint/CardProfit 保存配置和控制值；Cont
 
 Binance Spot、Bybit Spot 與 Bybit Futures 共用無狀態協議配置的 WS RPC 傳輸實現，但每個產品實例擁有自己的連接、認證、隊列、重連和生命週期；不會共享交易運行狀態。發送後斷線返回不確定結果，不在傳輸層自動重放。Hyperliquid Adapter 每次提交讀取實時 mids，再應用 10% IOC 保護價；不把策略時刻 BBO 作爲重調的永久基準。
 
-LIQ/ADL 的源 Fill、卡片分配與補償命令分別由 Domain 事實、Engine 內存規劃和 Apps 掃描器承載。真實分配寫入不可變賬本並進入 Episode 審計；補償不從 Tick 發起。卡片後臺持久化與查詢掃描並行，二者在同一所有者取消後 join，慢 SQLite 不延遲查單。
+LIQ/ADL 的源 Fill、卡片分配與補償命令分別由 Domain 事實、Engine 內存規劃和 Engine 的獨立修復掃描器承載。真實分配寫入不可變賬本並進入 Episode 審計；補償不從 Tick 發起。卡片後臺持久化與查詢掃描並行，二者在同一所有者取消後 join，慢 SQLite 不延遲查單。
 
 全局風險使用獨立 ControlState 配置，Engine 在內存緩存跨卡成本並統一計算有效閾值。Engine 的 `CardFundingRuntime` 擁有整點快照、重試與估算收益投影，經 `FundingQuotePort` 取得歷史 rate/mark。Apps 的 Port 實現複用既有 Pipeline 工廠執行一次性查詢，MarketDataAdapter 負責歷史響應解析。資金費快照和估算收益屬於可清理投影，真實資金費賬本不使用這些估值。Application 在清庫前 join 估算任務。
 

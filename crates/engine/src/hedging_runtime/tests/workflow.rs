@@ -5,14 +5,14 @@
 //! 凭据发现、HTTP 服务或真实历史端点；mock ACK 不能替代权威仓位回报。
 
 use super::*;
-use crate::account_verifier::AccountVerifier;
+use crate::AccountRuntimeSystem;
+use crate::test_support::EmptyInstrumentScope;
+use crate::{EpisodeProjector, PairCatalogStore};
 use arb_domain::{
     AccountBalance, AccountEvent, AccountOrderCause, AccountOrderKey, AccountOrderUpdate,
     BalanceKey, ExecutionHistoryPage, ExecutionHistoryQuery, FundingPayment, LiquidityRole,
     OrderStatus, TradeFill,
 };
-use arb_engine_core::AccountRuntimeSystem;
-use arb_engine_core::{EpisodeProjector, PairCatalogStore};
 use arb_ports::{AccountDataError, AccountEventSink, ExecutionHistoryPort};
 use std::{
     future::Future,
@@ -295,7 +295,7 @@ impl Workflow {
         ));
         // Start the real fact consumer, but never register real accounts with its manager.
         let account_system = AccountRuntimeSystem::start(
-            Arc::new(AccountVerifier::new(markets.clone())),
+            Arc::new(EmptyInstrumentScope),
             state.clone(),
             projector,
             exchange_events.clone(),

@@ -8,16 +8,14 @@
 //! 异常停单、停用与风险强减有独立顺序。
 
 use super::*;
+use crate::{AccountExecutionPorts, OpeningBalancePolicy};
+use crate::{ExchangeEventHub, MarketChangeHub, MarketStore, RuntimeHedgingStore, TickStore};
 use arb_domain::{
     AccountBalance, BalanceKey, HedgingExecutionSettings, HedgingNotionalExecutionSettings,
     HedgingRecord, OrderAcknowledgement, ReferenceData, StoredHedging, SubmitOrder,
 };
-use arb_engine_core::{AccountExecutionPorts, OpeningBalancePolicy};
-use arb_engine_core::{
-    ExchangeEventHub, MarketChangeHub, MarketStore, RuntimeHedgingStore, TickStore,
-};
 use arb_ports::venue_module::{
-    AccountFactoryContext, ExecutionContext, ExecutionPurpose, VenueCredentials,
+    AccountFactoryContext, ExecutionContext, ExecutionPurpose, VenueCredentials, VenueModule,
 };
 use arb_ports::{OrderExecutionError, OrderExecutionPort, OrderPreparationPort};
 use async_trait::async_trait;
@@ -1255,7 +1253,10 @@ async fn crossex_cash_lookup_uses_adapter_namespace_and_never_another_wallet() {
     };
     let accounts = AccountMirror::new(mpsc::channel(8).0);
     // Only the pure identity mapping is called; fixture credentials stay offline.
-    let preparation = crate::venue_registry::product_module(leg.venue, leg.market_type)
+    let preparation = adapter_gate::CROSS_EX_MODULE
+        .products()
+        .iter()
+        .find(|product| product.venue() == leg.venue && product.market_type() == leg.market_type)
         .unwrap()
         .execution(
             &VenueCredentials::new([
@@ -1699,8 +1700,7 @@ async fn slow_mode_groups_ss_with_sf_ff_and_keeps_fs_fr_timing() {
         record.state.hedging.long.market_type = long;
         record.state.hedging.short.market_type = short;
         record.execution.mode = arb_domain::TradingMode::Slow;
-        fixture.runtime.card.lock().await.trading_mode =
-            arb_engine_core::TradingModeState::default();
+        fixture.runtime.card.lock().await.trading_mode = crate::TradingModeState::default();
         assert!(!fixture.worker.mode_signal_ready(&record, 0).await);
         assert!(
             !fixture
@@ -2142,7 +2142,7 @@ async fn stopped_card_cannot_submit_a_remembered_ab_peer_after_late_confirmation
     {
         let mut card = fixture.runtime.card.lock().await;
         card.stopped = true;
-        card.ab_pending = Some(arb_engine_core::CardAbPending {
+        card.ab_pending = Some(crate::CardAbPending {
             leg: arb_domain::EpisodeLeg::Short,
             opening: true,
             quantity: Decimal::ONE,
@@ -3121,7 +3121,7 @@ async fn blocked_ab_back_leg_does_not_preempt_stop_loss() {
         record.execution.notional = Some(notional(5));
         record.execution.stop_loss = Some(Decimal::from(-1_000));
     }
-    fixture.runtime.card.lock().await.ab_pending = Some(arb_engine_core::CardAbPending {
+    fixture.runtime.card.lock().await.ab_pending = Some(crate::CardAbPending {
         leg: arb_domain::EpisodeLeg::Short,
         opening: true,
         quantity: Decimal::new(121, 2),

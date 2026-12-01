@@ -1,48 +1,17 @@
 //! 将正常执行与人工清仓的类型化执行结果投影为控制台只读提示。
 //!
-//! 执行 Future 返回后保存脱敏的交易所错误并暂停自动交易；交易所资金拒绝与开仓前余额/保证金
-//! 不足改为停用卡片（重新启用即恢复）。最小开仓量阻塞和真实单腿分账只投影为提示。
-//! 本模块不查询交易所、不维护资金、不持久化日志，也不限制显式清仓。
+//! 输入为内存中的 Tick 观测、卡片停用原因和两腿分账，输出诊断码与提示。
+//! 执行拒绝记录、资金门禁和人工清仓由调用方处理。
 
 use super::HedgingTickObservation;
-use arb_domain::HedgingLeg;
-use arb_engine_core::{LegExecutionResult, PlanBlockReason, RuntimeHedgingStore, common_lot_step};
-use arb_ports::OrderExecutionError;
+use crate::{PlanBlockReason, common_lot_step, execution_result_label as result_label};
 use rust_decimal::Decimal;
 use serde::Serialize;
-use std::borrow::Cow;
 
 #[derive(Debug, Serialize)]
-pub(crate) struct HedgingExecutionDiagnostic {
-    pub(crate) code: &'static str,
-    pub(crate) message: String,
-}
-
-/// Records definitive execution failures on the in-memory card after all leg futures return.
-/// This never queries an exchange or persistence port; successful and blocked results leave an
-/// earlier exchange error visible until an explicit operator action clears it.
-pub(crate) async fn record_execution_errors(
-    runtime: &RuntimeHedgingStore,
-    id: &str,
-    results: &[(&HedgingLeg, &LegExecutionResult)],
-) {
-    let Some(message) = format_execution_errors(results) else {
-        return;
-    };
-    let funds = results.iter().any(|(_, result)| {
-        matches!(
-            result,
-            LegExecutionResult::PreparationFailed(OrderExecutionError::InsufficientFunds { .. })
-                | LegExecutionResult::SubmitFailed(OrderExecutionError::InsufficientFunds { .. })
-        )
-    });
-    if funds && runtime.pause_for_funds(id, message.clone()).await {
-        return;
-    }
-    let card = runtime.card(id).await;
-    let mut card = card.lock().await;
-    card.execution_error = Some(message);
-    card.stopped = true;
+pub struct HedgingExecutionDiagnostic {
+    pub code: &'static str,
+    pub message: String,
 }
 
 /// 资金不足停用的卡片：保留原因并说明恢复方式。
@@ -51,34 +20,6 @@ pub(super) fn funds_paused_diagnostic(message: &str) -> HedgingExecutionDiagnost
         code: "funds-paused",
         message: format!("{message}已停用卡片，补足资金后重新启用即可恢复。"),
     }
-}
-
-fn format_execution_errors(results: &[(&HedgingLeg, &LegExecutionResult)]) -> Option<String> {
-    let errors: Vec<_> = results
-        .iter()
-        .filter_map(|(leg, result)| match result {
-            LegExecutionResult::PreparationFailed(error)
-            | LegExecutionResult::SubmitFailed(error) => {
-                Some(format_leg_execution_error(leg, error))
-            }
-            LegExecutionResult::Noop
-            | LegExecutionResult::Blocked(_)
-            | LegExecutionResult::Submitted(_) => None,
-        })
-        .collect();
-    (!errors.is_empty()).then(|| errors.join("；"))
-}
-
-fn format_leg_execution_error(leg: &HedgingLeg, error: &OrderExecutionError) -> String {
-    let detail = match error {
-        OrderExecutionError::InsufficientFunds { code, message }
-        | OrderExecutionError::Rejected { code, message, .. } => format!(
-            "{}（code {code}）",
-            arb_engine_core::account_runtime_error(message)
-        ),
-        _ => arb_engine_core::account_runtime_error(&error.to_string()),
-    };
-    format!("{:?} {}：{detail}", leg.venue, leg.instrument)
 }
 
 impl HedgingTickObservation {
@@ -320,7 +261,8 @@ pub(super) fn single_leg_position_diagnostic(
 }
 
 /// Strategy card hint for a leg whose product stopped trading, with the venue's native status.
-pub(crate) fn halted_instrument_diagnostic(role: &str, status: &str) -> HedgingExecutionDiagnostic {
+#[must_use]
+pub fn halted_instrument_diagnostic(role: &str, status: &str) -> HedgingExecutionDiagnostic {
     HedgingExecutionDiagnostic {
         code: "instrument-halted",
         message: format!(
@@ -332,7 +274,8 @@ pub(crate) fn halted_instrument_diagnostic(role: &str, status: &str) -> HedgingE
 }
 
 /// 腿所在账户同步降级时的卡片诊断；`detail` 已是脱敏后的账户运行时说明。
-pub(crate) fn degraded_account_diagnostic(role: &str, detail: &str) -> HedgingExecutionDiagnostic {
+#[must_use]
+pub fn degraded_account_diagnostic(role: &str, detail: &str) -> HedgingExecutionDiagnostic {
     HedgingExecutionDiagnostic {
         code: "account-sync-degraded",
         message: format!(
@@ -348,25 +291,6 @@ fn leg_label(role: &str) -> &'static str {
     } else {
         "B 做空腿"
     }
-}
-
-pub(crate) fn result_label(result: &str) -> Cow<'static, str> {
-    Cow::Borrowed(match result {
-        "submitted" => "已提交",
-        "preparation-failed" => "下单准备失败",
-        "submit-failed" => "提交失败或结果待确认",
-        "margin-insufficient" => "可用保证金不足，未开仓",
-        "margin-unavailable" => "可用保证金尚未更新，暂不开仓",
-        "peer-unavailable" => "另一腿无法开仓，本腿也未开仓",
-        "insufficient-account-position" => "账户可平仓位不足，本卡片分账待核验",
-        "position-direction-mismatch" => "账户仓位方向与本腿不匹配",
-        "hedge-mode-required" => "账户持仓模式不支持本腿，请核对交易所账户模式",
-        "stale-quote" => "盘口已过期，等待有效盘口",
-        "plan-noop" => "目标未达成，本批受最小数量/金额或只减仓限制",
-        "noop" => "无需下单",
-        // 其余均为 PlanBlockReason::code()，保留具体拦截码便于对照交易日志。
-        code => return Cow::Owned(format!("未通过执行检查（{code}）")),
-    })
 }
 
 #[cfg(test)]
@@ -443,77 +367,6 @@ mod tests {
             }
             .diagnostic()
             .is_none()
-        );
-    }
-
-    #[test]
-    fn formats_native_rejection_details_for_each_failed_leg_and_redacts_queries() {
-        let long = HedgingLeg {
-            venue: arb_domain::Venue::Binance,
-            market_type: arb_domain::MarketType::UsdmFutures,
-            instrument: "BTCUSDT".into(),
-            account_id: "fixture".into(),
-        };
-        let short = HedgingLeg {
-            venue: arb_domain::Venue::Okx,
-            market_type: arb_domain::MarketType::Swap,
-            instrument: "BTC-USDT-SWAP".into(),
-            account_id: "fixture".into(),
-        };
-        let insufficient = LegExecutionResult::SubmitFailed(
-            OrderExecutionError::insufficient_funds("-2019", "Margin is insufficient"),
-        );
-        let rejected = LegExecutionResult::PreparationFailed(OrderExecutionError::Rejected {
-            status: 400,
-            code: "51008".into(),
-            message: "Order failed: signature=private-value&api_key=another-secret".into(),
-        });
-        let message =
-            format_execution_errors(&[(&long, &insufficient), (&short, &rejected)]).unwrap();
-        assert!(message.contains("Binance BTCUSDT：Margin is insufficient（code -2019）"));
-        assert!(message.contains("Okx BTC-USDT-SWAP"));
-        assert!(message.contains("code 51008"));
-        assert!(message.contains("signature=[REDACTED]"));
-        assert!(message.contains("api_key=[REDACTED]"));
-        assert!(!message.contains("private-value"));
-        assert!(!message.contains("another-secret"));
-    }
-
-    #[tokio::test]
-    async fn records_failures_on_the_card_and_does_not_clear_them_on_noop() {
-        let runtime = RuntimeHedgingStore::default();
-        let leg = HedgingLeg {
-            venue: arb_domain::Venue::Binance,
-            market_type: arb_domain::MarketType::UsdmFutures,
-            instrument: "BTCUSDT".into(),
-            account_id: "fixture".into(),
-        };
-        let failed = LegExecutionResult::SubmitFailed(OrderExecutionError::insufficient_funds(
-            "-2019",
-            "Margin is insufficient",
-        ));
-        record_execution_errors(&runtime, "fixture", &[(&leg, &failed)]).await;
-
-        let card = runtime.card("fixture").await;
-        {
-            let mut card = card.lock().await;
-            assert!(card.stopped);
-            assert!(
-                card.execution_error
-                    .as_deref()
-                    .is_some_and(|message| message.contains("code -2019"))
-            );
-            card.stopped = false;
-        }
-
-        let noop = LegExecutionResult::Noop;
-        record_execution_errors(&runtime, "fixture", &[(&leg, &noop)]).await;
-        let card = card.lock().await;
-        assert!(!card.stopped);
-        assert!(
-            card.execution_error
-                .as_deref()
-                .is_some_and(|message| message.contains("code -2019"))
         );
     }
 

@@ -34,7 +34,7 @@ use arb_domain::{
 async fn halted_leg_diagnostic(
     state: &ControlApiState,
     record: &HedgingRecord,
-) -> Option<crate::hedging_runtime::HedgingExecutionDiagnostic> {
+) -> Option<arb_engine_core::hedging_runtime::HedgingExecutionDiagnostic> {
     for (role, leg) in [
         ("long", &record.state.hedging.long),
         ("short", &record.state.hedging.short),
@@ -45,10 +45,12 @@ async fn halted_leg_diagnostic(
             .await
             && metadata.trading_status == InstrumentTradingStatus::Halted
         {
-            return Some(crate::hedging_runtime::halted_instrument_diagnostic(
-                role,
-                &metadata.status,
-            ));
+            return Some(
+                arb_engine_core::hedging_runtime::halted_instrument_diagnostic(
+                    role,
+                    &metadata.status,
+                ),
+            );
         }
     }
     None
@@ -59,7 +61,7 @@ async fn halted_leg_diagnostic(
 async fn degraded_account_diagnostic(
     state: &ControlApiState,
     record: &HedgingRecord,
-) -> Option<crate::hedging_runtime::HedgingExecutionDiagnostic> {
+) -> Option<arb_engine_core::hedging_runtime::HedgingExecutionDiagnostic> {
     for (role, leg) in [
         ("long", &record.state.hedging.long),
         ("short", &record.state.hedging.short),
@@ -75,9 +77,9 @@ async fn degraded_account_diagnostic(
             .await
             .and_then(|status| status.degraded_message().map(str::to_owned))
         {
-            return Some(crate::hedging_runtime::degraded_account_diagnostic(
-                role, &message,
-            ));
+            return Some(
+                arb_engine_core::hedging_runtime::degraded_account_diagnostic(role, &message),
+            );
         }
     }
     None
@@ -2099,7 +2101,7 @@ pub(super) struct HedgingReadView {
     runtime_state: serde_json::Value,
     futures_ratio: Option<FuturesRatioReadView>,
     name: String,
-    execution_diagnostic: Option<crate::hedging_runtime::HedgingExecutionDiagnostic>,
+    execution_diagnostic: Option<arb_engine_core::hedging_runtime::HedgingExecutionDiagnostic>,
     hedging: ArbiternHedgingWire,
     execution: HedgingExecutionView,
     episode_count: u64,

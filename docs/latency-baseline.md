@@ -5,7 +5,7 @@
 命令（release，手動運行）：
 
 ```bash
-cargo test --release -p arb-engine --bins benchmark_tick_to_trade_paper_pair -- --ignored --nocapture
+cargo test --release -p arb-engine-core --lib benchmark_tick_to_trade_paper_pair -- --ignored --nocapture
 ```
 
 該測試在內存中走完整的 Watch 喚醒 → 普通信號 → 組合鎖 → 規劃 → 模擬 place，不訪問網絡；OKX BTC-USDT-SWAP 多 + Binance BTCUSDT 空，100 個樣本。

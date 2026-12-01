@@ -20,7 +20,9 @@ mod card_rebalance;
 mod episode;
 mod episode_runtime;
 mod exchange_event;
+mod execution_helpers;
 mod futures_ratio;
+pub mod hedging_runtime;
 mod hedging_strategy;
 mod instrument_status_runtime;
 mod ledger;
@@ -29,6 +31,7 @@ mod market_frame_consumer;
 mod market_ingestor;
 mod market_store;
 mod notification;
+mod operator_log_emitter;
 mod opportunity;
 mod order_confirmation;
 mod pair_catalog;
@@ -37,6 +40,7 @@ mod pair_execution;
 mod pair_strategy;
 mod position_convergence;
 mod position_ladder;
+mod repair_runtime;
 mod runtime_hedging;
 mod runtime_support;
 mod spread_history;
@@ -46,8 +50,11 @@ mod stable_fx;
 mod stable_fx_runtime;
 mod strategy_positions;
 mod subscription_registry;
+#[cfg(test)]
+mod test_support;
 mod threshold_notification;
 mod tick_store;
+mod trade_trace;
 mod trading_mode;
 
 pub use access_token::{
@@ -92,6 +99,11 @@ pub use episode::{
 };
 pub use episode_runtime::{EpisodeRuntime, RoundStop};
 pub use exchange_event::{EXCHANGE_ALERT_COOLDOWN_MS, ExchangeEventHub};
+pub use execution_helpers::execution_client_order_id;
+pub(crate) use execution_helpers::{
+    execution_result_label, hedging_account_scope, hedging_pair, hedging_pair_id,
+    pair_leg_lock_key, record_execution_errors,
+};
 pub use futures_ratio::{
     FuturesRatioBatchInput, FuturesRatioQuotes, RatioQuantityRange, futures_ratio_amount_input,
     futures_ratio_close_batch, futures_ratio_open_batch, futures_ratio_order_quantities,
@@ -114,6 +126,7 @@ pub use market_frame_consumer::consume_ticks;
 pub use market_ingestor::MarketIngestor;
 pub use market_store::{HISTORICAL_RATE_SERIES_LIMIT, KLINE_SERIES_LIMIT, MarketKey, MarketStore};
 pub use notification::{NotificationSendReport, NotificationService, NotificationServiceError};
+pub use operator_log_emitter::{LOG_BATCH_SIZE, OperatorLogEmitter};
 pub use opportunity::{
     FormulaMetricValue, FormulaMetrics, OpportunityFormulaValues, OpportunityFormulas,
     arbitern_evaluation_error,
