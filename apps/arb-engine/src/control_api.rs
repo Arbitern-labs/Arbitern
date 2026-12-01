@@ -11,12 +11,11 @@ use crate::{
     },
     auth::AuthService,
     config::{FixedPairStrategyDescriptor, RegisteredBboMarket, StrategyMarketDescriptor},
-    diagnostic_journal::RunningDiagnosticJournal,
     dynamic_config::MarketConfigSnapshot,
     hedging_runtime::HedgingRuntime,
-    log_runtime::OperatorLogEmitter,
     market_pipeline_runtime::MarketPipelineManager,
     runtime_support::{now_rfc3339, random_resource_id, timestamp_ns_rfc3339, unix_timestamp_ns},
+    trading_reset_cleanup::TradingResetCleanup,
 };
 use anyhow::{Context, Result};
 use arb_domain::{
@@ -44,15 +43,13 @@ use arb_engine_core::{
     FormulaLegInput, FormulaMetricValue, FormulaMetrics, FormulaRuntimeInput, LedgerService,
     MarketChangeHub, MarketKey, MarketStore, NotificationService, NotificationServiceError,
     OpportunityFormulas, PairCatalogStore, PairStrategySpec, PairStrategyState, PairStrategyWorker,
-    PairTradeDirection, RunningStableFx, RuntimeHedgingStore, SpreadHistoryRuntime, StableFxStore,
-    TickStore, arbitern_evaluation_error, build_formula_context, start_stable_fx_refresh,
+    PairTradeDirection, TickStore, arbitern_evaluation_error, build_formula_context,
 };
 use arb_ports::{
     AccountDataError, AccountRepositoryPort, AuthFailure, AuthPort, AuthenticatedSession,
     ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort, LoginSession,
     NotificationDeliveryError, NotificationStatePort, OperatorLogStatePort, OperatorStateError,
-    PersistedLedgerEvent, PersistencePort, SpreadHistoryError, SpreadHistoryPort,
-    SubscriptionCoordinator,
+    PersistedLedgerEvent, SpreadHistoryError, SpreadHistoryPort, SubscriptionCoordinator,
     account_repository::{AccountSecrets, AccountVerificationStatus, AccountView, NewAccount},
 };
 use axum::{
@@ -274,8 +271,7 @@ const CONTROL_RECORD_LIMIT: u32 = 200;
 #[derive(Clone)]
 /// Handler 共享的只读/服务句柄集合；所有可变业务状态仍由各自的 Engine 服务串行化。
 struct ControlApiState {
-    trading_reset: Arc<crate::trading_reset::TradingReset>,
-    subscriptions: Arc<dyn SubscriptionCoordinator>,
+    reset_cleanup: Arc<TradingResetCleanup>,
     auth: Arc<dyn AuthPort>,
     auth_required: bool,
     projection: Arc<ControlProjection>,
@@ -305,22 +301,16 @@ struct ControlApiState {
     ui_preferences: Arc<UiPreferences>,
 }
 
-/// 控制面启动后的生命周期句柄。`join` 按投影、HTTP 服务、运行时的依赖顺序等待，
-/// 让优雅退出先停止入口，再回收动态 Worker。
+/// 控制面启动后的生命周期句柄；共享取消后依次等待投影、HTTP 服务与监控投影。
 pub(crate) struct RunningControlApi {
     pub(crate) address: SocketAddr,
     server_task: JoinHandle<Result<()>>,
     projection_task: Option<JoinHandle<()>>,
     opportunity_runtime: Arc<OpportunityRuntime>,
-    hedging_runtime: Arc<HedgingRuntime>,
-    spread_history_runtime: SpreadHistoryRuntime,
-    stable_fx: RunningStableFx,
-    diagnostic_journal: RunningDiagnosticJournal,
 }
 
 /// 应用入口注入的边界依赖。该结构只做装配，不持有额外的控制面业务缓存。
 pub(crate) struct ControlApiDependencies {
-    pub(crate) trading_reset: Arc<crate::trading_reset::TradingReset>,
     pub(crate) accounts: Arc<dyn AccountRepositoryPort>,
     pub(crate) control_directory: PathBuf,
     pub(crate) verifier: Arc<AccountVerifier>,
@@ -335,7 +325,7 @@ pub(crate) struct ControlApiDependencies {
     pub(crate) market_store: Arc<MarketStore>,
     pub(crate) account_mirror: Arc<AccountMirror>,
     pub(crate) account_execution: Arc<AccountExecutionRegistry>,
-    pub(crate) persistence: Arc<dyn PersistencePort>,
+    pub(crate) ledger: LedgerService,
     pub(crate) control_state: Arc<dyn ControlStatePort>,
     pub(crate) episode_state: Arc<dyn EpisodeStatePort>,
     pub(crate) notification_state: Arc<dyn NotificationStatePort>,
@@ -344,8 +334,6 @@ pub(crate) struct ControlApiDependencies {
     pub(crate) notification_service: Arc<NotificationService>,
     pub(crate) access_tokens: Arc<AccessTokenService>,
     pub(crate) exchange_events: Arc<ExchangeEventHub>,
-    pub(crate) runtime_hedgings: Arc<RuntimeHedgingStore>,
-    pub(crate) operator_log_emitter: OperatorLogEmitter,
 }
 
 impl RunningControlApi {
@@ -357,64 +345,40 @@ impl RunningControlApi {
             .await
             .context("control API task panicked")??;
         self.opportunity_runtime.join().await;
-        self.hedging_runtime.join().await;
-        self.spread_history_runtime.join().await;
-        self.stable_fx.join().await;
-        self.diagnostic_journal.join().await;
         Ok(())
     }
 }
 
-#[allow(clippy::too_many_lines)]
-pub(crate) async fn start_control_api(
+pub(crate) struct ControlApiMonitoring {
+    projection: Arc<ControlProjection>,
+    opportunity_runtime: Arc<OpportunityRuntime>,
+    projection_task: Option<JoinHandle<()>>,
+}
+
+/// Restore monitoring and start its projection before Apps start the trading workers.
+pub(crate) async fn restore_control_monitoring(
     descriptor: Option<FixedPairStrategyDescriptor>,
     strategy_state: Option<watch::Receiver<PairStrategyState>>,
     fixed_strategy_shutdown: CancellationToken,
-    dependencies: ControlApiDependencies,
-    shutdown: CancellationToken,
-) -> Result<RunningControlApi> {
-    // 先恢复控制状态和长期运行时，再绑定 HTTP 端口；关闭沿共享取消信号传播，join 回收任务。
-    // 下单延迟只读执行路由的内存样本，无采样任务，也不在启动或查询时请求交易所。
-    let ControlApiDependencies {
-        trading_reset,
-        accounts,
-        control_directory,
-        verifier,
-        account_runtimes,
-        tick_store,
-        market_changes,
-        market_config,
-        pair_catalog,
-        market_stats,
-        market_pipelines,
-        subscriptions,
-        market_store,
-        account_mirror,
-        account_execution,
-        persistence,
-        control_state,
-        episode_state,
-        notification_state,
-        operator_logs,
-        spread_history,
-        notification_service,
-        access_tokens,
-        exchange_events,
-        runtime_hedgings,
-        operator_log_emitter,
-    } = dependencies;
+    dependencies: &ControlApiDependencies,
+    shutdown: &CancellationToken,
+) -> Result<ControlApiMonitoring> {
     let initial_opportunity_id = descriptor
         .as_ref()
         .map(|descriptor| descriptor.opportunity_id.clone());
-    let projection = Arc::new(ControlProjection::new(accounts.account_count().await));
+    let projection = Arc::new(ControlProjection::new(
+        dependencies.accounts.account_count().await,
+    ));
     projection
         .set_operator_resource_counts(
-            notification_service
+            dependencies
+                .notification_service
                 .list()
                 .await
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?
                 .len(),
-            access_tokens
+            dependencies
+                .access_tokens
                 .list()
                 .await
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?
@@ -423,14 +387,14 @@ pub(crate) async fn start_control_api(
         .await;
     let opportunity_runtime = Arc::new(OpportunityRuntime::new(
         Arc::clone(&projection),
-        Arc::clone(&tick_store),
-        Arc::clone(&market_changes),
-        market_config,
-        Arc::clone(&pair_catalog),
-        Arc::clone(&subscriptions),
+        Arc::clone(&dependencies.tick_store),
+        Arc::clone(&dependencies.market_changes),
+        Arc::clone(&dependencies.market_config),
+        Arc::clone(&dependencies.pair_catalog),
+        Arc::clone(&dependencies.subscriptions),
         initial_opportunity_id,
         fixed_strategy_shutdown.clone(),
-        Arc::clone(&control_state),
+        Arc::clone(&dependencies.control_state),
         shutdown.clone(),
     ));
     opportunity_runtime
@@ -453,51 +417,49 @@ pub(crate) async fn start_control_api(
                 }
             })
         });
-    let hl_reverse = env::var("ARB_HL_CLOSE_ALLOW_REVERSE_POSITION")
-        .unwrap_or_else(|_| "false".into())
-        .parse::<bool>()
-        .context("ARB_HL_CLOSE_ALLOW_REVERSE_POSITION must be true or false")?;
-    runtime_hedgings
-        .hl_close_allow_reverse_position
-        .store(hl_reverse, Ordering::Relaxed);
-    // 稳定币汇率只读目录与 TickStore，每秒刷新内存快照；Tick 热路径只读取该快照。
-    let fx = Arc::new(StableFxStore::new());
-    let stable_fx = start_stable_fx_refresh(
-        Arc::clone(&pair_catalog),
-        Arc::clone(&tick_store),
-        Arc::clone(&fx),
-        shutdown.clone(),
-    );
-    let hedging_runtime = Arc::new(HedgingRuntime::new(
-        Arc::clone(&control_state),
-        Arc::clone(&tick_store),
-        Arc::clone(&market_store),
-        Arc::clone(&market_changes),
-        Arc::clone(&subscriptions),
-        Arc::clone(&account_mirror),
-        Arc::clone(&account_execution),
-        Arc::clone(&notification_service),
-        Arc::clone(&exchange_events),
-        runtime_hedgings,
-        Arc::clone(&fx),
-        operator_log_emitter,
-        shutdown.clone(),
-    ));
-    if trading_reset.incomplete().await {
-        hedging_runtime.pause_for_reset().await;
-    } else {
-        hedging_runtime.restore().await?;
-    }
-    let spread_history_runtime = SpreadHistoryRuntime::start(
-        Arc::clone(&control_state),
-        Arc::clone(&spread_history),
-        Arc::clone(&tick_store),
-        Arc::clone(&market_changes),
-        shutdown.clone(),
-    );
-    // 卡片执行诊断只读内存采样并写日志，随全局取消退出；在 HTTP 服务停止后 join。
-    let diagnostic_journal =
-        RunningDiagnosticJournal::start(Arc::clone(&hedging_runtime), shutdown.clone());
+    Ok(ControlApiMonitoring {
+        projection,
+        opportunity_runtime,
+        projection_task,
+    })
+}
+
+pub(crate) async fn start_control_api(
+    dependencies: ControlApiDependencies,
+    monitoring: ControlApiMonitoring,
+    hedging_runtime: Arc<HedgingRuntime>,
+    reset_cleanup: Arc<TradingResetCleanup>,
+    shutdown: CancellationToken,
+) -> Result<RunningControlApi> {
+    // Apps 已完成后台恢复。这里加载 HTTP 设置、绑定端口，再随共享信号停止接收请求。
+    let ControlApiMonitoring {
+        projection,
+        opportunity_runtime,
+        projection_task,
+    } = monitoring;
+    let ControlApiDependencies {
+        accounts,
+        control_directory,
+        verifier,
+        account_runtimes,
+        tick_store,
+        pair_catalog,
+        market_stats,
+        market_pipelines,
+        market_store,
+        account_mirror,
+        account_execution,
+        ledger,
+        control_state,
+        episode_state,
+        notification_state,
+        operator_logs,
+        spread_history,
+        notification_service,
+        access_tokens,
+        exchange_events,
+        ..
+    } = dependencies;
     let auth = Arc::new(AuthService::load(&control_directory)?);
     let auth_required = auth_required();
     let ui_preferences = Arc::new(UiPreferences::load(
@@ -505,8 +467,7 @@ pub(crate) async fn start_control_api(
         accounts.account_count().await > 0,
     )?);
     let state = ControlApiState {
-        trading_reset,
-        subscriptions,
+        reset_cleanup,
         auth,
         auth_required,
         projection,
@@ -527,14 +488,14 @@ pub(crate) async fn start_control_api(
         market_pipelines,
         tick_store,
         market_store,
-        ledger: LedgerService::new(persistence),
+        ledger,
         control_state,
         episode_state,
         notification_state,
         operator_logs,
         notification_service,
         access_tokens,
-        hedging_runtime: Arc::clone(&hedging_runtime),
+        hedging_runtime,
         exchange_events,
         spread_history,
         ui_preferences,
@@ -563,10 +524,6 @@ pub(crate) async fn start_control_api(
         server_task,
         projection_task,
         opportunity_runtime,
-        hedging_runtime,
-        spread_history_runtime,
-        stable_fx,
-        diagnostic_journal,
     })
 }
 

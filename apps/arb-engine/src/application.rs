@@ -6,7 +6,7 @@
 //! 2. 创建共享 Store、账户库，按交易所账户身份从 `SQLite` 恢复目录、订单归属及未决原单；仍不启动网络任务。
 //! 3. 把启动配置提交给订阅 Registry，只启动有 owner 的行情 Adapter，再启动独立币对目录刷新。
 //! 4. 启动账户 Supervisor、Episode、可选固定监控、动态配置和 watched scope 等 Engine 运行时。
-//! 5. 最后启动通知、品种交易状态巡检、历史协调和本机控制 API；这些组件可以安全读取前面已建立的状态。
+//! 5. 启动通知、品种巡检和监控投影，随后恢复交易 Worker、历史与诊断，最后绑定本机控制 API。
 //! 6. 进入长期运行，等待预热/状态更新、`Ctrl-C` 或显式清理完成；退出时按依赖反向取消并 join，日志最后停。
 //! 7. 仅显式全账户清理成功时，在全部写入者退出后清库并 exec 当前程序；普通停机不清库。
 //!
@@ -21,12 +21,17 @@ use crate::{
     clock_runtime::{RunningClockCalibration, start_clock_calibration},
     config::{FixedPairStrategyConfig, FixedPairStrategyDescriptor, MarketDataConfig},
     control_api::{
-        ControlApiDependencies, RunningControlApi, control_bind_address, start_control_api,
+        ControlApiDependencies, RunningControlApi, control_bind_address,
+        restore_control_monitoring, start_control_api,
     },
+    diagnostic_journal::RunningDiagnosticJournal,
     dynamic_config::{MarketConfigSnapshot, RunningDynamicConfig, start_market_config_reloader},
+    hedging_runtime::HedgingRuntime,
     log_runtime,
     market_pipeline_runtime::MarketPipelineManager,
     runtime_status::{RunningPairStrategy, start_pair_strategy, wait_for_shutdown},
+    trading_reset::{FileTradingResetState, ProcessRestart, TradingReset},
+    trading_reset_cleanup::TradingResetCleanup,
 };
 use adapter_gate::CrossExRouteTable;
 use adapter_notification::NotificationHttpAdapter;
@@ -37,10 +42,14 @@ use arb_engine_core::{
     CardFundingRuntime, EpisodeProjector, EpisodeReconciler, EpisodeRuntime, EpisodeSettler,
     ExchangeEventHub, InstrumentStatusRuntime, LedgerService, MarketChangeHub, MarketIngestor,
     MarketStore, NotificationService, PairCatalogStore, RoundStop, RunningDerivedMarketRouting,
-    RunningPairCatalog, RunningWatchedScope, RuntimeHedgingStore, SubscriptionRegistry, TickStore,
-    start_derived_market_routing, start_pair_catalog_refresh, start_watched_scope_reconciliation,
+    RunningPairCatalog, RunningStableFx, RunningWatchedScope, RuntimeHedgingStore,
+    SpreadHistoryRuntime, StableFxStore, SubscriptionRegistry, TickStore,
+    start_derived_market_routing, start_pair_catalog_refresh, start_stable_fx_refresh,
+    start_watched_scope_reconciliation,
 };
-use arb_ports::{AccountRepositoryPort, account_repository::AccountView};
+use arb_ports::{
+    AccountRepositoryPort, account_repository::AccountView, trading_reset::ResetRestart,
+};
 use arb_ports::{AdapterStatus, MarketPipelineControl, PairCatalogStatePort};
 use std::{
     env,
@@ -57,7 +66,8 @@ use url::Url;
 const PUBLIC_URL_ENV: &str = "ARBITERN_PUBLIC_URL";
 
 pub(crate) struct Application {
-    trading_reset: Arc<crate::trading_reset::TradingReset>,
+    trading_reset: Arc<TradingReset>,
+    restart: Arc<ProcessRestart>,
     persistence: Arc<SqlitePersistenceAdapter>,
     spread_history: Arc<SqliteSpreadHistoryAdapter>,
     // 运行观察与全局取消：`run_until_shutdown` 通过它们等待状态并广播停机。
@@ -76,12 +86,21 @@ pub(crate) struct Application {
     cross_ex_routing: RunningDerivedMarketRouting,
     watched_scope_runtime: RunningWatchedScope,
     pair_strategy: Option<RunningPairStrategy>,
-    control_api: RunningControlApi,
+    control: RunningControlServices,
     account_runtime: AccountRuntimeSystem,
     episode_runtime: EpisodeRuntime,
     log_task: JoinHandle<()>,
     clock_calibration: RunningClockCalibration,
     funding_runtime: CardFundingRuntime,
+}
+
+struct RunningControlServices {
+    api: RunningControlApi,
+    reset_cleanup: Arc<TradingResetCleanup>,
+    hedging: Arc<HedgingRuntime>,
+    spread_history: SpreadHistoryRuntime,
+    stable_fx: RunningStableFx,
+    diagnostic_journal: RunningDiagnosticJournal,
     instrument_status: InstrumentStatusRuntime,
 }
 
@@ -95,7 +114,8 @@ struct LoadedConfiguration {
 }
 
 struct BootstrapState {
-    trading_reset: Arc<crate::trading_reset::TradingReset>,
+    trading_reset: Arc<TradingReset>,
+    restart: Arc<ProcessRestart>,
     // 所有后续阶段共同使用、但不直接表示某个长期业务任务的基础依赖。
     status_tx: mpsc::Sender<AdapterStatus>,
     status_rx: mpsc::Receiver<AdapterStatus>,
@@ -191,8 +211,7 @@ impl Application {
 
         // 5. 启动控制面：此时依赖的 Store、账户和策略状态都已经存在。
         println!("启动阶段 5/5：正在启动通知与本地控制台");
-        let (control_api, instrument_status) =
-            start_control_services(&state, &markets, &mut runtime, &config).await?;
+        let control = start_control_services(&state, &markets, &mut runtime, &config).await?;
         println!("启动阶段 5/5 完成：所有运行时组件已启动");
 
         // 卡片和账户恢复完成后启动资金费估算；它只拥有后台公开查询与独立利润投影。
@@ -209,7 +228,7 @@ impl Application {
             &config,
             markets.active_routes,
             runtime.pair_strategy.as_ref(),
-            &control_api,
+            &control.api,
         );
 
         // 初始化局部变量到这里完成使命；Application 只保留长期运行和停机真正需要的所有权。
@@ -225,6 +244,7 @@ impl Application {
 
         Ok(Self {
             trading_reset: state.trading_reset,
+            restart: state.restart,
             persistence: state.persistence,
             spread_history: state.spread_history,
             status_rx,
@@ -238,13 +258,12 @@ impl Application {
             cross_ex_routing: markets.cross_ex_routing,
             watched_scope_runtime: runtime.watched_scope_runtime,
             pair_strategy: runtime.pair_strategy,
-            control_api,
+            control,
             account_runtime: runtime.account_runtime,
             episode_runtime: runtime.episode_runtime,
             log_task,
             clock_calibration,
             funding_runtime,
-            instrument_status,
         })
     }
 
@@ -272,7 +291,7 @@ impl Application {
         self.clock_calibration.join().await;
         self.funding_runtime.join().await;
         // 状态巡检只读 Store 并发送通知，先于行情与控制面停止。
-        self.instrument_status.join().await;
+        self.control.instrument_status.join().await;
 
         // 先停动态配置，再停止行情管线，避免停机期间又提交新的订阅命令。
         self.dynamic_config.join().await;
@@ -285,7 +304,12 @@ impl Application {
         if let Some(pair_strategy) = self.pair_strategy {
             pair_strategy.join().await?;
         }
-        self.control_api.join().await?;
+        self.control.api.join().await?;
+        self.control.reset_cleanup.join().await?;
+        self.control.hedging.join().await;
+        self.control.spread_history.join().await;
+        self.control.stable_fx.join().await;
+        self.control.diagnostic_journal.join().await;
 
         // 账户和 Episode 消费者最后排空业务事实，避免正常退出丢失已入队记录。
         self.account_runtime.join().await?;
@@ -299,27 +323,18 @@ impl Application {
             self.tick_store.len().await,
             self.market_store.len().await,
         );
-        if self
-            .trading_reset
-            .restart
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            // All account, strategy, Episode, history and log writers are joined before erasing state.
-            if self
-                .trading_reset
-                .factory
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                // 初始化：回执已持久为 factory，新进程启动时先清空控制数据目录，这里直接重启。
-            } else if let Err(error) = async {
-                self.persistence.reset_trading_state().await?;
-                arb_ports::SpreadHistoryPort::clear(self.spread_history.as_ref()).await?;
-                self.trading_reset
-                    .progress("completed", "清理完成，策略已停用，运行状态已重置。")
-                    .await?;
-                anyhow::Ok(())
-            }
-            .await
+        if let Some(restart) = self.restart.requested() {
+            // 所有寫入者退出後才清庫；初始化的回執由新進程在打開本地狀態前消費。
+            if restart == ResetRestart::Trading
+                && let Err(error) = async {
+                    self.persistence.reset_trading_state().await?;
+                    arb_ports::SpreadHistoryPort::clear(self.spread_history.as_ref()).await?;
+                    self.trading_reset
+                        .progress("completed", "清理完成，策略已停用，运行状态已重置。")
+                        .await?;
+                    anyhow::Ok(())
+                }
+                .await
             {
                 self.trading_reset
                     .progress("failed", format!("持久状态重置失败：{error}"))
@@ -393,9 +408,12 @@ async fn initialize_state(
         account_store.spread_history_path(),
     )?);
 
-    let trading_reset = Arc::new(crate::trading_reset::TradingReset::load(
-        account_store.control_directory(),
-        shutdown.clone(),
+    let restart = Arc::new(ProcessRestart::new(shutdown.clone()));
+    let trading_reset = Arc::new(TradingReset::load(
+        Arc::new(FileTradingResetState::new(
+            account_store.control_directory(),
+        )),
+        restart.clone(),
     )?);
     if trading_reset.incomplete().await {
         crate::trading_reset::disable_strategies(persistence.as_ref()).await?;
@@ -471,6 +489,7 @@ async fn initialize_state(
     }
     Ok(BootstrapState {
         trading_reset,
+        restart,
         status_tx,
         status_rx,
         fixed_strategy_shutdown: shutdown.child_token(),
@@ -630,12 +649,13 @@ async fn start_domain_services(
 }
 
 /// 阶段五：最后启动依赖前述状态的控制面、通知和 Episode 历史协调。
+#[allow(clippy::too_many_lines)] // Keep restore, worker startup and HTTP binding in lifecycle order.
 async fn start_control_services(
     state: &BootstrapState,
     markets: &MarketServices,
     runtime: &mut RuntimeServices,
     config: &LoadedConfiguration,
-) -> Result<(RunningControlApi, InstrumentStatusRuntime)> {
+) -> Result<RunningControlServices> {
     // 通知服务属于控制面依赖，只有前述业务状态已就绪后才创建。
     let configured_public_url = configured_public_url()?;
     let notification_public_url = configured_public_url.clone().unwrap_or_else(|| {
@@ -673,49 +693,121 @@ async fn start_control_services(
         state.shutdown.clone(),
     )?;
 
-    // HTTP/WebSocket 只接收已构造好的服务与 Port；Handler 不直接拥有 Adapter 或数据库表。
-    let control_api = start_control_api(
+    let dependencies = ControlApiDependencies {
+        accounts: state.account_store.clone(),
+        control_directory: state.account_store.control_directory().to_path_buf(),
+        verifier: Arc::clone(&state.account_verifier),
+        account_runtimes: Arc::clone(&runtime.account_runtimes),
+        tick_store: Arc::clone(&state.tick_store),
+        market_changes: Arc::clone(&state.market_changes),
+        market_config: Arc::clone(&runtime.market_config_snapshot),
+        pair_catalog: Arc::clone(&state.pair_catalog),
+        // 选品统计复用同一组目录 Adapter 工厂，按需读取，不随目录刷新周期拉取。
+        market_stats: Arc::new(crate::market_stats::MarketStatsService::new(
+            crate::venue_registry::pair_catalog_adapters(),
+        )),
+        market_pipelines: Arc::clone(&markets.pipelines),
+        subscriptions: markets.subscriptions.clone(),
+        market_store: Arc::clone(&state.market_store),
+        account_mirror: Arc::clone(&runtime.account_mirror),
+        account_execution,
+        ledger: LedgerService::new(state.persistence.clone()),
+        control_state: state.persistence.clone(),
+        episode_state: state.persistence.clone(),
+        notification_state: state.persistence.clone(),
+        operator_logs: state.persistence.clone(),
+        spread_history: state.spread_history.clone(),
+        notification_service,
+        access_tokens,
+        exchange_events: Arc::clone(&state.exchange_events),
+    };
+    // 监控恢复先于交易 Worker；未完成 reset 只暂停交易，不恢复 Hedge/Repair。
+    let monitoring = restore_control_monitoring(
         config.strategy_descriptor.clone(),
         runtime
             .pair_strategy
             .as_ref()
             .map(|strategy| strategy.state.clone()),
         state.fixed_strategy_shutdown.clone(),
-        ControlApiDependencies {
-            trading_reset: Arc::clone(&state.trading_reset),
-            accounts: state.account_store.clone(),
-            control_directory: state.account_store.control_directory().to_path_buf(),
-            verifier: Arc::clone(&state.account_verifier),
-            account_runtimes: Arc::clone(&runtime.account_runtimes),
-            tick_store: Arc::clone(&state.tick_store),
-            market_changes: Arc::clone(&state.market_changes),
-            market_config: Arc::clone(&runtime.market_config_snapshot),
-            pair_catalog: Arc::clone(&state.pair_catalog),
-            // 选品统计复用同一组目录 Adapter 工厂，按需读取，不随目录刷新周期拉取。
-            market_stats: Arc::new(crate::market_stats::MarketStatsService::new(
-                crate::venue_registry::pair_catalog_adapters(),
-            )),
-            market_pipelines: Arc::clone(&markets.pipelines),
-            subscriptions: markets.subscriptions.clone(),
-            market_store: Arc::clone(&state.market_store),
-            account_mirror: Arc::clone(&runtime.account_mirror),
-            account_execution,
-            persistence: state.persistence.clone(),
-            control_state: state.persistence.clone(),
-            episode_state: state.persistence.clone(),
-            notification_state: state.persistence.clone(),
-            operator_logs: state.persistence.clone(),
-            spread_history: state.spread_history.clone(),
-            notification_service,
-            access_tokens,
-            exchange_events: Arc::clone(&state.exchange_events),
-            runtime_hedgings: Arc::clone(&state.runtime_hedgings),
-            operator_log_emitter: state.operator_log_emitter.clone(),
-        },
+        &dependencies,
+        &state.shutdown,
+    )
+    .await?;
+    let hl_reverse = env::var("ARB_HL_CLOSE_ALLOW_REVERSE_POSITION")
+        .unwrap_or_else(|_| "false".into())
+        .parse::<bool>()
+        .context("ARB_HL_CLOSE_ALLOW_REVERSE_POSITION must be true or false")?;
+    state
+        .runtime_hedgings
+        .hl_close_allow_reverse_position
+        .store(hl_reverse, std::sync::atomic::Ordering::Relaxed);
+    let fx = Arc::new(StableFxStore::new());
+    let stable_fx = start_stable_fx_refresh(
+        Arc::clone(&state.pair_catalog),
+        Arc::clone(&state.tick_store),
+        Arc::clone(&fx),
+        state.shutdown.clone(),
+    );
+    let hedging = Arc::new(HedgingRuntime::new(
+        Arc::clone(&dependencies.control_state),
+        Arc::clone(&state.tick_store),
+        Arc::clone(&state.market_store),
+        Arc::clone(&state.market_changes),
+        Arc::clone(&dependencies.subscriptions),
+        Arc::clone(&runtime.account_mirror),
+        Arc::clone(&dependencies.account_execution),
+        Arc::clone(&dependencies.notification_service),
+        Arc::clone(&state.exchange_events),
+        Arc::clone(&state.runtime_hedgings),
+        fx,
+        state.operator_log_emitter.clone(),
+        state.shutdown.clone(),
+    ));
+    if state.trading_reset.incomplete().await {
+        hedging.pause_for_reset().await;
+    } else {
+        hedging.restore().await?;
+    }
+    let spread_history = SpreadHistoryRuntime::start(
+        Arc::clone(&dependencies.control_state),
+        Arc::clone(&dependencies.spread_history),
+        Arc::clone(&state.tick_store),
+        Arc::clone(&state.market_changes),
+        state.shutdown.clone(),
+    );
+    let diagnostic_journal =
+        RunningDiagnosticJournal::start(Arc::clone(&hedging), state.shutdown.clone());
+    let reset_cleanup = Arc::new(TradingResetCleanup {
+        trading_reset: Arc::clone(&state.trading_reset),
+        hedging_runtime: Arc::clone(&hedging),
+        control_state: Arc::clone(&dependencies.control_state),
+        accounts: Arc::clone(&dependencies.accounts),
+        account_runtimes: Arc::clone(&runtime.account_runtimes),
+        pair_catalog: Arc::clone(&state.pair_catalog),
+        market_pipelines: Arc::clone(&markets.pipelines),
+        subscriptions: Arc::clone(&dependencies.subscriptions),
+        tick_store: Arc::clone(&state.tick_store),
+        ledger: dependencies.ledger.clone(),
+        shutdown: state.shutdown.clone(),
+        task: tokio::sync::Mutex::default(),
+    });
+    let api = start_control_api(
+        dependencies,
+        monitoring,
+        Arc::clone(&hedging),
+        Arc::clone(&reset_cleanup),
         state.shutdown.clone(),
     )
     .await?;
-    Ok((control_api, instrument_status))
+    Ok(RunningControlServices {
+        api,
+        reset_cleanup,
+        hedging,
+        spread_history,
+        stable_fx,
+        diagnostic_journal,
+        instrument_status,
+    })
 }
 
 /// Startup-only replay uses the same exchange identity as adapters, including Gate `CrossEx`.
