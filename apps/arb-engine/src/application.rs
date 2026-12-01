@@ -16,7 +16,7 @@
 use crate::{
     account_bootstrap,
     account_runtime::{AccountRuntimeManager, AccountRuntimeSystem},
-    account_store::{AccountStore, AccountView},
+    account_store::AccountStore,
     account_verifier::AccountVerifier,
     architecture_contract::PIPELINES,
     clock_runtime::{RunningClockCalibration, start_clock_calibration},
@@ -44,6 +44,7 @@ use arb_engine_core::{
     ExchangeEventHub, LedgerService, MarketChangeHub, MarketIngestor, MarketStore,
     NotificationService, PairCatalogStore, RuntimeHedgingStore, TickStore,
 };
+use arb_ports::{AccountRepositoryPort, account_repository::AccountView};
 use arb_ports::{AdapterStatus, PairCatalogStatePort};
 use std::{
     env,
@@ -582,7 +583,8 @@ async fn start_domain_services(
     let episode_runtime = EpisodeRuntime::start(settler, round_stop, state.shutdown.clone());
 
     // 本地账户必须重新发现权威身份后才能恢复产品运行时，不能继承上次进程的 Ready 状态。
-    account_bootstrap::restore_persisted_accounts(&state.account_store, &account_runtimes).await?;
+    account_bootstrap::restore_persisted_accounts(state.account_store.as_ref(), &account_runtimes)
+        .await?;
 
     // 固定双腿监控是可选启动配置；`strategy.json = null` 时不创建 Worker 或行情 owner。
     let pair_strategy = match &config.strategy {
@@ -686,7 +688,8 @@ async fn start_control_services(
         state.fixed_strategy_shutdown.clone(),
         ControlApiDependencies {
             trading_reset: Arc::clone(&state.trading_reset),
-            accounts: Arc::clone(&state.account_store),
+            accounts: state.account_store.clone(),
+            control_directory: state.account_store.control_directory().to_path_buf(),
             verifier: Arc::clone(&state.account_verifier),
             account_runtimes: Arc::clone(&runtime.account_runtimes),
             tick_store: Arc::clone(&state.tick_store),
@@ -902,7 +905,8 @@ mod tests {
 
     #[tokio::test]
     async fn startup_restores_exchange_owned_positions_in_native_and_crossex_scopes() {
-        use crate::account_store::{AccountVerificationStatus, AccountWalletProfile};
+        use arb_domain::AccountWalletProfile;
+        use arb_ports::account_repository::AccountVerificationStatus;
         let directory = std::env::temp_dir().join(format!(
             "arbitern-replay-{}-{}",
             std::process::id(),

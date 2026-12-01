@@ -9,14 +9,10 @@ use crate::{
     account_runtime::{
         AccountExecutionRegistry, AccountRuntimeManager, AccountRuntimeSummary, AccountRuntimeView,
     },
-    account_store::{
-        AccountSecrets, AccountStore, AccountVerificationStatus, AccountView, AccountWalletProfile,
-        NewAccount,
-    },
     account_verifier::{
         AccountVerifier, AccountWalletEquityKind, SUPPORTED_ACCOUNT_ROUTES, supported_account_route,
     },
-    auth::{AuthFailure, AuthService, AuthenticatedSession, LoginSession},
+    auth::AuthService,
     config::{FixedPairStrategyDescriptor, RegisteredBboMarket, StrategyMarketDescriptor},
     diagnostic_journal::RunningDiagnosticJournal,
     dynamic_config::MarketConfigSnapshot,
@@ -31,9 +27,9 @@ use crate::{
 use anyhow::{Context, Result};
 use arb_domain::{
     ALL_OPERATOR_LOG_LEVELS, AccessTokenView, AccountBalance, AccountOrderUpdate, AccountPosition,
-    AccountScope, AdjustmentCursor, AdjustmentQuery as DomainAdjustmentQuery, AdjustmentScope,
-    BooleanFormula, Episode, EpisodeCursor, EpisodeEventCursor, EpisodeEventQuery, EpisodeFill,
-    EpisodeFillPage, EpisodeFunding, EpisodeFundingPage, EpisodeQuery, EpisodeStatus,
+    AccountScope, AccountWalletProfile, AdjustmentCursor, AdjustmentQuery as DomainAdjustmentQuery,
+    AdjustmentScope, BooleanFormula, Episode, EpisodeCursor, EpisodeEventCursor, EpisodeEventQuery,
+    EpisodeFill, EpisodeFillPage, EpisodeFunding, EpisodeFundingPage, EpisodeQuery, EpisodeStatus,
     ExchangeAlert, ExchangeFillEvent, FormulaContext, FormulaEvaluationError, FormulaParameter,
     FormulaVariable, Hedging, HedgingCursor, HedgingExecutionSettings, HedgingLeg,
     HedgingNotionalExecutionSettings, HedgingQuery as DomainHedgingQuery, HedgingRecord,
@@ -57,9 +53,11 @@ use arb_engine_core::{
     build_formula_context,
 };
 use arb_ports::{
-    AccountDataError, ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort,
+    AccountDataError, AccountRepositoryPort, AuthFailure, AuthPort, AuthenticatedSession,
+    ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort, LoginSession,
     NotificationDeliveryError, NotificationStatePort, OperatorLogStatePort, OperatorStateError,
     PersistedLedgerEvent, PersistencePort, SpreadHistoryError, SpreadHistoryPort,
+    account_repository::{AccountSecrets, AccountVerificationStatus, AccountView, NewAccount},
 };
 use axum::{
     Extension, Json, Router,
@@ -282,10 +280,10 @@ const CONTROL_RECORD_LIMIT: u32 = 200;
 struct ControlApiState {
     trading_reset: Arc<crate::trading_reset::TradingReset>,
     subscriptions: Arc<SubscriptionRegistry>,
-    auth: Arc<AuthService>,
+    auth: Arc<dyn AuthPort>,
     auth_required: bool,
     projection: Arc<ControlProjection>,
-    accounts: Arc<AccountStore>,
+    accounts: Arc<dyn AccountRepositoryPort>,
     verifier: Arc<AccountVerifier>,
     account_runtimes: Arc<AccountRuntimeManager>,
     account_mirror: Arc<AccountMirror>,
@@ -327,7 +325,8 @@ pub(crate) struct RunningControlApi {
 /// 应用入口注入的边界依赖。该结构只做装配，不持有额外的控制面业务缓存。
 pub(crate) struct ControlApiDependencies {
     pub(crate) trading_reset: Arc<crate::trading_reset::TradingReset>,
-    pub(crate) accounts: Arc<AccountStore>,
+    pub(crate) accounts: Arc<dyn AccountRepositoryPort>,
+    pub(crate) control_directory: PathBuf,
     pub(crate) verifier: Arc<AccountVerifier>,
     pub(crate) account_runtimes: Arc<AccountRuntimeManager>,
     pub(crate) tick_store: Arc<TickStore>,
@@ -383,6 +382,7 @@ pub(crate) async fn start_control_api(
     let ControlApiDependencies {
         trading_reset,
         accounts,
+        control_directory,
         verifier,
         account_runtimes,
         tick_store,
@@ -410,7 +410,7 @@ pub(crate) async fn start_control_api(
     let initial_opportunity_id = descriptor
         .as_ref()
         .map(|descriptor| descriptor.opportunity_id.clone());
-    let projection = Arc::new(ControlProjection::new(accounts.len().await));
+    let projection = Arc::new(ControlProjection::new(accounts.account_count().await));
     projection
         .set_operator_resource_counts(
             notification_service
@@ -502,11 +502,11 @@ pub(crate) async fn start_control_api(
     // 卡片执行诊断只读内存采样并写日志，随全局取消退出；在 HTTP 服务停止后 join。
     let diagnostic_journal =
         RunningDiagnosticJournal::start(Arc::clone(&hedging_runtime), shutdown.clone());
-    let auth = Arc::new(AuthService::load(accounts.control_directory())?);
+    let auth = Arc::new(AuthService::load(&control_directory)?);
     let auth_required = auth_required();
     let ui_preferences = Arc::new(UiPreferences::load(
-        accounts.control_directory(),
-        accounts.len().await > 0,
+        &control_directory,
+        accounts.account_count().await > 0,
     )?);
     let state = ControlApiState {
         trading_reset,

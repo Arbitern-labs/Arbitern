@@ -32,6 +32,10 @@ Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴�
 啓動恢復直接取得可記錄的診斷訊息。通知所用的交易所和產品標籤，以及診斷生產者和保留期清理共用的
 事件標識，由 Domain 定義。
 
+控制面透過 `AuthPort` 讀寫 TOTP 與會話狀態，透過 `AccountRepositoryPort` 讀寫邏輯賬戶資料。
+啓動恢復也使用賬戶 Port 取得已保存的產品配置與憑據。Apps 裝配解析控制目錄，並使用既有
+`auth.json` 與加密 `accounts.json` 實作；HTTP 狀態碼、會話 Cookie 與錯誤文案由控制 API 處理。
+
 ## 正常 Tick
 
 每個 Hedging Worker 訂閱兩腿行情 Watch。兩腿更新後讀取內存快照，按 source time、BBO、賬戶狀態、風險和當前信號取得精確兩腿組合鎖；Tick→place 不讀 ControlStatePort、SQLite 或日誌隊列，也不創建修復任務。SF/FF/FS/SS、FR/SR 的數量規劃在 Engine 分開實現，SF/SS 的 AB/pre-trade 與 Gate/Bitget 產品 pre-trade 通過共享執行端口進入原生 Adapter。

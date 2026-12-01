@@ -5,6 +5,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 async-trait.workspace = true
 arb-domain.workspace = true
 thiserror.workspace = true

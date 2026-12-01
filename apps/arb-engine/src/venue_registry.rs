@@ -45,10 +45,8 @@ pub(crate) fn product_module(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        account_store::runtime_product_identity, account_verifier::SUPPORTED_ACCOUNT_ROUTES,
-        architecture_contract::PIPELINES,
-    };
+    use crate::{account_verifier::SUPPORTED_ACCOUNT_ROUTES, architecture_contract::PIPELINES};
+    use arb_ports::account_repository::runtime_product_identity;
     use std::collections::HashSet;
 
     #[test]
@@ -86,7 +84,7 @@ mod tests {
 
     #[test]
     fn registered_schemas_project_the_persisted_credentials() {
-        let secrets = crate::account_store::AccountSecrets {
+        let secrets = arb_ports::account_repository::AccountSecrets {
             api_key: "key".into(),
             api_secret: "secret".into(),
             passphrase: Some("passphrase".into()),
@@ -130,8 +128,8 @@ mod tests {
 
     #[tokio::test]
     async fn registered_public_account_routes_have_private_factories() {
-        use crate::account_store::AccountSecrets;
         use arb_domain::AccountWalletProfile;
+        use arb_ports::account_repository::AccountSecrets;
         use arb_ports::venue_module::AccountFactoryContext;
         use std::sync::Arc;
 

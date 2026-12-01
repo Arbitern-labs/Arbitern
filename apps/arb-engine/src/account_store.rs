@@ -2,7 +2,7 @@
 //!
 //! 本模块负责 `accounts.json` 的读取、校验和原子写回，并使用 AES-256-GCM 保存凭据；
 //! 密文 AAD 绑定 schema、Venue、账户标识和稳定 ID。旧 schema 会在打开时迁移到当前
-//! 格式，调用方只通过 `NewAccount`/`RuntimeAccount` 接触账户数据。这里不访问交易所、
+//! 格式。账户 Port 返回公开视图，按需为运行时装配解密凭据。这里不访问交易所、
 //! 不判断凭据当前是否有效，也不启动任何账户运行时。
 
 use aes_gcm::{
@@ -10,7 +10,12 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
 };
 use anyhow::{Context, Result, bail};
-use arb_domain::{MarketType, Venue};
+use arb_domain::{AccountWalletProfile, MarketType, Venue};
+use arb_ports::account_repository::{
+    AccountRepositoryPort, AccountSecrets, AccountVerificationStatus, AccountView, NewAccount,
+    StoredRuntimeAccount, normalized_markets, validate_alias, validate_enabled_markets,
+    validate_exchange_account_id,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -30,222 +35,6 @@ const NONCE_BYTES: usize = 12;
 const MASTER_KEY_ENV: &str = "ARBITERN_CONTROL_MASTER_KEY";
 // 控制数据根目录可重定位，实际账户库位于其下的 control 子目录。
 const DATA_DIR_ENV: &str = "ARBITERN_CONTROL_DATA_DIR";
-
-#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
-pub(crate) struct AccountView {
-    /// 本地逻辑账户 ID，不随启用产品变更；首次验证成功时会重绑真实身份。
-    pub(crate) id: String,
-    /// 凭据所属交易所；同一 Venue 下的完全相同凭据不允许重复添加。
-    pub(crate) venue: Venue,
-    /// 保存时验证通过并允许运行时 fan-out 的产品集合。
-    pub(crate) enabled_markets: Vec<MarketType>,
-    /// 最近一次 `arbitern` Venue `create()` 发现的钱包产品；不随用户启停产品而改变。
-    pub(crate) available_markets: Vec<MarketType>,
-    /// 禁用只停止运行时，不删除密文和账户元数据。
-    pub(crate) disabled: bool,
-    /// 交易所 `create()` 返回的权威账户 ID；尚未验证成功时为空。
-    pub(crate) exchange_account_id: String,
-    /// 用户可读且全局唯一的账户别名。
-    pub(crate) alias: String,
-    /// API Key 末四位提示，过短的 Key 完全遮蔽；完整凭据永不进入视图。
-    pub(crate) key_hint: String,
-    /// 凭据保存后的身份与能力验证状态；连接可用性由运行时另行报告。
-    pub(crate) verification_status: AccountVerificationStatus,
-    /// 最近一次成功验证时间，未验证时为空，不代表当前连接仍然可用。
-    pub(crate) verified_at: String,
-    /// 最近一次权限发现是否看到提现或资金划转权限；只用于安全提示，不阻止交易。
-    pub(crate) funds_permission_enabled: bool,
-    /// `arbitern` Venue `create()` 返回并持久化的钱包/账户模式。
-    pub(crate) wallet_profile: AccountWalletProfile,
-}
-
-impl AccountView {
-    /// 已验证账户沿用交易所 ID；尚无权威身份时使用本地资源 ID 供重试和删除。
-    pub(crate) fn resource_id(&self) -> &str {
-        if self.exchange_account_id.is_empty() {
-            &self.id
-        } else {
-            &self.exchange_account_id
-        }
-    }
-}
-
-pub(crate) use arb_domain::AccountWalletProfile;
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AccountVerificationStatus {
-    /// 账户身份验证和产品能力发现已通过；各产品连接状态由运行时分别报告。
-    Verified,
-    /// 凭据已加密保存，但交易所身份和产品能力尚未验证成功。
-    Unverified,
-    /// 兼容升级账户尚未按 `arbitern` 的 `(exchange account ID, Venue)` 身份重新发现成功。
-    PendingRediscovery,
-}
-
-#[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
-pub(crate) struct AccountSecrets {
-    /// 主产品（以及非 Kraken 产品）的 API Key。
-    pub(crate) api_key: String,
-    /// 与主 API Key 配对的签名密钥。
-    pub(crate) api_secret: String,
-    /// OKX/Bitget 等需要的口令；其他 Venue 可为空。
-    pub(crate) passphrase: Option<String>,
-    /// Kraken Futures 使用独立的 API Key，其他 Venue 保留为兼容字段。
-    #[serde(default)]
-    pub(crate) futures_api_key: Option<String>,
-    #[serde(default)]
-    pub(crate) futures_api_secret: Option<String>,
-}
-
-impl AccountSecrets {
-    pub(crate) fn venue_credentials(
-        &self,
-        schema: &arb_ports::venue_module::CredentialSchema,
-    ) -> arb_ports::venue_module::VenueCredentials {
-        arb_ports::venue_module::VenueCredentials::new(schema.fields.iter().filter_map(|field| {
-            let value = match field.name {
-                "api_key" => Some(self.api_key.as_str()),
-                "api_secret" | "api_private_key" => Some(self.api_secret.as_str()),
-                "subaccount" => Some(self.api_key.as_str()).filter(|value| !value.is_empty()),
-                "passphrase" => self.passphrase.as_deref(),
-                "futures_api_key" => self.futures_api_key.as_deref(),
-                "futures_api_secret" => self.futures_api_secret.as_deref(),
-                _ => None,
-            };
-            value.map(|value| (field.name, value.to_owned()))
-        }))
-    }
-
-    /// 校验凭据长度和 Venue 特定必填项，不判断密钥格式或进行网络验证。
-    ///
-    /// 这是进入持久化和 Adapter 构造前的边界检查；真实权限、账户模式与
-    /// 产品覆盖由 `AccountVerifier` 的账户能力发现阶段确认。
-    pub(crate) fn validate(&self, venue: Venue) -> Result<()> {
-        if matches!(venue, Venue::Hyperliquid | Venue::Aster) && self.api_key.is_empty() {
-            // arbitern 通过 API Wallet 解析主账户，因此持久化前该字段可以为空；能力发现会把它
-            // 替换成解析出的 owner，或用户明确选择的子账户地址。
-        } else {
-            validate_secret("api_key", &self.api_key, 512)?;
-        }
-        validate_secret("api_secret", &self.api_secret, 4_096)?;
-        if venue == Venue::Okx {
-            let passphrase = self
-                .passphrase
-                .as_deref()
-                .context("passphrase is required for OKX")?;
-            validate_secret("passphrase", passphrase, 512)?;
-        } else if let Some(passphrase) = self.passphrase.as_deref() {
-            validate_secret("passphrase", passphrase, 512)?;
-        }
-        if venue == Venue::Kraken {
-            // Kraken Spot 与 Futures 是两套凭据，不能把主 API Key 复用于期货端点。
-            validate_secret(
-                "futures_api_key",
-                self.futures_api_key
-                    .as_deref()
-                    .context("futures_api_key is required for Kraken")?,
-                512,
-            )?;
-            validate_secret(
-                "futures_api_secret",
-                self.futures_api_secret
-                    .as_deref()
-                    .context("futures_api_secret is required for Kraken")?,
-                4_096,
-            )?;
-        } else {
-            if let Some(value) = self.futures_api_key.as_deref() {
-                validate_secret("futures_api_key", value, 512)?;
-            }
-            if let Some(value) = self.futures_api_secret.as_deref() {
-                validate_secret("futures_api_secret", value, 4_096)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// 尚未写入账户库的逻辑账户；交易所身份与产品能力可以尚未发现成功。
-#[derive(Clone)]
-pub(crate) struct NewAccount {
-    pub(crate) venue: Venue,
-    pub(crate) enabled_markets: Vec<MarketType>,
-    pub(crate) disabled: bool,
-    /// 交易所发现阶段返回；未验证记录允许为空。
-    pub(crate) exchange_account_id: String,
-    /// 用户输入的显示名称，与交易所账户 ID 分离。
-    pub(crate) alias: String,
-    pub(crate) secrets: AccountSecrets,
-}
-
-/// 账户库 ID 与解密后的运行时配置；仅在启动装配边界短暂携带明文。
-pub(crate) struct StoredRuntimeAccount {
-    pub(crate) id: String,
-    pub(crate) account: NewAccount,
-    /// 保存或显式刷新时发现的稳定账户模式；运行时不得再次从交易所猜测。
-    pub(crate) wallet_profile: AccountWalletProfile,
-    /// false 表示新账户验证失败或旧 schema 待重新发现；发现成功后立即改写为 true。
-    pub(crate) identity_verified: bool,
-}
-
-impl NewAccount {
-    /// 只校验账户身份和凭据；用于发现/验证阶段尚未决定启用产品时。
-    pub(crate) fn validate_identity(&self) -> Result<()> {
-        validate_alias(&self.alias)?;
-        self.secrets.validate(self.venue)
-    }
-
-    pub(crate) fn validate(&self) -> Result<()> {
-        self.validate_identity()?;
-        validate_exchange_account_id(&self.exchange_account_id)?;
-        validate_enabled_markets(&self.enabled_markets)?;
-        Ok(())
-    }
-
-    pub(crate) fn route(&self, market_type: MarketType) -> RuntimeAccount {
-        self.route_with_profile(market_type, AccountWalletProfile::Standard)
-    }
-
-    /// Creates one immutable product route using the persisted account mode.
-    pub(crate) fn route_with_profile(
-        &self,
-        market_type: MarketType,
-        wallet_profile: AccountWalletProfile,
-    ) -> RuntimeAccount {
-        // 每个产品拿到自己的不可变路由快照，避免运行中共享可变配置。
-        let (venue, market_type) = runtime_product_identity(self.venue, market_type);
-        RuntimeAccount {
-            venue,
-            market_type,
-            account_id: self.exchange_account_id.clone(),
-            wallet_profile,
-            secrets: self.secrets.clone(),
-        }
-    }
-}
-
-pub(crate) const fn runtime_product_identity(
-    venue: Venue,
-    market_type: MarketType,
-) -> (Venue, MarketType) {
-    match (venue, market_type) {
-        (Venue::Gate, MarketType::CrossExFutures) => (Venue::GateCrossEx, MarketType::Futures),
-        (Venue::Gate, MarketType::CrossExSpot) => (Venue::GateCrossEx, MarketType::Spot),
-        route => route,
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct RuntimeAccount {
-    /// 交给单个产品 Adapter 的最小账户上下文；不含其他产品的启用列表。
-    pub(crate) venue: Venue,
-    pub(crate) market_type: MarketType,
-    pub(crate) account_id: String,
-    /// 保存或显式刷新时发现的稳定账户模式；只读产品装配直接使用该值。
-    pub(crate) wallet_profile: AccountWalletProfile,
-    pub(crate) secrets: AccountSecrets,
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -471,44 +260,6 @@ impl AccountStore {
         Ok(store)
     }
 
-    pub(crate) async fn list(&self) -> Vec<AccountView> {
-        // 返回公开视图；这里不会解密，因此列举账户不会把凭据带出存储边界。
-        self.accounts
-            .read()
-            .await
-            .iter()
-            .map(StoredAccount::view)
-            .collect()
-    }
-
-    pub(crate) async fn len(&self) -> usize {
-        // 统计逻辑账户，不按启用产品拆分。
-        self.accounts.read().await.len()
-    }
-
-    pub(crate) async fn runtime_accounts(&self) -> Result<Vec<StoredRuntimeAccount>> {
-        // 启动装配专用的明文出口；调用方应立即把结果交给 verifier/manager。
-        let accounts = self.accounts.read().await;
-        accounts
-            .iter()
-            .map(|stored| {
-                Ok(StoredRuntimeAccount {
-                    id: stored.id.clone(),
-                    wallet_profile: stored.wallet_profile,
-                    identity_verified: stored.identity_verified,
-                    account: NewAccount {
-                        venue: stored.venue,
-                        enabled_markets: stored.enabled_markets.clone(),
-                        disabled: stored.disabled,
-                        exchange_account_id: stored.exchange_account_id.clone(),
-                        alias: stored.alias.clone(),
-                        secrets: self.decrypt(stored)?,
-                    },
-                })
-            })
-            .collect()
-    }
-
     pub(crate) fn ledger_path(&self) -> PathBuf {
         // 不可变账户事实账本与可变账户配置共用 control 目录但使用独立文件。
         self.directory.join("ledger.sqlite3")
@@ -538,40 +289,6 @@ impl AccountStore {
             verified_at,
             wallet_profile,
             funds_permission_enabled,
-        )
-        .await
-    }
-
-    pub(crate) async fn add_verified_with_available(
-        &self,
-        account: NewAccount,
-        available_markets: Vec<MarketType>,
-        verified_at: String,
-        wallet_profile: AccountWalletProfile,
-        funds_permission_enabled: bool,
-    ) -> Result<AccountView> {
-        self.add_with_verification(
-            account,
-            available_markets,
-            verified_at,
-            wallet_profile,
-            funds_permission_enabled,
-            true,
-        )
-        .await
-    }
-
-    pub(crate) async fn add_unverified(&self, mut account: NewAccount) -> Result<AccountView> {
-        // 失败发现可能已修改部分身份字段；没有完整成功的结果就不保存为权威身份或能力。
-        account.exchange_account_id.clear();
-        account.enabled_markets.clear();
-        self.add_with_verification(
-            account,
-            Vec::new(),
-            String::new(),
-            AccountWalletProfile::Standard,
-            false,
-            false,
         )
         .await
     }
@@ -645,7 +362,126 @@ impl AccountStore {
         Ok(stored.view())
     }
 
-    pub(crate) async fn update_verified(
+    #[cfg(test)]
+    async fn credentials(&self, id: &str) -> Result<AccountSecrets> {
+        let accounts = self.accounts.read().await;
+        let account = accounts
+            .iter()
+            .find(|account| account.id == id)
+            .context("account does not exist")?;
+        self.decrypt(account)
+    }
+
+    fn encrypt(&self, secrets: &AccountSecrets, aad: &str) -> Result<(String, String)> {
+        // 只有本层调用加密原语；上层不接触 nonce 或密文编码细节。
+        encrypt_payload(&self.master_key, secrets, aad)
+    }
+
+    fn decrypt(&self, account: &StoredAccount) -> Result<AccountSecrets> {
+        // 通过记录自己的 AAD 解密，任何公开身份被篡改都会在认证阶段失败。
+        decrypt_payload(
+            &self.master_key,
+            &account.nonce,
+            &account.ciphertext,
+            &account.aad(),
+        )
+    }
+
+    fn persist(&self, accounts: &[StoredAccount]) -> Result<()> {
+        // 先写同目录临时文件并同步，再 rename 替换目标；控制文件始终保持完整 JSON。
+        let payload = serde_json::to_vec_pretty(&AccountStoreFile {
+            schema_version: STORE_SCHEMA_VERSION,
+            accounts: accounts.to_vec(),
+        })
+        .context("failed to encode account store")?;
+        let temporary_path = self.directory.join("accounts.json.tmp");
+        write_private_file(&temporary_path, &payload)?;
+        fs::rename(&temporary_path, &self.store_path).with_context(|| {
+            format!(
+                "failed to replace account store {}",
+                self.store_path.display()
+            )
+        })?;
+        set_private_file_permissions(&self.store_path)?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl AccountRepositoryPort for AccountStore {
+    async fn list(&self) -> Vec<AccountView> {
+        // 返回公开视图；这里不会解密，因此列举账户不会把凭据带出存储边界。
+        self.accounts
+            .read()
+            .await
+            .iter()
+            .map(StoredAccount::view)
+            .collect()
+    }
+
+    async fn account_count(&self) -> usize {
+        // 统计逻辑账户，不按启用产品拆分。
+        self.accounts.read().await.len()
+    }
+
+    async fn runtime_accounts(&self) -> Result<Vec<StoredRuntimeAccount>> {
+        // 启动装配专用的明文出口；调用方应立即把结果交给 verifier/manager。
+        let accounts = self.accounts.read().await;
+        accounts
+            .iter()
+            .map(|stored| {
+                Ok(StoredRuntimeAccount {
+                    id: stored.id.clone(),
+                    wallet_profile: stored.wallet_profile,
+                    identity_verified: stored.identity_verified,
+                    account: NewAccount {
+                        venue: stored.venue,
+                        enabled_markets: stored.enabled_markets.clone(),
+                        disabled: stored.disabled,
+                        exchange_account_id: stored.exchange_account_id.clone(),
+                        alias: stored.alias.clone(),
+                        secrets: self.decrypt(stored)?,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    async fn add_verified_with_available(
+        &self,
+        account: NewAccount,
+        available_markets: Vec<MarketType>,
+        verified_at: String,
+        wallet_profile: AccountWalletProfile,
+        funds_permission_enabled: bool,
+    ) -> Result<AccountView> {
+        self.add_with_verification(
+            account,
+            available_markets,
+            verified_at,
+            wallet_profile,
+            funds_permission_enabled,
+            true,
+        )
+        .await
+    }
+
+    async fn add_unverified(&self, mut account: NewAccount) -> Result<AccountView> {
+        // 失败发现可能已修改部分身份字段；没有完整成功的结果就不保存为权威身份或能力。
+        account.exchange_account_id.clear();
+        account.enabled_markets.clear();
+        self.add_with_verification(
+            account,
+            Vec::new(),
+            String::new(),
+            AccountWalletProfile::Standard,
+            false,
+            false,
+        )
+        .await
+    }
+
+    async fn update_verified(
         &self,
         id: &str,
         alias: String,
@@ -683,7 +519,7 @@ impl AccountStore {
         Ok(accounts[index].view())
     }
 
-    pub(crate) async fn refresh_discovery(
+    async fn refresh_discovery(
         &self,
         id: &str,
         exchange_account_id: &str,
@@ -720,7 +556,7 @@ impl AccountStore {
         Ok(accounts[index].view())
     }
 
-    pub(crate) async fn remove(&self, id: &str) -> Result<AccountView> {
+    async fn remove(&self, id: &str) -> Result<AccountView> {
         // 删除账户会连同密文元数据一起移除；调用方应先停止对应运行时。
         let mut accounts = self.accounts.write().await;
         let index = accounts
@@ -736,7 +572,7 @@ impl AccountStore {
         Ok(removed.view())
     }
 
-    pub(crate) async fn runtime_account(&self, id: &str) -> Result<NewAccount> {
+    async fn runtime_account(&self, id: &str) -> Result<NewAccount> {
         // 单账户明文读取用于 PUT 后重建产品管线，读取锁期间不会修改账户。
         let accounts = self.accounts.read().await;
         let stored = accounts
@@ -753,7 +589,7 @@ impl AccountStore {
         })
     }
 
-    pub(crate) async fn replace_discovered_identity(
+    async fn replace_discovered_identity(
         &self,
         old_id: &str,
         account: NewAccount,
@@ -817,50 +653,6 @@ impl AccountStore {
             return Err(error);
         }
         Ok(Some(accounts[index].view()))
-    }
-
-    #[cfg(test)]
-    async fn credentials(&self, id: &str) -> Result<AccountSecrets> {
-        let accounts = self.accounts.read().await;
-        let account = accounts
-            .iter()
-            .find(|account| account.id == id)
-            .context("account does not exist")?;
-        self.decrypt(account)
-    }
-
-    fn encrypt(&self, secrets: &AccountSecrets, aad: &str) -> Result<(String, String)> {
-        // 只有本层调用加密原语；上层不接触 nonce 或密文编码细节。
-        encrypt_payload(&self.master_key, secrets, aad)
-    }
-
-    fn decrypt(&self, account: &StoredAccount) -> Result<AccountSecrets> {
-        // 通过记录自己的 AAD 解密，任何公开身份被篡改都会在认证阶段失败。
-        decrypt_payload(
-            &self.master_key,
-            &account.nonce,
-            &account.ciphertext,
-            &account.aad(),
-        )
-    }
-
-    fn persist(&self, accounts: &[StoredAccount]) -> Result<()> {
-        // 先写同目录临时文件并同步，再 rename 替换目标；控制文件始终保持完整 JSON。
-        let payload = serde_json::to_vec_pretty(&AccountStoreFile {
-            schema_version: STORE_SCHEMA_VERSION,
-            accounts: accounts.to_vec(),
-        })
-        .context("failed to encode account store")?;
-        let temporary_path = self.directory.join("accounts.json.tmp");
-        write_private_file(&temporary_path, &payload)?;
-        fs::rename(&temporary_path, &self.store_path).with_context(|| {
-            format!(
-                "failed to replace account store {}",
-                self.store_path.display()
-            )
-        })?;
-        set_private_file_permissions(&self.store_path)?;
-        Ok(())
     }
 }
 
@@ -1010,44 +802,6 @@ fn set_private_file_permissions(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_alias(value: &str) -> Result<()> {
-    // arbitern alias 全局唯一；拒绝隐式裁剪或不可预测的超长输入。
-    if value.trim().is_empty() {
-        bail!("alias must not be blank");
-    }
-    if value.trim() != value {
-        bail!("alias must not have leading or trailing whitespace");
-    }
-    if value.chars().count() > 64 {
-        bail!("alias must not exceed 64 characters");
-    }
-    Ok(())
-}
-
-fn validate_exchange_account_id(value: &str) -> Result<()> {
-    if value.trim().is_empty() {
-        bail!("exchange_account_id must not be blank");
-    }
-    if value.trim() != value {
-        bail!("exchange_account_id must not have leading or trailing whitespace");
-    }
-    if value.chars().count() > 512 {
-        bail!("exchange_account_id must not exceed 512 characters");
-    }
-    Ok(())
-}
-
-fn validate_secret(field: &str, value: &str, maximum: usize) -> Result<()> {
-    // 长度上限既防止误传大载荷，也限制日志/API 层潜在的资源放大。
-    if value.is_empty() {
-        bail!("{field} must not be empty");
-    }
-    if value.len() > maximum {
-        bail!("{field} is too long");
-    }
-    Ok(())
-}
-
 fn stable_account_id(venue: Venue, exchange_account_id: &str) -> String {
     // REST 资源 ID 只用于本地引用；真实唯一性遵循 arbitern 的 (exchange id, venue)。
     let mut hasher = Sha256::new();
@@ -1084,25 +838,6 @@ fn legacy_account_aad(account: &LegacyStoredAccount) -> String {
         account.account_id,
         account.id
     )
-}
-
-fn normalized_markets(mut markets: Vec<MarketType>) -> Vec<MarketType> {
-    // 磁盘和 API 输出保持确定性顺序，同时消除迁移产生的重复产品。
-    markets.sort_by_key(|market| market.as_str());
-    markets.dedup();
-    markets
-}
-
-fn validate_enabled_markets(markets: &[MarketType]) -> Result<()> {
-    // arbitern 允许唯一的 enabledMarkets 空数组：账户身份/钱包仍为 Ready，只是不启动产品。
-    // Coin-M 留在领域枚举中仅用于兼容旧数据，当前明确禁用。
-    if normalized_markets(markets.to_vec()).len() != markets.len() {
-        bail!("enabled_markets must not contain duplicates");
-    }
-    if markets.contains(&MarketType::CoinmFutures) {
-        bail!("coinm_futures is temporarily unsupported");
-    }
-    Ok(())
 }
 
 fn remove_temporarily_unsupported_markets(accounts: &mut [StoredAccount]) -> bool {
@@ -1430,7 +1165,7 @@ mod tests {
                 .all(|account| !account.identity_verified)
         );
         reopened.remove(&second.id).await.unwrap();
-        assert_eq!(reopened.len().await, 1);
+        assert_eq!(reopened.account_count().await, 1);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1772,7 +1507,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second.exchange_account_id, "exchange-43");
-        assert_eq!(store.len().await, 2);
+        assert_eq!(store.account_count().await, 2);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1805,7 +1540,7 @@ mod tests {
         assert_eq!(secrets.api_key, account().secrets.api_key);
         assert_eq!(secrets.api_secret, account().secrets.api_secret);
         assert_eq!(store.remove(&created.id).await.unwrap().id, created.id);
-        assert_eq!(store.len().await, 0);
+        assert_eq!(store.account_count().await, 0);
         fs::remove_dir_all(directory).unwrap();
     }
 
