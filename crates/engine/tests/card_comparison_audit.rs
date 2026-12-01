@@ -1,13 +1,13 @@
-//! Astro 对照审计的场景验证：通过生产公开 API 固定盘口定量、周期重建与账户归属边界。
+//! Card 对照审计的场景验证：通过生产公开 API 固定盘口定量、周期重建与账户归属边界。
 //! 输入均为合成离线数据，输出是行为断言；同时固定原始回归单位与旧显示倍率隔离。
 //! 不模拟交易所、不发单，也不定义第二套执行算法。
 
 use arb_domain::{
-    AccountPosition, AccountScope, AstroCardOptions, MarketType, PositionKey, PositionSide, Venue,
+    AccountPosition, AccountScope, CardOptions, MarketType, PositionKey, PositionSide, Venue,
 };
 use arb_engine_core::{
-    AccountMirror, AstroPriceAlertInput, AstroPriceAlertState, PairLegLockKey, PairLockRegistry,
-    PositionBatchSignal, PositionBatchSignalInput, bbo_order_quantity, evaluate_astro_price_alerts,
+    AccountMirror, CardPriceAlertInput, CardPriceAlertState, PairLegLockKey, PairLockRegistry,
+    PositionBatchSignal, PositionBatchSignalInput, bbo_order_quantity, evaluate_card_price_alerts,
     position_batch_signal,
 };
 use rust_decimal::Decimal;
@@ -15,26 +15,26 @@ use tokio::sync::mpsc;
 
 #[test]
 fn regression_alert_contract_uses_raw_units_with_legacy_multiplier() {
-    let options = AstroCardOptions {
+    let options = CardOptions {
         greater_price_alert: Some(Decimal::new(465, 1)),
         less_price_alert: Some(Decimal::new(46, 0)),
-        ..AstroCardOptions::default()
+        ..CardOptions::default()
     };
-    let input = AstroPriceAlertInput {
+    let input = CardPriceAlertInput {
         is_ratio: true,
         open_point: Some(Decimal::new(462, 1)),
         close_point: Some(Decimal::new(458, 1)),
         regression: Some(Decimal::new(462, 1)),
         now_ms: 1,
-        ..AstroPriceAlertInput::default()
+        ..CardPriceAlertInput::default()
     };
-    let baseline = evaluate_astro_price_alerts(&options, AstroPriceAlertState::default(), input);
-    let legacy = evaluate_astro_price_alerts(
-        &AstroCardOptions {
+    let baseline = evaluate_card_price_alerts(&options, CardPriceAlertState::default(), input);
+    let legacy = evaluate_card_price_alerts(
+        &CardOptions {
             rate_multiply: Decimal::from(1000),
             ..options
         },
-        AstroPriceAlertState::default(),
+        CardPriceAlertState::default(),
         input,
     );
     assert_eq!(baseline.display.open, Some(Decimal::ZERO));
@@ -99,7 +99,7 @@ fn batch_signal_rechecks_current_metrics_without_latched_cycle_state() {
 }
 
 #[test]
-fn depth_sizing_has_an_exchange_minimum_but_no_astro_user_maximum() {
+fn depth_sizing_has_an_exchange_minimum_but_no_card_user_maximum() {
     assert_eq!(
         bbo_order_quantity(Decimal::ONE, Decimal::TWO),
         Some(Decimal::TWO)

@@ -94,61 +94,61 @@ pub trait ControlStatePort: Send + Sync {
 
     async fn delete_hedging(&self, id: &str) -> Result<(), ControlStateError>;
 
-    async fn load_astro_settings(
+    async fn load_card_settings(
         &self,
-    ) -> Result<Option<arb_domain::AstroGlobalSettings>, ControlStateError> {
+    ) -> Result<Option<arb_domain::CardGlobalSettings>, ControlStateError> {
         Ok(None)
     }
-    async fn save_astro_settings(
+    async fn save_card_settings(
         &self,
-        _settings: arb_domain::AstroGlobalSettings,
+        _settings: arb_domain::CardGlobalSettings,
     ) -> Result<(), ControlStateError> {
         Err(ControlStateError::Storage(
-            "Astro settings are unavailable".into(),
+            "Card settings are unavailable".into(),
         ))
     }
 
-    async fn load_astro_funding_snapshot(
+    async fn load_card_funding_snapshot(
         &self,
-    ) -> Result<Option<arb_domain::AstroFundingSnapshot>, ControlStateError> {
+    ) -> Result<Option<arb_domain::CardFundingSnapshot>, ControlStateError> {
         Ok(None)
     }
-    async fn save_astro_funding_snapshot(
+    async fn save_card_funding_snapshot(
         &self,
-        _snapshot: Option<arb_domain::AstroFundingSnapshot>,
+        _snapshot: Option<arb_domain::CardFundingSnapshot>,
     ) -> Result<(), ControlStateError> {
         Err(ControlStateError::Storage(
-            "Astro funding snapshot is unavailable".into(),
+            "Card funding snapshot is unavailable".into(),
         ))
     }
 
     /// Pause only the card status after an observed LIQ/ADL fill or completed manual liquidation.
-    async fn pause_astro_card(&self, _id: &str) -> Result<(), ControlStateError> {
+    async fn pause_card(&self, _id: &str) -> Result<(), ControlStateError> {
         Err(ControlStateError::Storage(
-            "Astro card pause is unavailable".into(),
+            "Card card pause is unavailable".into(),
         ))
     }
 
-    async fn load_astro_checkpoint(
+    async fn load_card_checkpoint(
         &self,
         id: &str,
-    ) -> Result<Option<arb_domain::AstroCardCheckpoint>, ControlStateError>;
-    async fn save_astro_checkpoint(
+    ) -> Result<Option<arb_domain::CardCheckpoint>, ControlStateError>;
+    async fn save_card_checkpoint(
         &self,
         id: &str,
-        value: arb_domain::AstroCardCheckpoint,
+        value: arb_domain::CardCheckpoint,
     ) -> Result<(), ControlStateError>;
     /// Persist only the still-matching scheduled adjustment, without overwriting later user edits.
-    async fn apply_astro_adjustment(&self, id: &str, at_ms: i64) -> Result<(), ControlStateError>;
-    async fn list_astro_profits(
+    async fn apply_card_adjustment(&self, id: &str, at_ms: i64) -> Result<(), ControlStateError>;
+    async fn list_card_profits(
         &self,
         id: &str,
-    ) -> Result<Vec<arb_domain::AstroProfit>, ControlStateError>;
-    async fn insert_astro_profit(
+    ) -> Result<Vec<arb_domain::CardProfit>, ControlStateError>;
+    async fn insert_card_profit(
         &self,
-        profit: arb_domain::AstroProfit,
+        profit: arb_domain::CardProfit,
     ) -> Result<(), ControlStateError>;
-    async fn delete_astro_profit(&self, id: &str, profit_id: &str)
+    async fn delete_card_profit(&self, id: &str, profit_id: &str)
     -> Result<(), ControlStateError>;
 
     async fn load_hedging(&self, id: &str) -> Result<Option<HedgingRecord>, ControlStateError>;

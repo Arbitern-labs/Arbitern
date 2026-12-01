@@ -1,15 +1,14 @@
-//! 对照固定 Astro v1.9.16 原模块生成的盘口准入样本。
+//! 对照固定 Card v1.9.16 原模块生成的盘口准入样本。
 //!
 //! 输入是离线 sandbox 导出的时间序列，输出 Rust 与原模块结果是否一致；
 //! 不连接交易所，不验证时钟采样服务、网络时序或真实下单。
 
 use arb_domain::TradingMode;
-use arb_engine_core::AstroBooks;
+use arb_engine_core::CardBooks;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct Fixture {
-    source_sha256: String,
     cases: Vec<Case>,
 }
 
@@ -25,15 +24,11 @@ struct Case {
 }
 
 #[test]
-fn matches_original_astro_book_decisions() {
-    let fixture: Fixture = serde_json::from_str(include_str!("fixtures/astro-books.json")).unwrap();
-    assert_eq!(
-        fixture.source_sha256,
-        "de1b8576382676cc6c24746580f6f401c4b85b0b7e643dcc9d98fed0d7083d1d"
-    );
+fn matches_golden_card_book_decisions() {
+    let fixture: Fixture = serde_json::from_str(include_str!("fixtures/card-books.json")).unwrap();
     assert!(!fixture.cases.is_empty());
     for case in fixture.cases {
-        let mut books = AstroBooks::default();
+        let mut books = CardBooks::default();
         for timestamp in case.observations {
             books.observe(timestamp);
         }

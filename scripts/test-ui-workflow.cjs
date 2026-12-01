@@ -25,8 +25,8 @@ const SPREAD_LINE_DESKTOP_SCREENSHOT_PATH = path.join("/tmp", "arbitern-spread-l
 const SPREAD_LINE_MOBILE_SCREENSHOT_PATH = path.join("/tmp", "arbitern-spread-line-mobile.png");
 const POSITION_LADDER_DESKTOP_SCREENSHOT_PATH = path.join("/tmp", "arbitern-position-ladder-desktop.png");
 const POSITION_LADDER_MOBILE_SCREENSHOT_PATH = path.join("/tmp", "arbitern-position-ladder-mobile.png");
-const ASTRO_POSITION_LADDER_DESKTOP_SCREENSHOT_PATH = path.join("/tmp", "arbitern-astro-position-ladder-desktop.png");
-const ASTRO_POSITION_LADDER_MOBILE_SCREENSHOT_PATH = path.join("/tmp", "arbitern-astro-position-ladder-mobile.png");
+const CARD_POSITION_LADDER_DESKTOP_SCREENSHOT_PATH = path.join("/tmp", "arbitern-card-position-ladder-desktop.png");
+const CARD_POSITION_LADDER_MOBILE_SCREENSHOT_PATH = path.join("/tmp", "arbitern-card-position-ladder-mobile.png");
 const LEVERAGE_SELECTOR_SCREENSHOT_PATH = path.join("/tmp", "arbitern-ui-leverage-selector.png");
 const LEVERAGE_SELECTOR_NARROW_SCREENSHOT_PATH = path.join("/tmp", "arbitern-ui-leverage-selector-narrow.png");
 const FRACTIONAL_LEVERAGE_SELECTOR_SCREENSHOT_PATH = path.join("/tmp", "arbitern-ui-leverage-selector-fractional.png");
@@ -384,7 +384,7 @@ function makeMockState() {
     nextStatusUpdateDelayMs: 0,
     nextStatusUpdateFailure: null,
     expectedStatusUpdateFailures: 0,
-    astroGlobalSettings: {
+    cardGlobalSettings: {
       settings: {
         max_hold: "0",
         mmr_forbid_open: "0",
@@ -494,10 +494,10 @@ async function handleApi(route, state) {
     state.executionApiLatencyRequests += 1;
     return responseJson(route, state.executionApiLatency);
   }
-  if (pathname === "/api/v1/astro/settings" && method === "GET") {
-    return responseJson(route, state.astroGlobalSettings);
+  if (pathname === "/api/v1/card/settings" && method === "GET") {
+    return responseJson(route, state.cardGlobalSettings);
   }
-  if (pathname === "/api/v1/astro/settings" && method === "PUT") {
+  if (pathname === "/api/v1/card/settings" && method === "PUT") {
     const body = jsonBody(request);
     assert.deepEqual(Object.keys(body).sort(), [
       "adl_liq_clean",
@@ -512,8 +512,8 @@ async function handleApi(route, state) {
       assert.equal(typeof body[key], "string", `${key} must remain a decimal string`);
     }
     recordMutation(body);
-    state.astroGlobalSettings = { settings: body, configured: true, held_cost: state.astroGlobalSettings.held_cost };
-    return responseJson(route, state.astroGlobalSettings);
+    state.cardGlobalSettings = { settings: body, configured: true, held_cost: state.cardGlobalSettings.held_cost };
+    return responseJson(route, state.cardGlobalSettings);
   }
   if (pathname === "/api/v1/records" && method === "GET") return responseJson(route, []);
   if (pathname === "/api/v1/log-levels" && method === "GET") {
@@ -1731,7 +1731,7 @@ async function assertCombinedPnl(page, state, recordName) {
   assert.deepEqual(metricFields.map((field) => field.label), [
     "实时开清", "仓位价值(U)", "开清条件", "实开实清", "开仓均价", "仓位数量", "仓位限额(U)", "下单范围",
     "实时指数", "实时费率", "结算周期", "费率结算", "实时MMR", "ADL",
-  ], `${recordName} Astro primary metric order`);
+  ], `${recordName} Card primary metric order`);
   assert.match(await strategyMetricRow(card, "仓位限额(U)").locator("dt").getAttribute("data-hint"), /逐腿仓位限额/);
   for (const label of ["开清条件", "实开实清"]) {
     assert.match(await strategyMetricRow(card, label).locator("dd").textContent(), /%/);
@@ -1878,7 +1878,7 @@ async function assertUnavailableMarketCard(page, state, recordName) {
   const diagnostic = card.locator(".strategy-card__diagnostic, .strat-row__diagnostic");
   const unavailableCodes = [
     "missing-market", "missing-bbo-field", "mixed-frame-version",
-    "invalid-bbo", "timestamp-overflow", "stale-bbo", "astro-book-freshness",
+    "invalid-bbo", "timestamp-overflow", "stale-bbo", "card-book-freshness",
   ];
   const metricColors = async (metrics) => metrics.evaluate((element) => Object.fromEntries(
     [...element.querySelectorAll("dl > div, .strategy-card__funding-delta")].map((row) => {
@@ -1937,7 +1937,7 @@ async function assertUnavailableMarketCard(page, state, recordName) {
 
     updateMockHedging(state, original.hedging.id, {
       hedging: { status: "disabled" },
-      execution_diagnostic: { code: "astro-book-freshness", message: "mock stale disabled diagnostic" },
+      execution_diagnostic: { code: "card-book-freshness", message: "mock stale disabled diagnostic" },
     });
     await card.locator('.strategy-card__status[data-status="disabled"]').waitFor();
     await waitForUnavailable(false);
@@ -4752,7 +4752,7 @@ async function run() {
       assert.equal(layout.columns, expectedColumns, `${width}px strategy grid should use the 260px minimum`);
       assert(layout.minCardWidth >= 260, `${width}px strategy cards must keep their 260px minimum: ${JSON.stringify(layout)}`);
       assert.equal(layout.overflow || layout.listOverflow, false, `${width}px strategy cards must not overflow`);
-      assert(layout.metricCounts.every((count) => count === 14), "cards retain the 14 Astro primary rows; PnL is in the menu and funding periods have their own row");
+      assert(layout.metricCounts.every((count) => count === 14), "cards retain the 14 Card primary rows; PnL is in the menu and funding periods have their own row");
       assert(layout.firstTop >= layout.visibleTop && layout.firstRowBottom <= layout.visibleBottom,
         `${width}×${height} must show a complete card including its actions: ${JSON.stringify(layout)}`);
       cardLayouts.push({ width, height, ...layout });
@@ -4765,7 +4765,7 @@ async function run() {
     await switchMainTab(page, "交易", "监控");
     await assertVisible(strategyRow, "restored strategy after density check");
     assert.equal(state.mutations.length, densityWritesBefore, "density checks must not write strategies");
-    completed.push("Astro 卡片：14 项主指标、说明弹层 5 项额外指标与交易轮次入口，当前/条件百分比与 R 徽标，260px 最小宽度、13px 指标与 110% 缩放无文字/工具越界，完整卡片及操作可见");
+    completed.push("Card 卡片：14 项主指标、说明弹层 5 项额外指标与交易轮次入口，当前/条件百分比与 R 徽标，260px 最小宽度、13px 指标与 110% 缩放无文字/工具越界，完整卡片及操作可见");
 
     await page.screenshot({ path: "/tmp/arbitern-tabs-trading.png", fullPage: true });
     const strategyFilterGroup = page.getByRole("group", { name: "策略状态筛选", exact: true });
@@ -5426,7 +5426,7 @@ async function run() {
     await assertFuturesRatioWorkflow(page, state);
     completed.push("FR 策略：表单/卡片/详情统一百分比，未编辑原始阈值精度保留、回归基准转换、0.1–10 持仓价值比例、单笔金额范围、编辑保存与 FR→FF 切换通过 mock 浏览器验收");
     await assertPositionLadderWorkflow(page, state);
-    completed.push("仓位阶梯：普通策略创建/编辑的百分比↔bps精确转换、双侧回填、单侧取消、删除最后一档与 null 清除，桌面/320px 无横溢出；FR Astro 拒绝不支持的 stepOpen/stepClose 梯度");
+    completed.push("仓位阶梯：普通策略创建/编辑的百分比↔bps精确转换、双侧回填、单侧取消、删除最后一档与 null 清除，桌面/320px 无横溢出；FR Card 拒绝不支持的 stepOpen/stepClose 梯度");
     await assertCopyStrategyWorkflow(page, state);
     completed.push("复制策略：取消零写入、普通/FR 配置与阶梯精度保留、独立停用创建和原策略不变通过");
     await assertSignedSpreadWorkflow(page, state);
@@ -5449,8 +5449,8 @@ async function run() {
       spreadLineMobileScreenshot: SPREAD_LINE_MOBILE_SCREENSHOT_PATH,
       positionLadderDesktopScreenshot: POSITION_LADDER_DESKTOP_SCREENSHOT_PATH,
       positionLadderMobileScreenshot: POSITION_LADDER_MOBILE_SCREENSHOT_PATH,
-      astroPositionLadderDesktopScreenshot: ASTRO_POSITION_LADDER_DESKTOP_SCREENSHOT_PATH,
-      astroPositionLadderMobileScreenshot: ASTRO_POSITION_LADDER_MOBILE_SCREENSHOT_PATH,
+      cardPositionLadderDesktopScreenshot: CARD_POSITION_LADDER_DESKTOP_SCREENSHOT_PATH,
+      cardPositionLadderMobileScreenshot: CARD_POSITION_LADDER_MOBILE_SCREENSHOT_PATH,
       hedgingMetricRequestCount: state.hedgingMetricRequests.length,
       mutationCounts: {
         beforeStrategyPrefill,

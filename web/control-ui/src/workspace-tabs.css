@@ -468,7 +468,7 @@
   .profit-records-footer .ant-pagination-total-text { width: 100%; }
 }
 
-/* Astro card: compact single-column metrics, percentage conditions and a baseline badge. */
+/* Card card: compact single-column metrics, percentage conditions and a baseline badge. */
 .strategy-card__type-marker { flex: none; width: 9px; height: 9px; border-radius: 1px; background: #c49335; }
 .strategy-card__type-marker[data-type="FR"] { background: #a349df; }
 .strategy-card__type-marker[data-type="SS"] { background: #368f5b; }

@@ -102,7 +102,7 @@ impl HedgingTickObservation {
                 Self::PairLockBusy
                 | Self::BatchIdle {
                     reason:
-                        "astro-order-rate-limit" | "fr-calculation-throttle" | "mode-signal-wait",
+                        "card-order-rate-limit" | "fr-calculation-throttle" | "mode-signal-wait",
                 },
             ) => blocked,
             _ => self,
@@ -262,15 +262,15 @@ impl HedgingTickObservation {
                 "当前交易模式正在等待机会确认；仅在后续行情变化时重新判断。".into(),
             ),
             Self::BatchIdle {
-                reason: "astro-stop-trade" | "stock-unknown-no-resubmit",
+                reason: "card-stop-trade" | "stock-unknown-no-resubmit",
             } => (
-                "astro-stop-trade",
+                "card-stop-trade",
                 "订单结果尚未确认，自动交易已暂停。请核对交易所订单和持仓；仍可手动清仓。".into(),
             ),
             Self::BatchIdle {
-                reason: "astro-book-freshness",
+                reason: "card-book-freshness",
             } => (
-                "astro-book-freshness",
+                "card-book-freshness",
                 "盘口源时间、两腿时差或更新间隔未通过准入，等待有效行情。".into(),
             ),
             Self::BatchIdle {
@@ -384,7 +384,7 @@ mod tests {
             },
         };
         let waiting = HedgingTickObservation::BatchIdle {
-            reason: "astro-order-rate-limit",
+            reason: "card-order-rate-limit",
         };
         let diagnostic = waiting.after(Some(blocked)).diagnostic().unwrap();
         assert!(
@@ -426,11 +426,11 @@ mod tests {
     #[test]
     fn stopped_card_is_visible_and_valid_single_leg_submission_is_not_an_error() {
         let stopped = HedgingTickObservation::BatchIdle {
-            reason: "astro-stop-trade",
+            reason: "card-stop-trade",
         }
         .diagnostic()
         .unwrap();
-        assert_eq!(stopped.code, "astro-stop-trade");
+        assert_eq!(stopped.code, "card-stop-trade");
         assert_eq!(
             stopped.message,
             "订单结果尚未确认，自动交易已暂停。请核对交易所订单和持仓；仍可手动清仓。"

@@ -1,7 +1,7 @@
 //! 按原始订单身份归属的卡片仓位内存投影。
 //!
 //! 发单前接收不可变归属，累计 ACK/订单量与幂等成交共用一个数量口径；输出卡片数量、开仓均价
-//! 和 Astro 数量、收益摘要；明确的强平/ADL 分配只投影真实成交。账户快照不覆盖分账。
+//! 和 Card 数量、收益摘要；明确的强平/ADL 分配只投影真实成交。账户快照不覆盖分账。
 //! 后台写入暂存事实并持久分配真实资金费，启动回放；执行相关方法仅访问内存。
 //! 本模块不查询账户、不下单，也不决定策略信号或补偿数量。
 
@@ -39,7 +39,7 @@ struct State {
     reset_cutoffs: HashMap<HoldingKey, i64>,
     retired_orders: HashMap<HoldingKey, i64>,
     reset_seeds: HashMap<HoldingKey, (Decimal, Option<Decimal>)>,
-    pending_profits: VecDeque<arb_domain::AstroProfit>,
+    pending_profits: VecDeque<arb_domain::CardProfit>,
     fee_quotes: HashMap<OrderKey, Decimal>,
     open_times: HashMap<String, i64>,
     profit_due: HashMap<String, (i64, OrderOwnership)>,
@@ -119,10 +119,10 @@ impl StrategyPositions {
             .collect()
     }
 
-    /// One delayed Astro bookkeeping callback, independent of account convergence and Episode.
+    /// One delayed Card bookkeeping callback, independent of account convergence and Episode.
     /// A newer opening within 2.5 seconds cancels this callback, as in calculateAndRecordProfit.
     /// Explicit closes retain ownership until the caller confirms no residual or pending order.
-    pub async fn settle_astro_cards(
+    pub async fn settle_cards(
         &self,
         now_ns: i64,
         closing_cards: &HashSet<String>,
@@ -244,15 +244,15 @@ impl StrategyPositions {
         true
     }
 
-    /// Returns the Astro card's cumulative opening/closing averages and display profit.
+    /// Returns the Card card's cumulative opening/closing averages and display profit.
     ///
     /// This is a read-only projection of attributed order facts. Transfers never contribute to
     /// `realized_profit`; incomplete prices or fees leave that field unknown instead of inventing
     /// a zero. The caller owns persistence and presentation of the returned value.
-    pub async fn astro_card_profit_summary(
+    pub async fn card_profit_summary(
         &self,
         hedging: &arb_domain::Hedging,
-    ) -> arb_domain::AstroCardProfitSummary {
+    ) -> arb_domain::CardProfitSummary {
         let state = self.state.read().await;
         card_profit_summary(&state, &hedging.id, [&hedging.long, &hedging.short])
     }
@@ -274,7 +274,7 @@ impl StrategyPositions {
         }
     }
 
-    pub async fn pending_profits(&self) -> Vec<arb_domain::AstroProfit> {
+    pub async fn pending_profits(&self) -> Vec<arb_domain::CardProfit> {
         self.state
             .read()
             .await
@@ -800,7 +800,7 @@ impl StrategyPositions {
             .sum()
     }
 
-    /// Returns Astro's last opening-derived long/short quantity ratio for this card.
+    /// Returns Card's last opening-derived long/short quantity ratio for this card.
     pub async fn position_rate(
         &self,
         id: &str,
@@ -1005,7 +1005,7 @@ fn card_accounting(state: &State, id: &str, legs: [&HedgingLeg; 2]) -> CardAccou
             }
             let (quantity, price) = filled_amount(order);
             if owner.opening {
-                // Astro aMaxPos/bMaxPos sum opening rows without a status filter. Keep this
+                // Card aMaxPos/bMaxPos sum opening rows without a status filter. Keep this
                 // display total separate from confirmed quantities used by averages and PnL.
                 accounting.legs[index].ordered_open_quantity += if order.terminal {
                     quantity
@@ -1142,9 +1142,9 @@ fn card_profit_summary(
     state: &State,
     id: &str,
     legs: [&HedgingLeg; 2],
-) -> arb_domain::AstroCardProfitSummary {
+) -> arb_domain::CardProfitSummary {
     let accounting = card_accounting(state, id, legs);
-    arb_domain::AstroCardProfitSummary {
+    arb_domain::CardProfitSummary {
         long_open_average: average(
             accounting.legs[0].open_quantity,
             accounting.legs[0].open_notional,
@@ -1177,7 +1177,7 @@ fn card_profit(
     id: &str,
     legs: [&HedgingLeg; 2],
     now_ns: i64,
-) -> Option<arb_domain::AstroProfit> {
+) -> Option<arb_domain::CardProfit> {
     let accounting = card_accounting(state, id, legs);
     if accounting.has_transfer || accounting.all_fees.is_none() {
         return None;
@@ -1207,13 +1207,13 @@ fn card_profit(
     let amount = (long_close - long_open) * long.close_quantity
         + (short_open - short_close) * short.close_quantity
         + accounting.all_fees?;
-    Some(arb_domain::AstroProfit {
-        id: format!("astro:{id}:{now_ns}"),
+    Some(arb_domain::CardProfit {
+        id: format!("card:{id}:{now_ns}"),
         hedging: id.into(),
         amount,
         remark: "卡片成交结算".into(),
         created_at_ms: now_ns / 1_000_000,
-        kind: arb_domain::AstroProfitKind::from_legs(
+        kind: arb_domain::CardProfitKind::from_legs(
             legs[0],
             legs[1],
             accounting.strategy_id.as_deref(),
@@ -1798,7 +1798,7 @@ fn position_direction(position: &AccountPosition) -> Option<OrderSide> {
 
 #[cfg(test)]
 mod tests {
-    //! Astro 卡片结算回归：验证 FS 双腿清零、reset 回放隔离和短窗口重开。
+    //! Card 卡片结算回归：验证 FS 双腿清零、reset 回放隔离和短窗口重开。
 
     use super::{CardAccounting, CardLegAccounting, StrategyPositions, display_realized_profit};
     use arb_domain::{
@@ -2277,7 +2277,7 @@ mod tests {
 
         assert!(
             replayed
-                .settle_astro_cards(now, &HashSet::new())
+                .settle_cards(now, &HashSet::new())
                 .await
                 .is_empty()
         );
@@ -2287,7 +2287,7 @@ mod tests {
         late.average_fill_price = Some(decimal("90"));
         replayed.confirm(late, now + 1).await;
         assert_eq!(
-            replayed.settle_astro_cards(now + 2, &HashSet::new()).await,
+            replayed.settle_cards(now + 2, &HashSet::new()).await,
             vec!["fs-card"]
         );
         assert_eq!(replayed.pending_profits().await[0].amount, decimal("20"));
@@ -2318,7 +2318,7 @@ mod tests {
 
         assert!(
             positions
-                .settle_astro_cards(now, &HashSet::new())
+                .settle_cards(now, &HashSet::new())
                 .await
                 .is_empty()
         );
@@ -2326,7 +2326,7 @@ mod tests {
 
         positions.record_fill_fee(&fill, Some(decimal("-1"))).await;
         assert_eq!(
-            positions.settle_astro_cards(now + 1, &HashSet::new()).await,
+            positions.settle_cards(now + 1, &HashSet::new()).await,
             vec!["fs-card"]
         );
         assert_eq!(positions.pending_profits().await[0].amount, decimal("19"));
@@ -2337,7 +2337,7 @@ mod tests {
         let now = 6_500_000_101;
         let (positions, _) = seed_settlement(false).await;
         let hedging = settlement_card();
-        let initial = positions.astro_card_profit_summary(&hedging).await;
+        let initial = positions.card_profit_summary(&hedging).await;
         assert_eq!(initial.long_open_average, Some(decimal("100")));
         assert_eq!(initial.short_open_average, Some(decimal("100")));
         assert_eq!(initial.long_close_average, Some(decimal("110")));
@@ -2359,7 +2359,7 @@ mod tests {
                 50_000_000,
             )
             .await;
-        let with_pending = positions.astro_card_profit_summary(&hedging).await;
+        let with_pending = positions.card_profit_summary(&hedging).await;
         assert_eq!(with_pending.long_open_quantity, decimal("3"));
         assert_eq!(with_pending.long_open_average, Some(decimal("100")));
         assert_eq!(with_pending.realized_profit, Some(decimal("20")));
@@ -2384,16 +2384,16 @@ mod tests {
         };
         positions.observe(&AccountFact::Fill(fill.clone())).await;
         positions.record_fill_fee(&fill, Some(decimal("-2"))).await;
-        let with_display_fee = positions.astro_card_profit_summary(&hedging).await;
+        let with_display_fee = positions.card_profit_summary(&hedging).await;
         assert_eq!(with_display_fee.realized_profit, Some(decimal("16")));
 
         assert_eq!(
-            positions.settle_astro_cards(now, &HashSet::new()).await,
+            positions.settle_cards(now, &HashSet::new()).await,
             vec!["fs-card"]
         );
         let profit = &positions.pending_profits().await[0];
         assert_eq!(profit.amount, decimal("18"));
-        assert_eq!(profit.kind, arb_domain::AstroProfitKind::FS);
+        assert_eq!(profit.kind, arb_domain::CardProfitKind::FS);
         assert_eq!(profit.start_ts_ms, Some(100));
     }
 
@@ -2414,7 +2414,7 @@ mod tests {
                 1,
             )
             .await;
-        let pending = positions.astro_card_profit_summary(&hedging).await;
+        let pending = positions.card_profit_summary(&hedging).await;
         assert_eq!(pending.long_open_quantity, decimal("2"));
         assert_eq!(pending.long_open_average, None);
         let mut state = filled_state(
@@ -2427,7 +2427,7 @@ mod tests {
         state.status = OrderStatus::Cancelled;
         state.requested_quantity = decimal("2");
         positions.confirm(state, 2).await;
-        let confirmed = positions.astro_card_profit_summary(&hedging).await;
+        let confirmed = positions.card_profit_summary(&hedging).await;
         assert_eq!(confirmed.long_open_quantity, decimal("1.5"));
         assert_eq!(confirmed.long_open_average, Some(decimal("100")));
     }
@@ -2801,7 +2801,7 @@ mod tests {
 
         assert_eq!(
             positions
-                .settle_astro_cards(2_500_000_201, &HashSet::from(["fs-card".into()]))
+                .settle_cards(2_500_000_201, &HashSet::from(["fs-card".into()]))
                 .await,
             Vec::<String>::new()
         );
@@ -2811,7 +2811,7 @@ mod tests {
         );
         assert!(
             positions
-                .settle_astro_cards(2_500_000_201, &HashSet::new())
+                .settle_cards(2_500_000_201, &HashSet::new())
                 .await
                 .is_empty()
         );
@@ -2891,7 +2891,7 @@ mod tests {
 
         assert!(
             positions
-                .settle_astro_cards(2_500_000_201, &HashSet::new())
+                .settle_cards(2_500_000_201, &HashSet::new())
                 .await
                 .is_empty()
         );

@@ -345,10 +345,10 @@
 .wb-edtabs{position:sticky;top:0;z-index:3;display:flex;gap:2px;padding:0 14px;background:var(--panel);border-bottom:1px solid var(--line)}
 .wb-edtabs button{height:38px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:none;font-size:13px;cursor:pointer;color:var(--text)}
 .wb-edtabs button.on{border-bottom-color:var(--accent);font-weight:600}
-.wb-editor-form:has(.futures-ratio-inputs--astro) .wb-edtabs{display:none}
-.wb-editor-form[data-tab=common]:not(:has(.futures-ratio-inputs--astro)) :is(.strategy-execution-controls,.slippage-advanced-control,.strategy-card-options){display:none}
-.wb-editor-form[data-tab=exec]:not(:has(.futures-ratio-inputs--astro)) :is(.strategy-basics-grid,.strategy-options-grid,.spread-threshold-inputs,.strategy-amount-grid,.strategy-form-row--leverage,.strategy-card-options,.strategy-form-note){display:none}
-.wb-editor-form[data-tab=adjust]:not(:has(.futures-ratio-inputs--astro)) :is(.strategy-basics-grid,.strategy-options-grid,.spread-threshold-inputs,.strategy-amount-grid,.strategy-form-row--leverage,.strategy-execution-controls,.slippage-advanced-control,.strategy-form-note){display:none}
+.wb-editor-form:has(.futures-ratio-inputs--card) .wb-edtabs{display:none}
+.wb-editor-form[data-tab=common]:not(:has(.futures-ratio-inputs--card)) :is(.strategy-execution-controls,.slippage-advanced-control,.strategy-card-options){display:none}
+.wb-editor-form[data-tab=exec]:not(:has(.futures-ratio-inputs--card)) :is(.strategy-basics-grid,.strategy-options-grid,.spread-threshold-inputs,.strategy-amount-grid,.strategy-form-row--leverage,.strategy-card-options,.strategy-form-note){display:none}
+.wb-editor-form[data-tab=adjust]:not(:has(.futures-ratio-inputs--card)) :is(.strategy-basics-grid,.strategy-options-grid,.spread-threshold-inputs,.strategy-amount-grid,.strategy-form-row--leverage,.strategy-execution-controls,.slippage-advanced-control,.strategy-form-note){display:none}
 
 /* 设置页（原型类名，样式在 proto.css）：三栏网格占工作台主区域；窄屏改为单列 */
 .wb .wbp.spage{display:grid;grid-template-columns:200px minmax(0,1fr) 320px;min-width:0;min-height:0;background:var(--bg)}

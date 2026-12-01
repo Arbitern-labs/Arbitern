@@ -2,7 +2,7 @@
 //!
 //! 消费有归属的成交和资金费，后台确认账户归零后封存审计轮次；启动从账本恢复归属。
 //! 审计失败不授予或撤销卡片交易许可，不改变策略目标、不自动停用卡片；卡片业务生命周期由
-//! Astro 状态负责。外部协议、实时交易决策、HTTP 查询和数据库事务实现不属于本模块。
+//! Card 状态负责。外部协议、实时交易决策、HTTP 查询和数据库事务实现不属于本模块。
 
 use crate::{
     AccountMirror, LedgerService, LedgerServiceError, MarketStore, PairCatalogStore,
@@ -1149,7 +1149,7 @@ impl EpisodeProjector {
         }
     }
 
-    /// Delimit the audit episode after Astro resets its card bookkeeping; this never controls orders.
+    /// Delimit the audit episode after Card resets its card bookkeeping; this never controls orders.
     ///
     /// # Errors
     /// Returns the persistence error when the audit episode cannot be read or updated.
@@ -1687,35 +1687,35 @@ mod tests {
             panic!("unused in episode projection test")
         }
 
-        async fn load_astro_checkpoint(
+        async fn load_card_checkpoint(
             &self,
             _: &str,
-        ) -> Result<Option<arb_domain::AstroCardCheckpoint>, ControlStateError> {
+        ) -> Result<Option<arb_domain::CardCheckpoint>, ControlStateError> {
             Ok(None)
         }
-        async fn save_astro_checkpoint(
+        async fn save_card_checkpoint(
             &self,
             _: &str,
-            _: arb_domain::AstroCardCheckpoint,
+            _: arb_domain::CardCheckpoint,
         ) -> Result<(), ControlStateError> {
             unreachable!()
         }
-        async fn apply_astro_adjustment(&self, _: &str, _: i64) -> Result<(), ControlStateError> {
+        async fn apply_card_adjustment(&self, _: &str, _: i64) -> Result<(), ControlStateError> {
             unreachable!()
         }
-        async fn list_astro_profits(
+        async fn list_card_profits(
             &self,
             _: &str,
-        ) -> Result<Vec<arb_domain::AstroProfit>, ControlStateError> {
+        ) -> Result<Vec<arb_domain::CardProfit>, ControlStateError> {
             unreachable!()
         }
-        async fn insert_astro_profit(
+        async fn insert_card_profit(
             &self,
-            _: arb_domain::AstroProfit,
+            _: arb_domain::CardProfit,
         ) -> Result<(), ControlStateError> {
             unreachable!()
         }
-        async fn delete_astro_profit(&self, _: &str, _: &str) -> Result<(), ControlStateError> {
+        async fn delete_card_profit(&self, _: &str, _: &str) -> Result<(), ControlStateError> {
             unreachable!()
         }
 

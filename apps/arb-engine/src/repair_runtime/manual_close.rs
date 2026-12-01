@@ -274,17 +274,17 @@ impl RepairCoordinator {
             let _persistence = self.card_persistence.lock().await;
             if let Some(state) = &self.control_state {
                 state
-                    .save_astro_checkpoint(
+                    .save_card_checkpoint(
                         &h.id,
-                        arb_domain::AstroCardCheckpoint {
+                        arb_domain::CardCheckpoint {
                             single_leg: false,
                             disable_open: false,
                             position_rate: None,
-                            ..arb_domain::AstroCardCheckpoint::default()
+                            ..arb_domain::CardCheckpoint::default()
                         },
                     )
                     .await?;
-                state.pause_astro_card(&h.id).await?;
+                state.pause_card(&h.id).await?;
             }
             if let Some(shared) = self.runtime_hedgings.shared(&h.id).await {
                 shared.write().await.state.hedging.status = HedgingStatus::Disabled;
@@ -294,7 +294,7 @@ impl RepairCoordinator {
                 .await
                 .retain(|job| job.record.state.hedging.id != h.id);
             self.accounts.forced_closes.clear_card(&h.id).await;
-            *card.lock().await = arb_engine_core::AstroCardState::default();
+            *card.lock().await = arb_engine_core::CardState::default();
             self.runtime_hedgings.clear_closing_ratio(&h.id).await;
             return Ok(true);
         }
@@ -381,7 +381,7 @@ impl RepairCoordinator {
                 } else {
                     PositionSide::Short
                 },
-                arb_domain::AstroTransferMode::position_side,
+                arb_domain::CardTransferMode::position_side,
             );
             let positions = self
                 .accounts
@@ -446,7 +446,7 @@ impl RepairCoordinator {
                     .is_some_and(|owner| owner.hedging == h.id)
                 {
                     if pending.started_at.elapsed()
-                        < arb_engine_core::astro_order_check_delay(leg.market_type)
+                        < arb_engine_core::card_order_check_delay(leg.market_type)
                     {
                         return Ok(None);
                     }

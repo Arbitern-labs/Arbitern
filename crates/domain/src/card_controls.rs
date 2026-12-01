@@ -1,4 +1,4 @@
-//! Astro 卡片的定时配置、移仓与价格提醒值对象。
+//! Card 卡片的定时配置、移仓与价格提醒值对象。
 //!
 //! 控制面保存这些配置，Engine 在行情计算时消费；本模块校验单位和范围，不调度任务、
 //! 连接交易所或修改真实成交账本。普通阈值使用 bps，比值阈值和回归基准使用原始 A/B 比值；
@@ -10,12 +10,12 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum AstroTransferMode {
+pub enum CardTransferMode {
     ShortAToB,
     LongBToA,
 }
 
-impl AstroTransferMode {
+impl CardTransferMode {
     #[must_use]
     pub fn reduces(self, leg: crate::EpisodeLeg) -> bool {
         matches!(
@@ -34,14 +34,14 @@ impl AstroTransferMode {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum AstroRebalanceMode {
+pub enum CardRebalanceMode {
     Fill,
     Reduce,
 }
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct AstroScheduledAdjustment {
+pub struct CardScheduledAdjustment {
     pub at_ms: i64,
     #[serde(default)]
     pub done: bool,
@@ -57,10 +57,10 @@ pub struct AstroScheduledAdjustment {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct AstroCardOptions {
+pub struct CardOptions {
     pub start_time_ms: i64,
-    pub adjustment: Option<AstroScheduledAdjustment>,
-    pub transfer: Option<AstroTransferMode>,
+    pub adjustment: Option<CardScheduledAdjustment>,
+    pub transfer: Option<CardTransferMode>,
     pub disable_hl_reverse_close: bool,
     #[serde(with = "rust_decimal::serde::str_option")]
     pub price_alert: Option<Decimal>,
@@ -74,7 +74,7 @@ pub struct AstroCardOptions {
     pub rate_multiply: Decimal,
 }
 
-impl Default for AstroCardOptions {
+impl Default for CardOptions {
     fn default() -> Self {
         Self {
             start_time_ms: 0,
@@ -90,7 +90,7 @@ impl Default for AstroCardOptions {
     }
 }
 
-impl AstroCardOptions {
+impl CardOptions {
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.start_time_ms >= 0
@@ -107,9 +107,9 @@ impl AstroCardOptions {
     }
 }
 
-/// Astro's card cache fields; orders and confirmed quantities are restored from the ledger.
+/// Card's card cache fields; orders and confirmed quantities are restored from the ledger.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Deserialize, Serialize)]
-pub struct AstroCardCheckpoint {
+pub struct CardCheckpoint {
     pub single_leg: bool,
     /// Runtime open latch (stop loss, full position, risk reduction) that only an explicit
     /// operator update clears; restart must not silently re-enable opening. Older rows lack it.
@@ -126,16 +126,16 @@ pub struct AstroCardCheckpoint {
     pub stop_loss_at_ms: Option<i64>,
 }
 
-/// Numeric category stored by Astro for a card, funding, or manual profit record.
+/// Numeric category stored by Card for a card, funding, or manual profit record.
 ///
 /// The transparent representation keeps the original numeric `profit.type` wire contract while
 /// allowing callers to use named constants. Unknown values remain readable for forward
 /// compatibility.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(transparent)]
-pub struct AstroProfitKind(pub u16);
+pub struct CardProfitKind(pub u16);
 
-impl AstroProfitKind {
+impl CardProfitKind {
     pub const SF: Self = Self(0);
     pub const FF: Self = Self(1);
     pub const SR: Self = Self(2);
@@ -177,7 +177,7 @@ impl AstroProfitKind {
 
 /// Card display accounting, separate from exchange fills and immutable funding facts.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
-pub struct AstroCardProfitSummary {
+pub struct CardProfitSummary {
     #[serde(default, with = "rust_decimal::serde::str_option")]
     pub long_open_average: Option<Decimal>,
     #[serde(default, with = "rust_decimal::serde::str_option")]
@@ -186,7 +186,7 @@ pub struct AstroCardProfitSummary {
     pub long_close_average: Option<Decimal>,
     #[serde(default, with = "rust_decimal::serde::str_option")]
     pub short_close_average: Option<Decimal>,
-    /// Astro `aMaxPos`/`bMaxPos` include opening order quantities before confirmation.
+    /// Card `aMaxPos`/`bMaxPos` include opening order quantities before confirmation.
     #[serde(default, with = "rust_decimal::serde::str")]
     pub long_open_quantity: Decimal,
     #[serde(default, with = "rust_decimal::serde::str")]
@@ -195,7 +195,7 @@ pub struct AstroCardProfitSummary {
     pub realized_profit: Option<Decimal>,
 }
 
-impl Default for AstroCardProfitSummary {
+impl Default for CardProfitSummary {
     fn default() -> Self {
         Self {
             long_open_average: None,
@@ -211,16 +211,16 @@ impl Default for AstroCardProfitSummary {
 
 /// Card profit projection, separate from exchange fills and immutable funding facts.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
-pub struct AstroProfit {
+pub struct CardProfit {
     pub id: String,
     pub hedging: String,
     #[serde(with = "rust_decimal::serde::str")]
     pub amount: Decimal,
     pub remark: String,
     pub created_at_ms: i64,
-    /// JSON remains compatible with Astro's numeric `type` field.
+    /// JSON remains compatible with Card's numeric `type` field.
     #[serde(rename = "type", default)]
-    pub kind: AstroProfitKind,
+    pub kind: CardProfitKind,
     #[serde(default)]
     pub start_ts_ms: Option<i64>,
     /// Kept for existing API clients; `kind == MANUAL` is the persisted category.
@@ -235,26 +235,26 @@ mod tests {
 
     #[test]
     fn card_checkpoint_keeps_open_latch_and_reads_rows_without_it() {
-        let legacy: AstroCardCheckpoint =
+        let legacy: CardCheckpoint =
             serde_json::from_str(r#"{"single_leg":true,"position_rate":null}"#).unwrap();
         assert!(legacy.single_leg && !legacy.disable_open);
         assert!(!legacy.stop_loss_closing && legacy.stop_loss_at_ms.is_none());
-        let latched = AstroCardCheckpoint {
+        let latched = CardCheckpoint {
             disable_open: true,
             stop_loss_closing: true,
             stop_loss_at_ms: Some(1),
-            ..AstroCardCheckpoint::default()
+            ..CardCheckpoint::default()
         };
-        let restored: AstroCardCheckpoint =
+        let restored: CardCheckpoint =
             serde_json::from_str(&serde_json::to_string(&latched).unwrap()).unwrap();
         assert_eq!(restored, latched);
     }
 
     #[test]
     fn price_alert_uses_percent_units_for_the_source_minimum() {
-        let mut options = AstroCardOptions {
+        let mut options = CardOptions {
             price_alert: Some(Decimal::new(1, 2)),
-            ..AstroCardOptions::default()
+            ..CardOptions::default()
         };
         assert!(options.is_valid());
         options.price_alert = Some(Decimal::new(9, 3));
@@ -263,20 +263,20 @@ mod tests {
 
     #[test]
     fn profit_defaults_keep_legacy_payloads_readable() {
-        let legacy: AstroProfit = serde_json::from_str(
+        let legacy: CardProfit = serde_json::from_str(
             r#"{"id":"p","hedging":"h","amount":"1","remark":"r","created_at_ms":1,"manual":false}"#,
         )
         .expect("legacy profit payload");
-        assert_eq!(legacy.kind, AstroProfitKind::SF);
+        assert_eq!(legacy.kind, CardProfitKind::SF);
         assert_eq!(legacy.start_ts_ms, None);
 
-        let encoded = serde_json::to_value(AstroProfit {
+        let encoded = serde_json::to_value(CardProfit {
             id: "p".into(),
             hedging: "h".into(),
             amount: Decimal::ONE,
             remark: "r".into(),
             created_at_ms: 1,
-            kind: AstroProfitKind::FS,
+            kind: CardProfitKind::FS,
             start_ts_ms: Some(2),
             manual: false,
         })
@@ -298,16 +298,16 @@ mod tests {
             ..spot.clone()
         };
         assert_eq!(
-            AstroProfitKind::from_legs(&spot, &contract, None),
-            AstroProfitKind::SF
+            CardProfitKind::from_legs(&spot, &contract, None),
+            CardProfitKind::SF
         );
         assert_eq!(
-            AstroProfitKind::from_legs(&spot, &contract, Some(SPOT_RATIO_STRATEGY_ID)),
-            AstroProfitKind::SR
+            CardProfitKind::from_legs(&spot, &contract, Some(SPOT_RATIO_STRATEGY_ID)),
+            CardProfitKind::SR
         );
         assert_eq!(
-            AstroProfitKind::from_legs(&contract, &contract, Some(FUTURES_RATIO_STRATEGY_ID)),
-            AstroProfitKind::FR
+            CardProfitKind::from_legs(&contract, &contract, Some(FUTURES_RATIO_STRATEGY_ID)),
+            CardProfitKind::FR
         );
     }
 }

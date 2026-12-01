@@ -75,10 +75,10 @@ pub enum LegPlanDecision {
 }
 
 impl LegPlanDecision {
-    /// Apply Astro's native market intent and explicit cash-buy budget before preparation.
+    /// Apply Card's native market intent and explicit cash-buy budget before preparation.
     /// Adapters own wire units and Hyperliquid's IOC representation, not strategy compensation.
     #[must_use]
-    pub fn into_astro_market(mut self, reference_price: Decimal, role: HedgingLegRole) -> Self {
+    pub fn into_card_market(mut self, reference_price: Decimal, role: HedgingLegRole) -> Self {
         if let Self::Ready(plan) = &mut self {
             plan.order.order_type = arb_domain::OrderType::Market;
             plan.order.limit_price = reference_price;
@@ -786,7 +786,7 @@ impl<'a> PositionConvergenceExecutor<'a> {
             } else {
                 arb_domain::PositionSide::Short
             },
-            arb_domain::AstroTransferMode::position_side,
+            arb_domain::CardTransferMode::position_side,
         );
         let account_positions = self
             .mirror
@@ -1020,7 +1020,7 @@ async fn submit_decision(
             LegExecutionResult::SubmitFailed(error)
         }
         Err(error) => {
-            // Astro retains sent requests, including rejection/transport/protocol failures, for
+            // Card retains sent requests, including rejection/transport/protocol failures, for
             // asynchronous confirmation and its bounded single-leg retry policy.
             LegExecutionResult::SubmitFailed(error)
         }
@@ -2293,7 +2293,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_ready_leg_is_submitted_for_astro_single_leg_paths() {
+    async fn one_ready_leg_is_submitted_for_card_single_leg_paths() {
         let (sender, _receiver) = mpsc::channel(8);
         let mirror = AccountMirror::new(sender);
         let first = MockPort {

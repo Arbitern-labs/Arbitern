@@ -58,8 +58,8 @@ import type {
   SpreadHistorySource,
   TestNotificationRequest,
   UpdateNotificationRequest,
-  AstroGlobalRiskResponse,
-  AstroGlobalRiskSettings,
+  CardGlobalRiskResponse,
+  CardGlobalRiskSettings,
 } from "./contracts";
 import { t, type Language } from "../i18n";
 
@@ -221,14 +221,14 @@ export async function loadExecutionApiLatency(signal?: AbortSignal): Promise<Exe
   return getJson(`${API_BASE}/execution-api-latency`, signal);
 }
 
-export async function getAstroGlobalSettings(signal?: AbortSignal): Promise<AstroGlobalRiskResponse> {
-  return getJson(`${API_BASE}/astro/settings`, signal);
+export async function getCardGlobalSettings(signal?: AbortSignal): Promise<CardGlobalRiskResponse> {
+  return getJson(`${API_BASE}/card/settings`, signal);
 }
 
-export async function updateAstroGlobalSettings(
-  settings: AstroGlobalRiskSettings,
-): Promise<AstroGlobalRiskResponse> {
-  return writeJson(`${API_BASE}/astro/settings`, "PUT", settings);
+export async function updateCardGlobalSettings(
+  settings: CardGlobalRiskSettings,
+): Promise<CardGlobalRiskResponse> {
+  return writeJson(`${API_BASE}/card/settings`, "PUT", settings);
 }
 
 export async function loadStoreDebugSnapshot(signal?: AbortSignal): Promise<StoreDebugSnapshot> {

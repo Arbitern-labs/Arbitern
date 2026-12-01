@@ -1652,7 +1652,7 @@ fn validate_card_options(record: &HedgingRecord) -> Result<(), ApiError> {
             .as_mut()
             .unwrap()
             .done = false;
-        preview.apply_astro_adjustment(adjustment.at_ms.saturating_add(1));
+        preview.apply_card_adjustment(adjustment.at_ms.saturating_add(1));
         let entry = preview.state.hedging.params.get(1).copied().flatten();
         let exit = preview.state.hedging.params.get(2).copied().flatten();
         let valid = entry.zip(exit).is_some_and(|(entry, exit)| {
@@ -1909,10 +1909,10 @@ fn default_max_order_notional() -> Decimal {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(clippy::struct_excessive_bools)] // Independent Astro controls preserve their wire representation.
+#[allow(clippy::struct_excessive_bools)] // Independent Card controls preserve their wire representation.
 pub(super) struct CreateHedgingRequest {
     #[serde(default)]
-    pub(super) card_options: arb_domain::AstroCardOptions,
+    pub(super) card_options: arb_domain::CardOptions,
     pub(super) name: String,
     long: ArbiternLegWire,
     short: ArbiternLegWire,
@@ -1976,7 +1976,7 @@ pub(super) struct CreateHedgingRequest {
 // Hedging 更新仅修改显示名称与可变策略字段，id/long/short/created_at 由存量记录保留。
 pub(super) struct UpdateHedgingRequest {
     #[serde(default)]
-    card_options: Option<arb_domain::AstroCardOptions>,
+    card_options: Option<arb_domain::CardOptions>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -2132,7 +2132,7 @@ pub(super) struct HedgingEpisodeSummary {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Serialize)]
 pub(super) struct HedgingExecutionView {
-    card_options: arb_domain::AstroCardOptions,
+    card_options: arb_domain::CardOptions,
     disable_open: bool,
     disable_close: bool,
     stop_loss: Option<serde_json::Value>,
@@ -2992,7 +2992,7 @@ mod tests {
                 created_at: 1_700_000_000_123,
             },
             execution: HedgingExecutionView {
-                card_options: arb_domain::AstroCardOptions::default(),
+                card_options: arb_domain::CardOptions::default(),
                 disable_open: false,
                 disable_close: false,
                 stop_loss: None,

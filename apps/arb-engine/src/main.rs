@@ -11,7 +11,7 @@ mod account_store;
 mod account_verifier;
 mod application;
 mod architecture_contract;
-mod astro_funding_runtime;
+mod card_funding_runtime;
 mod auth;
 mod clock_runtime;
 mod config;

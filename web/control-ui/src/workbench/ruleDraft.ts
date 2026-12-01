@@ -3,8 +3,8 @@
 //! 草稿里的数值保持用户输入的十进制字符串，提交时才换算单位（差价 % / bp → bps，比值偏离 % → 原始比值），不经过浮点。
 //! 另按两腿最小数量单位给出阶梯档位不可执行的设置提示（只提示，不阻止保存）。
 //! 不负责渲染、请求发送或运行开关（运行开关在窗口里即时生效，与卡片、详情一致）。
-import type { AstroCardOptions, CreateHedgingRequest, EpisodeLeg, HedgingLeg, HedgingRecord, HedgingStatus, LeverageLimits, PositionLadder, TradingMode, UpdateHedgingRequest } from "../api/contracts";
-import { DEFAULT_ASTRO_CARD_OPTIONS } from "../ArbiternPanels";
+import type { CardOptions, CreateHedgingRequest, EpisodeLeg, HedgingLeg, HedgingRecord, HedgingStatus, LeverageLimits, PositionLadder, TradingMode, UpdateHedgingRequest } from "../api/contracts";
+import { DEFAULT_CARD_OPTIONS } from "../ArbiternPanels";
 import {
   FUTURES_RATIO_POSITION_STRATEGY_ID,
   SPOT_RATIO_POSITION_STRATEGY_ID,
@@ -339,7 +339,7 @@ export function validateDraft(d: RuleDraft, ctx: RuleContext, unit: SpreadUnit):
     else if (!up(lo, "th", thDir) || !up(lo, "amt", 1)) e.ladder = t("开仓档的价差与累计持仓都要逐档递增");
     else if (!up(lc, "th", -thDir as 1 | -1) || !up(lc, "amt", -1)) e.ladder = t("清仓档的价差与保留额都要逐档递减");
     else if (fin(d.max) && lo.some((x) => num(x.amt) > num(d.max))) e.ladder = t("开仓档的累计持仓不能超过规模上限");
-    // 与 Astro 一致：只校验每侧自身顺序，不比较首个开仓档与首个清仓档；清仓档还受保留额约束，重合不会来回开平。
+    // 与 Card 一致：只校验每侧自身顺序，不比较首个开仓档与首个清仓档；清仓档还受保留额约束，重合不会来回开平。
   }
   return e;
 }
@@ -363,7 +363,7 @@ export function updateRequestFromDraft(record: HedgingRecord, raw: RuleDraft, ct
   const vr = ctx.aContract ? d.vr.trim() : "1";
   const prev = record.execution.card_options;
   const keepMs = (textValue: string, ms: number) => (textValue === localTimeText(ms) ? ms : localTimeMs(textValue) ?? 0);
-  const cardOptions: AstroCardOptions = {
+  const cardOptions: CardOptions = {
     start_time_ms: keepMs(d.start, d.startMs),
     adjustment: d.adjOn ? {
       at_ms: keepMs(d.adjAt, d.adjAtMs),
@@ -445,7 +445,7 @@ export function blankRecord(long: HedgingLeg, short: HedgingLeg, name: string, c
     name,
     hedging: { id: "", long, short, scale: 1, quantity: 0, status: "disabled", strategy: SPREAD_THRESHOLD_POSITION_STRATEGY_ID, params: [10000, 30, 5], positionLadder: null, createdAt: 0 },
     execution: {
-      card_options: DEFAULT_ASTRO_CARD_OPTIONS, disable_open: false, disable_close: false, stop_loss: null, full_to_disable_open: false, ab_first: null,
+      card_options: DEFAULT_CARD_OPTIONS, disable_open: false, disable_close: false, stop_loss: null, full_to_disable_open: false, ab_first: null,
       max_position_notional: 10000, min_order_notional: 12, max_order_notional: 30, slippage_ticks: 5, mode: "standard",
       long_leverage: ctx.aContract ? 1 : null, short_leverage: ctx.bContract ? 1 : null,
       mmr_forbid_open: "0", mmr_force_reduce: "0", liq_forbid_open: "0", liq_force_reduce: "0",

@@ -746,7 +746,7 @@ async fn cleanup_reset_uses_current_flat_exchange_state_despite_old_pending() {
             queries
                 .windows(2)
                 .all(|pair| pair[1].1.duration_since(pair[0].1)
-                    >= arb_engine_core::ASTRO_ORDER_CHECK_DELAY)
+                    >= arb_engine_core::CARD_ORDER_CHECK_DELAY)
         );
     }
     // Venue facts now show the old order already filled. Local pending does not require recovery.

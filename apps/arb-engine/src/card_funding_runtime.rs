@@ -1,4 +1,4 @@
-//! Astro 整点估算资金费后台任务及应用生命周期。
+//! Card 整点估算资金费后台任务及应用生命周期。
 //!
 //! 启动恢复不足 60 秒的快照，随后按进程本地整点 +11ms 冻结卡片仓位，等待 45111ms 后
 //! 通过公共行情 Port 查询并按小时共享成功结果，写入独立的卡片利润投影。全局取消中断等待和
@@ -10,17 +10,17 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use arb_domain::{
-    AstroFundingCard, AstroFundingSnapshot, FundingRateQuote, MarketChannel, Subscription, Venue,
+    CardFundingCard, CardFundingSnapshot, FundingRateQuote, MarketChannel, Subscription, Venue,
 };
 use arb_engine_core::{
-    MarketStore, StrategyPositions, astro_funding_profit, astro_funding_snapshot,
+    MarketStore, StrategyPositions, card_funding_profit, card_funding_snapshot,
 };
 use arb_ports::ControlStatePort;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) struct AstroFundingRuntime {
+pub(crate) struct CardFundingRuntime {
     task: JoinHandle<()>,
 }
 
@@ -32,7 +32,7 @@ struct Estimator {
     shutdown: CancellationToken,
 }
 
-impl AstroFundingRuntime {
+impl CardFundingRuntime {
     pub(crate) fn start(
         state: Arc<dyn ControlStatePort>,
         positions: Arc<StrategyPositions>,
@@ -52,11 +52,11 @@ impl AstroFundingRuntime {
         Self {
             task: tokio::spawn(async move {
                 if let Err(error) = estimator.restore().await {
-                    tracing::warn!(%error, "Astro funding cache recovery failed");
+                    tracing::warn!(%error, "Card funding cache recovery failed");
                 }
                 while !estimator.shutdown.is_cancelled() {
                     if let Err(error) = estimator.next_hour().await {
-                        tracing::warn!(%error, "Astro hourly funding estimate failed");
+                        tracing::warn!(%error, "Card hourly funding estimate failed");
                         if !wait_or_cancel(&estimator.shutdown, Duration::from_secs(60)).await {
                             break;
                         }
@@ -73,11 +73,11 @@ impl AstroFundingRuntime {
 
 impl Estimator {
     async fn restore(&self) -> Result<()> {
-        if let Some(snapshot) = self.state.load_astro_funding_snapshot().await? {
+        if let Some(snapshot) = self.state.load_card_funding_snapshot().await? {
             if snapshot_is_recent(snapshot.timestamp_ns, unix_timestamp_ns()?) {
                 self.settle(snapshot).await?;
             } else {
-                self.state.save_astro_funding_snapshot(None).await?;
+                self.state.save_card_funding_snapshot(None).await?;
             }
         }
         Ok(())
@@ -100,9 +100,9 @@ impl Estimator {
         }
         let records = self.state.list_hedgings().await?;
         let snapshot =
-            astro_funding_snapshot(&records, &self.positions, &self.markets, target).await;
+            card_funding_snapshot(&records, &self.positions, &self.markets, target).await;
         self.state
-            .save_astro_funding_snapshot(Some(snapshot.clone()))
+            .save_card_funding_snapshot(Some(snapshot.clone()))
             .await?;
         if wait_or_cancel(&self.shutdown, Duration::from_millis(45_111)).await {
             self.settle(snapshot).await?;
@@ -110,7 +110,7 @@ impl Estimator {
         Ok(())
     }
 
-    async fn settle(&self, mut snapshot: AstroFundingSnapshot) -> Result<()> {
+    async fn settle(&self, mut snapshot: CardFundingSnapshot) -> Result<()> {
         // This map belongs to exactly one snapshot hour; old in-flight requests cannot pollute
         // the next hour, and cards/accounts sharing the same native product share one quote.
         let mut cache = HashMap::new();
@@ -124,21 +124,21 @@ impl Estimator {
             if self.shutdown.is_cancelled() {
                 return Ok(());
             }
-            if let Some(profit) = astro_funding_profit(&card, snapshot.timestamp_ns, &quotes) {
-                self.state.insert_astro_profit(profit).await?;
+            if let Some(profit) = card_funding_profit(&card, snapshot.timestamp_ns, &quotes) {
+                self.state.insert_card_profit(profit).await?;
             }
             snapshot.cards.pop();
             self.state
-                .save_astro_funding_snapshot(Some(snapshot.clone()))
+                .save_card_funding_snapshot(Some(snapshot.clone()))
                 .await?;
         }
-        self.state.save_astro_funding_snapshot(None).await?;
+        self.state.save_card_funding_snapshot(None).await?;
         Ok(())
     }
 
     async fn card_quotes(
         &self,
-        card: &AstroFundingCard,
+        card: &CardFundingCard,
         target_ns: i64,
         cache: &mut HashMap<Subscription, FundingRateQuote>,
     ) -> Vec<Option<FundingRateQuote>> {
@@ -169,7 +169,7 @@ impl Estimator {
         subscription: &Subscription,
         target_ns: i64,
     ) -> Option<FundingRateQuote> {
-        // Astro does not estimate Kraken funding. Native Kraken actual funding facts remain
+        // Card does not estimate Kraken funding. Native Kraken actual funding facts remain
         // handled by the existing account/history adapters.
         if subscription.venue == Venue::Kraken {
             return None;

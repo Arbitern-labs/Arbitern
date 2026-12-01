@@ -105,7 +105,7 @@ impl RoundStop {
         if !stops_after_round(&record) {
             return Ok(None);
         }
-        self.control.pause_astro_card(&episode.hedging).await?;
+        self.control.pause_card(&episode.hedging).await?;
         if let Some(shared) = self.runtime_hedgings.shared(&episode.hedging).await {
             shared.write().await.state.hedging.status = HedgingStatus::Disabled;
         }

@@ -1,5 +1,4 @@
 {
-  "source_sha256": "de1b8576382676cc6c24746580f6f401c4b85b0b7e643dcc9d98fed0d7083d1d",
   "cases": [
     {"name":"default-age-950-inclusive","observations":[[10000000,10000000],[10000000,10000000]],"timestamps_ms":[10000000,10000000],"corrected_now_ms":10000950,"mode":"standard","slow_venue":false,"expected":true},
     {"name":"default-age-951-rejected","observations":[[10010000,10010000],[10010000,10010000]],"timestamps_ms":[10010000,10010000],"corrected_now_ms":10010951,"mode":"standard","slow_venue":false,"expected":false},

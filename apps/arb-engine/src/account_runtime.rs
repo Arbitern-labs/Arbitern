@@ -130,7 +130,7 @@ impl AccountExecutionPorts {
         let adapter = Arc::new(adapter);
         let preparation: Arc<dyn OrderPreparationPort> = adapter.clone();
         let order_latency = Arc::new(Mutex::new(None));
-        // Astro returns the raw submit result; background recovery owns every query/cancel wait.
+        // Card returns the raw submit result; background recovery owns every query/cancel wait.
         let execution: Arc<dyn OrderExecutionPort> = Arc::new(MeasuredOrderExecution {
             inner: adapter.clone(),
             latest: Arc::clone(&order_latency),

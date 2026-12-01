@@ -1,4 +1,4 @@
-//! Astro v1.9.16 的盘口更新间隔与行情准入规则。
+//! Card v1.9.16 的盘口更新间隔与行情准入规则。
 //!
 //! 输入为两腿盘口源时间、校正后的当前时间、交易模式及慢行情产品标志，输出本次能否使用盘口。
 //! 本模块只保留每腿最近 100 个递增时间样本；时钟校正、行情协议、订单和持久化由相邻层负责。
@@ -7,11 +7,11 @@ use arb_domain::TradingMode;
 use std::collections::VecDeque;
 
 #[derive(Debug, Default)]
-pub struct AstroBooks {
+pub struct CardBooks {
     timestamps: [VecDeque<i64>; 2],
 }
 
-impl AstroBooks {
+impl CardBooks {
     /// Observe both source timestamps in milliseconds. Repeated or older samples do not change
     /// the frequency estimate (frequency-monitor); each card owns its two independent windows.
     pub fn observe(&mut self, timestamps_ms: [i64; 2]) {

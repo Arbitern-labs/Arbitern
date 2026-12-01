@@ -1,4 +1,4 @@
-//! Astro 全局交易设置的持久化值对象。
+//! Card 全局交易设置的持久化值对象。
 //!
 //! 管理入口提交总持仓成本上限、全局风险阈值及强平补偿开关；Engine 使用内存副本。
 //! 本模块只校验金额与百分比，不读取仓位、不执行补偿或连接外部存储。
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct AstroGlobalSettings {
+pub struct CardGlobalSettings {
     #[serde(with = "rust_decimal::serde::str")]
     pub max_hold: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
@@ -22,7 +22,7 @@ pub struct AstroGlobalSettings {
     pub adl_liq_clean: bool,
 }
 
-impl Default for AstroGlobalSettings {
+impl Default for CardGlobalSettings {
     fn default() -> Self {
         Self {
             max_hold: Decimal::ZERO,
@@ -35,7 +35,7 @@ impl Default for AstroGlobalSettings {
     }
 }
 
-impl AstroGlobalSettings {
+impl CardGlobalSettings {
     #[must_use]
     pub fn is_valid(self) -> bool {
         self.max_hold >= Decimal::ZERO

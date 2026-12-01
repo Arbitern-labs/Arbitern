@@ -1,4 +1,4 @@
-//! Astro 卡片操作的 HTTP 适配层。
+//! Card 卡片操作的 HTTP 适配层。
 //!
 //! 解析全局风控、再平衡、单卡一键开仓/清仓、卡片数量/均价修正和收益请求；交给内存运行时或控制状态端口，返回受理结果。
 //! 本模块不直接调用交易所，不把账务修正伪装成成交，也不替代全账户维护清理。
@@ -15,17 +15,17 @@ pub(super) async fn settings(State(state): State<ControlApiState>) -> Json<serde
 
 pub(super) async fn save_settings(
     State(state): State<ControlApiState>,
-    Json(settings): Json<arb_domain::AstroGlobalSettings>,
+    Json(settings): Json<arb_domain::CardGlobalSettings>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if !settings.is_valid() {
         return Err(ApiError::bad_request(
-            "astro_settings_invalid",
+            "card_settings_invalid",
             "总成本上限必须非负，风险阈值须在 0–100%。",
         ));
     }
     state
         .control_state
-        .save_astro_settings(settings)
+        .save_card_settings(settings)
         .await
         .map_err(map_control_state_error)?;
     state.hedging_runtime.set_global_settings(settings).await;
@@ -77,7 +77,7 @@ pub(super) async fn open_hedging(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RebalanceRequest {
-    mode: arb_domain::AstroRebalanceMode,
+    mode: arb_domain::CardRebalanceMode,
 }
 
 pub(super) async fn rebalance(
@@ -157,13 +157,13 @@ pub(super) async fn force_calc(
 pub(super) async fn profit_summary(
     State(state): State<ControlApiState>,
     Path(id): Path<String>,
-) -> Result<Json<arb_domain::AstroCardProfitSummary>, ApiError> {
+) -> Result<Json<arb_domain::CardProfitSummary>, ApiError> {
     let record = require_card(&state, &id).await?;
     Ok(Json(
         state
             .account_mirror
             .strategy_positions
-            .astro_card_profit_summary(&record.state.hedging)
+            .card_profit_summary(&record.state.hedging)
             .await,
     ))
 }
@@ -171,12 +171,12 @@ pub(super) async fn profit_summary(
 pub(super) async fn profits(
     State(state): State<ControlApiState>,
     Path(id): Path<String>,
-) -> Result<Json<Vec<arb_domain::AstroProfit>>, ApiError> {
+) -> Result<Json<Vec<arb_domain::CardProfit>>, ApiError> {
     require_card(&state, &id).await?;
     Ok(Json(
         state
             .control_state
-            .list_astro_profits(&id)
+            .list_card_profits(&id)
             .await
             .map_err(map_control_state_error)?,
     ))
@@ -195,7 +195,7 @@ pub(super) async fn add_profit(
     State(state): State<ControlApiState>,
     Path(id): Path<String>,
     Json(request): Json<ProfitRequest>,
-) -> Result<Json<Vec<arb_domain::AstroProfit>>, ApiError> {
+) -> Result<Json<Vec<arb_domain::CardProfit>>, ApiError> {
     require_card(&state, &id).await?;
     if request.remark.chars().count() > 2048 {
         return Err(ApiError::bad_request(
@@ -205,13 +205,13 @@ pub(super) async fn add_profit(
     }
     state
         .control_state
-        .insert_astro_profit(arb_domain::AstroProfit {
+        .insert_card_profit(arb_domain::CardProfit {
             id: random_resource_id().map_err(ApiError::internal)?,
             hedging: id.clone(),
             amount: request.amount,
             remark: request.remark,
             created_at_ms: unix_timestamp_ns().map_err(ApiError::internal)? / 1_000_000,
-            kind: arb_domain::AstroProfitKind::MANUAL,
+            kind: arb_domain::CardProfitKind::MANUAL,
             start_ts_ms: None,
             manual: true,
         })
@@ -227,7 +227,7 @@ pub(super) async fn delete_profit(
     require_card(&state, &id).await?;
     state
         .control_state
-        .delete_astro_profit(&id, &profit_id)
+        .delete_card_profit(&id, &profit_id)
         .await
         .map_err(map_control_state_error)?;
     Ok(StatusCode::NO_CONTENT)

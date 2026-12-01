@@ -1,4 +1,4 @@
-//! 活跃 Hedging 的共享内存配置与 Astro 卡片状态。
+//! 活跃 Hedging 的共享内存配置与 Card 卡片状态。
 //!
 //! 控制同步安装配置，Worker 重建复用卡片的盘口样本、pending 等待、AB 第二腿和停止状态；
 //! 资金不足时只在内存把运行中卡片切为停用并保留错误，由后台持久化负责写库；
@@ -30,16 +30,16 @@ pub struct RuntimeHedgingStore {
     pub notification_ready: tokio::sync::Notify,
     records: RwLock<HashMap<String, SharedRuntimeHedgingRecord>>,
     closing_ratios: RwLock<HashMap<String, ClosingRatio>>,
-    cards: RwLock<HashMap<String, Arc<Mutex<crate::AstroCardState>>>>,
+    cards: RwLock<HashMap<String, Arc<Mutex<crate::CardState>>>>,
     rate_windows: Mutex<HashMap<(arb_domain::Venue, arb_domain::MarketType), VecDeque<i64>>>,
     started_at_ns: std::sync::OnceLock<i64>,
     pub hl_close_allow_reverse_position: std::sync::atomic::AtomicBool,
     pub clock_offset_ms: std::sync::atomic::AtomicI64,
-    global_settings: RwLock<Option<arb_domain::AstroGlobalSettings>>,
+    global_settings: RwLock<Option<arb_domain::CardGlobalSettings>>,
     held_cost: Mutex<Option<(i64, rust_decimal::Decimal)>>,
 }
 
-// Astro shares limits across accounts, while spot/future keys remain separate. CrossEx folds all
+// Card shares limits across accounts, while spot/future keys remain separate. CrossEx folds all
 // routes into gate-crossex; Binance Stock has its distinct binances key.
 fn rate_key(leg: &HedgingLeg) -> ((arb_domain::Venue, arb_domain::MarketType), usize) {
     use arb_domain::{MarketType, PairMarketKind, Venue};
@@ -57,12 +57,12 @@ fn rate_key(leg: &HedgingLeg) -> ((arb_domain::Venue, arb_domain::MarketType), u
 }
 
 impl RuntimeHedgingStore {
-    pub async fn set_global_settings(&self, settings: Option<arb_domain::AstroGlobalSettings>) {
+    pub async fn set_global_settings(&self, settings: Option<arb_domain::CardGlobalSettings>) {
         *self.global_settings.write().await = settings;
         *self.held_cost.lock().await = None;
     }
 
-    pub async fn global_settings(&self) -> Option<arb_domain::AstroGlobalSettings> {
+    pub async fn global_settings(&self) -> Option<arb_domain::CardGlobalSettings> {
         *self.global_settings.read().await
     }
 
@@ -75,7 +75,7 @@ impl RuntimeHedgingStore {
             .map_or(execution, |settings| settings.execution(execution))
     }
 
-    /// Astro compares `MAX_HOLD` against twice `getCurrentHold`: the sum of both legs' costs.
+    /// Card compares `MAX_HOLD` against twice `getCurrentHold`: the sum of both legs' costs.
     /// Paused cards remain included; deleting a card removes it from the next cached snapshot.
     pub async fn held_cost(&self, now_ns: i64) -> rust_decimal::Decimal {
         let mut cached = self.held_cost.lock().await;
@@ -87,7 +87,7 @@ impl RuntimeHedgingStore {
         let mut cost = rust_decimal::Decimal::ZERO;
         for record in self.snapshot().await {
             let h = &record.state.hedging;
-            let summary = self.positions.astro_card_profit_summary(h).await;
+            let summary = self.positions.card_profit_summary(h).await;
             for (leg, side, average) in [
                 (
                     &h.long,
@@ -134,7 +134,7 @@ impl RuntimeHedgingStore {
         self.notifications.lock().await.drain(..).collect()
     }
 
-    /// Checking never reserves a slot: Astro records only after the trade call returns.
+    /// Checking never reserves a slot: Card records only after the trade call returns.
     pub async fn allows_trades(&self, legs: &[&HedgingLeg], now_ns: i64) -> bool {
         let windows = self.rate_windows.lock().await;
         legs.iter().all(|leg| {
@@ -179,21 +179,21 @@ impl RuntimeHedgingStore {
         *self.held_cost.lock().await = None;
     }
 
-    /// Card state survives control-plane worker rebuilds; startup starts with empty Astro maps.
-    pub async fn card(&self, id: &str) -> Arc<Mutex<crate::AstroCardState>> {
+    /// Card state survives control-plane worker rebuilds; startup starts with empty Card maps.
+    pub async fn card(&self, id: &str) -> Arc<Mutex<crate::CardState>> {
         Arc::clone(
             self.cards
                 .write()
                 .await
                 .entry(id.to_owned())
                 .or_insert_with(|| {
-                    Arc::new(Mutex::new(crate::AstroCardState {
+                    Arc::new(Mutex::new(crate::CardState {
                         started_at_ns: Some(
                             *self
                                 .started_at_ns
                                 .get_or_init(crate::strategy_positions::timestamp_ns),
                         ),
-                        ..crate::AstroCardState::default()
+                        ..crate::CardState::default()
                     }))
                 }),
         )
@@ -356,7 +356,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn astro_order_windows_share_accounts_but_separate_products_and_expire_inclusively() {
+    async fn card_order_windows_share_accounts_but_separate_products_and_expire_inclusively() {
         let store = RuntimeHedgingStore::new();
         let mut leg = record().state.hedging.long;
         for _ in 0..10 {
@@ -436,7 +436,7 @@ mod tests {
                 0,
             )
             .await;
-        let settings = arb_domain::AstroGlobalSettings {
+        let settings = arb_domain::CardGlobalSettings {
             max_hold: rust_decimal::Decimal::from(399),
             mmr_forbid_open: rust_decimal::Decimal::from(20),
             ..Default::default()
@@ -452,7 +452,7 @@ mod tests {
         assert!(!store.allows_opening(7_999_999_999).await);
         assert!(store.allows_opening(8_000_000_000).await);
         assert!(
-            !arb_domain::AstroGlobalSettings {
+            !arb_domain::CardGlobalSettings {
                 max_hold: -rust_decimal::Decimal::ONE,
                 ..settings
             }

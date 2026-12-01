@@ -65,21 +65,21 @@
   overflow-x: hidden;
 }
 
-.astro-import {
+.card-import {
   margin-bottom: 6px;
   font-size: 10px;
 }
 
-.astro-import summary {
+.card-import summary {
   cursor: pointer;
 }
 
-.astro-import > :not(summary) {
+.card-import > :not(summary) {
   display: block;
   margin-top: 6px;
 }
 
-.astro-import textarea {
+.card-import textarea {
   box-sizing: border-box;
   width: 100%;
   padding: 6px;
@@ -717,18 +717,18 @@
 }
 .strategy-form-row[hidden] { display: none; }
 
-/* FR follows Astro's field order; the regression value controls ratio/percent display. */
+/* FR follows Card's field order; the regression value controls ratio/percent display. */
 .strategy-card-form [data-strategy-type="FR"] {
   --strategy-label-width: 106px;
 }
 
-.strategy-card-form .futures-ratio-inputs--astro .strategy-form-row__control {
+.strategy-card-form .futures-ratio-inputs--card .strategy-form-row__control {
   grid-template-columns: minmax(0, 220px) auto;
   align-items: center;
   justify-content: start;
 }
 
-.strategy-card-form .futures-ratio-inputs--astro .spread-value-equivalent {
+.strategy-card-form .futures-ratio-inputs--card .spread-value-equivalent {
   grid-column: 1 / -1;
 }
 

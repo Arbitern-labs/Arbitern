@@ -1,4 +1,4 @@
-//! Astro explicit rebalance sizing for one selected leg.
+//! Card explicit rebalance sizing for one selected leg.
 //!
 //! The planner receives the effective prices selected by the caller (for SR/FR these are the
 //! average open prices, falling back to the current monitor price) and returns only the leg and
@@ -6,15 +6,15 @@
 //! by the configured B/A scale before selecting a leg. Order side, reduce-only flags, account checks, pending
 //! confirmation and stopped-state clearing remain runtime concerns; one request selects one leg.
 
-use arb_domain::{AstroRebalanceMode, EpisodeLeg, PairMarketKind};
+use arb_domain::{CardRebalanceMode, EpisodeLeg, PairMarketKind};
 use rust_decimal::Decimal;
 
 const DEFAULT_MAX_NOTIONAL: Decimal = Decimal::from_parts(100, 0, 0, false, 0);
 
-/// The six Astro strategy families. The explicit family is required because SF/SR and FF/FR
+/// The six Card strategy families. The explicit family is required because SF/SR and FF/FR
 /// share the same two coarse [`PairMarketKind`] values.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum AstroRebalancePair {
+pub enum CardRebalancePair {
     Sf,
     Ff,
     Fs,
@@ -23,11 +23,11 @@ pub enum AstroRebalancePair {
     Fr,
 }
 
-/// Inputs needed for one Astro explicit rebalance decision.
+/// Inputs needed for one Card explicit rebalance decision.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AstroRebalanceInput {
-    pub pair: AstroRebalancePair,
-    pub mode: AstroRebalanceMode,
+pub struct CardRebalanceInput {
+    pub pair: CardRebalancePair,
+    pub mode: CardRebalanceMode,
     pub a_kind: PairMarketKind,
     pub b_kind: PairMarketKind,
     pub custom_ratio: bool,
@@ -42,28 +42,28 @@ pub struct AstroRebalanceInput {
     pub step: [Decimal; 2],
 }
 
-/// Return the Astro-selected leg and quantity for one explicit rebalance action.
+/// Return the Card-selected leg and quantity for one explicit rebalance action.
 ///
 /// `prices` are the effective A/B prices supplied by the runtime. For ordinary modes they are
 /// the directional prices used by the source branch. For SR/FR they must be the valuation prices
 /// used by the source branch; the exchange adapter may use a separate execution quote afterwards.
 #[must_use]
-pub fn plan_astro_rebalance(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
+pub fn plan_card_rebalance(input: CardRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
     if !valid_input(input) || !matches_expected_kinds(input) {
         return None;
     }
 
     match input.pair {
-        AstroRebalancePair::Sf
-        | AstroRebalancePair::Ff
-        | AstroRebalancePair::Fs
-        | AstroRebalancePair::Ss => plan_ordinary(input),
-        AstroRebalancePair::Sr => plan_sr(input),
-        AstroRebalancePair::Fr => plan_fr(input),
+        CardRebalancePair::Sf
+        | CardRebalancePair::Ff
+        | CardRebalancePair::Fs
+        | CardRebalancePair::Ss => plan_ordinary(input),
+        CardRebalancePair::Sr => plan_sr(input),
+        CardRebalancePair::Fr => plan_fr(input),
     }
 }
 
-fn valid_input(input: AstroRebalanceInput) -> bool {
+fn valid_input(input: CardRebalanceInput) -> bool {
     input.scale > Decimal::ZERO
         && input
             .quantities
@@ -82,35 +82,35 @@ fn valid_input(input: AstroRebalanceInput) -> bool {
         && (!input.custom_ratio || input.value_ratio > Decimal::ZERO)
 }
 
-fn matches_expected_kinds(input: AstroRebalanceInput) -> bool {
+fn matches_expected_kinds(input: CardRebalanceInput) -> bool {
     let (a, b) = (input.a_kind, input.b_kind);
     match input.pair {
-        AstroRebalancePair::Sf | AstroRebalancePair::Sr => {
+        CardRebalancePair::Sf | CardRebalancePair::Sr => {
             a == PairMarketKind::Spot && b == PairMarketKind::Contract
         }
-        AstroRebalancePair::Ff | AstroRebalancePair::Fr => {
+        CardRebalancePair::Ff | CardRebalancePair::Fr => {
             a == PairMarketKind::Contract && b == PairMarketKind::Contract
         }
-        AstroRebalancePair::Fs => a == PairMarketKind::Contract && b == PairMarketKind::Spot,
-        AstroRebalancePair::Ss => a == PairMarketKind::Spot && b == PairMarketKind::Spot,
+        CardRebalancePair::Fs => a == PairMarketKind::Contract && b == PairMarketKind::Spot,
+        CardRebalancePair::Ss => a == PairMarketKind::Spot && b == PairMarketKind::Spot,
     }
 }
 
-fn max_notional(input: AstroRebalanceInput) -> Decimal {
+fn max_notional(input: CardRebalanceInput) -> Decimal {
     input
         .max_notional
         .filter(|value| !value.is_zero())
         .unwrap_or(DEFAULT_MAX_NOTIONAL)
 }
 
-fn plan_ordinary(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
+fn plan_ordinary(input: CardRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
     let diff = input.quantities[0].checked_sub(input.quantities[1].checked_div(input.scale)?)?;
     if diff.is_zero() {
         return None;
     }
 
     let positive = diff > Decimal::ZERO;
-    let reduce = input.mode == AstroRebalanceMode::Reduce;
+    let reduce = input.mode == CardRebalanceMode::Reduce;
     let index = usize::from(positive != reduce);
     let scale = if index == 1 {
         input.scale
@@ -124,7 +124,7 @@ fn plan_ordinary(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
     (quantity > Decimal::ZERO).then_some((leg(index), quantity))
 }
 
-fn plan_sr(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
+fn plan_sr(input: CardRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
     let a_value = input.quantities[0].checked_mul(input.prices[0])?;
     let b_value = input.quantities[1].checked_mul(input.prices[1])?;
     let difference = a_value.checked_sub(b_value)?;
@@ -135,14 +135,14 @@ fn plan_sr(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
     // V8 TestGreaterThan rA compares rA to the accumulator (B), hence A>B reduces A.
     let excess_index = usize::from(difference < Decimal::ZERO);
     let index = match input.mode {
-        AstroRebalanceMode::Reduce => excess_index,
-        AstroRebalanceMode::Fill => 1 - excess_index,
+        CardRebalanceMode::Reduce => excess_index,
+        CardRebalanceMode::Fill => 1 - excess_index,
     };
     let mut quantity = difference
         .abs()
         .min(max_notional(input))
         .checked_div(input.order_prices[index])?;
-    if input.mode == AstroRebalanceMode::Reduce {
+    if input.mode == CardRebalanceMode::Reduce {
         quantity = quantity.min(input.quantities[index]);
     }
     quantity = to_step_quantity(quantity, input.step[index], input.minimum[index]);
@@ -152,7 +152,7 @@ fn plan_sr(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
     (quantity > Decimal::ZERO).then_some((leg(index), quantity))
 }
 
-fn plan_fr(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
+fn plan_fr(input: CardRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
     let ratio = if input.custom_ratio {
         input.value_ratio
     } else {
@@ -174,8 +174,8 @@ fn plan_fr(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
     let trade_value = error.abs().min(cap);
     let reduce_index = usize::from(error <= Decimal::ZERO);
     let index = match input.mode {
-        AstroRebalanceMode::Reduce => reduce_index,
-        AstroRebalanceMode::Fill => 1 - reduce_index,
+        CardRebalanceMode::Reduce => reduce_index,
+        CardRebalanceMode::Fill => 1 - reduce_index,
     };
     let denominator = if index == 1 {
         input.order_prices[1].checked_mul(ratio)?
@@ -183,7 +183,7 @@ fn plan_fr(input: AstroRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
         input.order_prices[0]
     };
     let mut quantity = trade_value.checked_div(denominator)?;
-    if input.mode == AstroRebalanceMode::Reduce {
+    if input.mode == CardRebalanceMode::Reduce {
         quantity = quantity.min(input.quantities[index]);
     }
     quantity = to_step_quantity(quantity, input.step[index], input.minimum[index]);
@@ -217,18 +217,18 @@ const fn leg(index: usize) -> EpisodeLeg {
 mod tests {
     use super::*;
 
-    fn input(pair: AstroRebalancePair, mode: AstroRebalanceMode) -> AstroRebalanceInput {
+    fn input(pair: CardRebalancePair, mode: CardRebalanceMode) -> CardRebalanceInput {
         let (a_kind, b_kind) = match pair {
-            AstroRebalancePair::Sf | AstroRebalancePair::Sr => {
+            CardRebalancePair::Sf | CardRebalancePair::Sr => {
                 (PairMarketKind::Spot, PairMarketKind::Contract)
             }
-            AstroRebalancePair::Ff | AstroRebalancePair::Fr => {
+            CardRebalancePair::Ff | CardRebalancePair::Fr => {
                 (PairMarketKind::Contract, PairMarketKind::Contract)
             }
-            AstroRebalancePair::Fs => (PairMarketKind::Contract, PairMarketKind::Spot),
-            AstroRebalancePair::Ss => (PairMarketKind::Spot, PairMarketKind::Spot),
+            CardRebalancePair::Fs => (PairMarketKind::Contract, PairMarketKind::Spot),
+            CardRebalancePair::Ss => (PairMarketKind::Spot, PairMarketKind::Spot),
         };
-        AstroRebalanceInput {
+        CardRebalanceInput {
             pair,
             mode,
             a_kind,
@@ -247,18 +247,18 @@ mod tests {
 
     #[test]
     fn ordinary_scale_selects_and_sizes_native_fill_and_reduce_legs() {
-        let mut value = input(AstroRebalancePair::Ff, AstroRebalanceMode::Fill);
+        let mut value = input(CardRebalancePair::Ff, CardRebalanceMode::Fill);
         value.scale = Decimal::from(1000);
         value.quantities = [Decimal::TWO, Decimal::from(1000)];
         value.order_prices = [Decimal::from(1000), Decimal::ONE];
         value.max_notional = Some(Decimal::from(1000));
         assert_eq!(
-            plan_astro_rebalance(value),
+            plan_card_rebalance(value),
             Some((EpisodeLeg::Short, Decimal::from(1000)))
         );
-        value.mode = AstroRebalanceMode::Reduce;
+        value.mode = CardRebalanceMode::Reduce;
         assert_eq!(
-            plan_astro_rebalance(value),
+            plan_card_rebalance(value),
             Some((EpisodeLeg::Long, Decimal::ONE))
         );
     }
@@ -266,23 +266,23 @@ mod tests {
     #[test]
     fn ordinary_directions_cover_all_four_market_pairs() {
         for pair in [
-            AstroRebalancePair::Sf,
-            AstroRebalancePair::Ff,
-            AstroRebalancePair::Fs,
-            AstroRebalancePair::Ss,
+            CardRebalancePair::Sf,
+            CardRebalancePair::Ff,
+            CardRebalancePair::Fs,
+            CardRebalancePair::Ss,
         ] {
             assert_eq!(
-                plan_astro_rebalance(input(pair, AstroRebalanceMode::Reduce)),
+                plan_card_rebalance(input(pair, CardRebalanceMode::Reduce)),
                 Some((EpisodeLeg::Long, Decimal::new(5, 0)))
             );
             assert_eq!(
-                plan_astro_rebalance(input(pair, AstroRebalanceMode::Fill)),
+                plan_card_rebalance(input(pair, CardRebalanceMode::Fill)),
                 Some((EpisodeLeg::Short, Decimal::new(5, 0)))
             );
-            let mut reverse = input(pair, AstroRebalanceMode::Reduce);
+            let mut reverse = input(pair, CardRebalanceMode::Reduce);
             reverse.quantities = [Decimal::new(3, 0), Decimal::new(8, 0)];
             assert_eq!(
-                plan_astro_rebalance(reverse),
+                plan_card_rebalance(reverse),
                 Some((EpisodeLeg::Short, Decimal::new(5, 0)))
             );
         }
@@ -290,23 +290,23 @@ mod tests {
 
     #[test]
     fn sr_uses_value_direction_and_position_cap() {
-        let mut reduce = input(AstroRebalancePair::Sr, AstroRebalanceMode::Reduce);
+        let mut reduce = input(CardRebalancePair::Sr, CardRebalanceMode::Reduce);
         reduce.quantities = [Decimal::new(2, 0), Decimal::new(20, 0)];
         reduce.prices = [Decimal::new(10, 0), Decimal::new(10, 0)];
         assert_eq!(
-            plan_astro_rebalance(reduce),
+            plan_card_rebalance(reduce),
             Some((EpisodeLeg::Short, Decimal::new(10, 0)))
         );
-        reduce.mode = AstroRebalanceMode::Fill;
+        reduce.mode = CardRebalanceMode::Fill;
         assert_eq!(
-            plan_astro_rebalance(reduce),
+            plan_card_rebalance(reduce),
             Some((EpisodeLeg::Long, Decimal::new(10, 0)))
         );
     }
 
     #[test]
     fn fr_custom_ratio_scales_cap_and_b_leg_denominator() {
-        let mut fill = input(AstroRebalancePair::Fr, AstroRebalanceMode::Fill);
+        let mut fill = input(CardRebalancePair::Fr, CardRebalanceMode::Fill);
         fill.custom_ratio = true;
         fill.value_ratio = Decimal::new(2, 0);
         fill.quantities = [Decimal::new(30, 0), Decimal::new(10, 0)];
@@ -316,25 +316,25 @@ mod tests {
         fill.minimum = [Decimal::new(3, 0), Decimal::new(3, 0)];
         // A=300, 2*B=200; fill B is 100/(2*10)=5, floored to 3.
         assert_eq!(
-            plan_astro_rebalance(fill),
+            plan_card_rebalance(fill),
             Some((EpisodeLeg::Short, Decimal::new(3, 0)))
         );
     }
 
     #[test]
     fn default_ratio_rebalance_uses_cost_error_but_directional_order_price_and_fallback() {
-        for pair in [AstroRebalancePair::Fr, AstroRebalancePair::Sr] {
-            let mut reduce = input(pair, AstroRebalanceMode::Reduce);
+        for pair in [CardRebalancePair::Fr, CardRebalancePair::Sr] {
+            let mut reduce = input(pair, CardRebalanceMode::Reduce);
             reduce.quantities = [Decimal::from(10), Decimal::ONE];
             reduce.order_prices = [Decimal::from(20), Decimal::from(5)];
             assert_eq!(
-                plan_astro_rebalance(reduce),
+                plan_card_rebalance(reduce),
                 Some((EpisodeLeg::Long, Decimal::from(4)))
             );
             reduce.step[0] = Decimal::from(6);
             reduce.minimum[0] = Decimal::TWO;
             assert_eq!(
-                plan_astro_rebalance(reduce),
+                plan_card_rebalance(reduce),
                 Some((EpisodeLeg::Long, Decimal::TWO))
             );
         }

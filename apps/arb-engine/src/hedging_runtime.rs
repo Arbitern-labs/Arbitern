@@ -1,4 +1,4 @@
-//! Astro 卡片的 Tick 执行与控制面 Worker 生命周期编排。
+//! Card 卡片的 Tick 执行与控制面 Worker 生命周期编排。
 //!
 //! 启动时安装共享卡片状态并订阅两腿行情；Tick 从内存读取源时间 BBO、订单分账和账户状态，
 //! 依次处理行情新鲜度、pending 恢复、风险/止损、当前信号、独立腿数量与模式等待，再执行原生订单。
@@ -83,7 +83,7 @@ struct RuntimeHedgingState {
     record: SharedRuntimeHedgingRecord,
     spread_cycle_phase: Mutex<Option<SpreadThresholdCyclePhase>>,
     ratio_ranges: Mutex<(Option<RatioQuantityRange>, Option<RatioQuantityRange>)>,
-    card: Arc<Mutex<arb_engine_core::AstroCardState>>,
+    card: Arc<Mutex<arb_engine_core::CardState>>,
     observation: Mutex<Option<HedgingTickObservation>>,
 }
 
@@ -186,7 +186,7 @@ impl HedgingRuntime {
     pub(crate) async fn restore(&self) -> Result<()> {
         // 独立补仓巡检器先取得生命周期所有权；它不接受 Tick 任务，只扫描随后安装的内存 Hedging。
         self.runtime_hedgings
-            .set_global_settings(self.state.load_astro_settings().await?)
+            .set_global_settings(self.state.load_card_settings().await?)
             .await;
         self.repairs.start().await;
         // 重启只恢复当前产品范围内的定义；旧 Coin-M 状态必须显式迁移，不能创建不可达 Worker。
@@ -210,7 +210,7 @@ impl HedgingRuntime {
                 continue;
             }
             let h = &record.state.hedging;
-            if let Some(checkpoint) = self.state.load_astro_checkpoint(&h.id).await? {
+            if let Some(checkpoint) = self.state.load_card_checkpoint(&h.id).await? {
                 {
                     let card = self.runtime_hedgings.card(&h.id).await;
                     let mut card = card.lock().await;
@@ -316,7 +316,7 @@ impl HedgingRuntime {
     async fn start_worker(&self, id: &str, source: &'static str, record: HedgingRecord) {
         let stored_status = record.state.hedging.status;
         if stored_status == HedgingStatus::Running {
-            // 重新启用资金不足停用的卡片即恢复；其他 stopTrade 原因仍按 Astro 规则清除。
+            // 重新启用资金不足停用的卡片即恢复；其他 stopTrade 原因仍按 Card 规则清除。
             self.runtime_hedgings
                 .card(id)
                 .await
@@ -494,7 +494,7 @@ impl HedgingRuntime {
         })
     }
 
-    pub(crate) async fn set_global_settings(&self, settings: arb_domain::AstroGlobalSettings) {
+    pub(crate) async fn set_global_settings(&self, settings: arb_domain::CardGlobalSettings) {
         self.runtime_hedgings
             .set_global_settings(Some(settings))
             .await;
@@ -525,7 +525,7 @@ impl HedgingRuntime {
     pub(crate) async fn request_rebalance(
         &self,
         id: &str,
-        mode: arb_domain::AstroRebalanceMode,
+        mode: arb_domain::CardRebalanceMode,
     ) -> Result<()> {
         let record = self
             .current_record(id)
@@ -683,7 +683,7 @@ impl HedgingRuntime {
         }
         if card.stopped {
             return HedgingTickObservation::BatchIdle {
-                reason: "astro-stop-trade",
+                reason: "card-stop-trade",
             }
             .diagnostic();
         }
@@ -692,7 +692,7 @@ impl HedgingRuntime {
         let pending = self.accounts.active_strategy_orders(id).await;
         if pending
             .iter()
-            .any(|order| order.started_at.elapsed() >= arb_engine_core::ASTRO_ORDER_CHECK_DELAY)
+            .any(|order| order.started_at.elapsed() >= arb_engine_core::CARD_ORDER_CHECK_DELAY)
         {
             return Some(HedgingExecutionDiagnostic {
                 code: "order-confirmation-pending",
@@ -760,7 +760,7 @@ fn validate_runtime_strategy(record: &HedgingRecord) -> Result<()> {
     }
     if !is_position_cycle_strategy(&h.strategy) {
         return Err(anyhow!(
-            "strategy {} is outside the Astro execution scope",
+            "strategy {} is outside the Card execution scope",
             h.strategy
         ));
     }
@@ -1017,10 +1017,10 @@ pub(crate) const INSTRUMENT_HALTED_REASON: &str =
 /// 每个 Tick 都可能短暂命中、随后自然放行的闸门。它们与真实等待状态逐 Tick 交替，
 /// 若参与去重会让每个 Tick 都写一条日志（线上曾达每秒 80 条），淹没成交与告警。
 const TRANSIENT_IDLE_REASONS: [&str; 4] = [
-    "astro-startup-warmup",
+    "card-startup-warmup",
     "fr-calculation-throttle",
-    "astro-book-freshness",
-    "astro-order-rate-limit",
+    "card-book-freshness",
+    "card-order-rate-limit",
 ];
 
 /// Tick 观测只在状态变化时记一条；瞬时闸门既不记录，也不改变“上一状态”。
@@ -1377,7 +1377,7 @@ impl HedgingStrategyWorker {
         // 控制面变更会重建 Worker；逐 Tick 只读取当前 Worker 独占的内存快照。
         let record = {
             let mut record = self.runtime_state.record.write().await;
-            if record.apply_astro_adjustment(unix_timestamp_ns()? / 1_000_000) {
+            if record.apply_card_adjustment(unix_timestamp_ns()? / 1_000_000) {
                 self.runtime_state.card.lock().await.adjustment_to_persist = record
                     .execution
                     .card_options
@@ -1432,7 +1432,7 @@ impl HedgingStrategyWorker {
         #[allow(clippy::large_futures)]
         let result = self.evaluate_locked(record.clone()).await;
         let _ = self.locks.release(&lock).await;
-        // Astro calculateFR returns before its alert branches when the 20ms FR calculation
+        // Card calculateFR returns before its alert branches when the 20ms FR calculation
         // throttle is active. Keep that outer gate around ratio alerts; all alert families also
         // share the pure helper's strict 10s warning interval.
         let evaluate_price_alerts = !matches!(
@@ -1502,10 +1502,10 @@ impl HedgingStrategyWorker {
             .await
             .rate;
         let mut card = self.runtime_state.card.lock().await;
-        let evaluation = arb_engine_core::evaluate_astro_price_alerts(
+        let evaluation = arb_engine_core::evaluate_card_price_alerts(
             options,
             card.price_alert,
-            arb_engine_core::AstroPriceAlertInput {
+            arb_engine_core::CardPriceAlertInput {
                 is_ratio: config.is_some(),
                 open_point: if config.is_some() {
                     quotes
@@ -1530,13 +1530,13 @@ impl HedgingStrategyWorker {
                     )
                 },
                 open_change_percent: a.entry_price.and_then(|price| {
-                    arb_engine_core::astro_price_change_percent(
+                    arb_engine_core::card_price_change_percent(
                         price,
                         (quotes.first.bid_price + quotes.first.ask_price) / Decimal::from(2),
                     )
                 }),
                 close_change_percent: b.entry_price.and_then(|price| {
-                    arb_engine_core::astro_price_change_percent(
+                    arb_engine_core::card_price_change_percent(
                         price,
                         (quotes.second.bid_price + quotes.second.ask_price) / Decimal::from(2),
                     )
@@ -1548,14 +1548,14 @@ impl HedgingStrategyWorker {
         card.price_alert = evaluation.next_state;
         drop(card);
         for event in evaluation.events {
-            use arb_engine_core::AstroPriceAlertEvent;
+            use arb_engine_core::CardPriceAlertEvent;
             let text = match event {
-                AstroPriceAlertEvent::PriceChange {
+                CardPriceAlertEvent::PriceChange {
                     open_change_percent,
                     close_change_percent,
                 } => format!("价格变化 A={open_change_percent:?}% B={close_change_percent:?}%"),
-                AstroPriceAlertEvent::Greater { label } => format!("价格指标高于 {label}"),
-                AstroPriceAlertEvent::Less { label } => format!("价格指标低于 {label}"),
+                CardPriceAlertEvent::Greater { label } => format!("价格指标高于 {label}"),
+                CardPriceAlertEvent::Less { label } => format!("价格指标低于 {label}"),
             };
             self.runtime_hedgings
                 .enqueue_notification(format!("{}: {text}", record.state.display_name))
@@ -1564,7 +1564,7 @@ impl HedgingStrategyWorker {
     }
 
     /// The Tick path owns the combination lock only for this evaluation and always releases it.
-    /// Pending descriptors use Astro timeout handling; no account imbalance schedules normal orders.
+    /// Pending descriptors use Card timeout handling; no account imbalance schedules normal orders.
     #[allow(clippy::too_many_lines)]
     async fn evaluate_locked(&self, record: HedgingRecord) -> Result<HedgingTickObservation> {
         // An explicit close is owned by the independent reducer. In particular, do not retry
@@ -1623,7 +1623,7 @@ impl HedgingStrategyWorker {
                 .is_some_and(|started| now_ns.saturating_sub(started) < 1_200_000_000)
             {
                 return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "astro-startup-warmup",
+                    reason: "card-startup-warmup",
                 });
             }
             if arb_domain::is_ratio_strategy(&record.state.hedging.strategy)
@@ -1684,7 +1684,7 @@ impl HedgingStrategyWorker {
                 .accepts(timestamps, corrected_now, record.execution.mode, slow_venue)
             {
                 return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "astro-book-freshness",
+                    reason: "card-book-freshness",
                 });
             }
             // The source rule approves this calculation. Do not reintroduce receipt TTL in plan_leg.
@@ -1773,17 +1773,17 @@ impl HedgingStrategyWorker {
         if let Some(mode) = rebalance {
             return self.execute_explicit_rebalance(context, mode).await;
         }
-        // Astro status pauses ordinary calculations; account-risk reduction precedes that gate.
-        let (_, force_reduce) = self.astro_risk(&context).await;
+        // Card status pauses ordinary calculations; account-risk reduction precedes that gate.
+        let (_, force_reduce) = self.card_risk(&context).await;
         if !force_reduce
             && (context.record.state.hedging.status == HedgingStatus::Disabled
                 || context.now_ns / 1_000_000 < context.record.execution.card_options.start_time_ms)
         {
             return Ok(HedgingTickObservation::BatchIdle {
-                reason: "astro-disabled",
+                reason: "card-disabled",
             });
         }
-        if let Some(observation) = self.handle_astro_pending(&context).await? {
+        if let Some(observation) = self.handle_card_pending(&context).await? {
             return Ok(observation);
         }
         if is_position_cycle_strategy(&context.record.state.hedging.strategy)
@@ -1799,9 +1799,9 @@ impl HedgingStrategyWorker {
     async fn execute_explicit_rebalance(
         &self,
         mut context: TargetExecutionContext,
-        mode: arb_domain::AstroRebalanceMode,
+        mode: arb_domain::CardRebalanceMode,
     ) -> Result<HedgingTickObservation> {
-        use arb_engine_core::{AstroRebalanceInput, AstroRebalancePair};
+        use arb_engine_core::{CardRebalanceInput, CardRebalancePair};
         {
             let mut card = self.runtime_state.card.lock().await;
             card.stopped = false;
@@ -1819,12 +1819,12 @@ impl HedgingStrategyWorker {
         let b_kind = PairMarketKind::from_market_type(h.short.market_type);
         let ratio = arb_domain::is_ratio_strategy(&h.strategy);
         let pair = match (a_kind, b_kind, ratio) {
-            (PairMarketKind::Spot, PairMarketKind::Contract, true) => AstroRebalancePair::Sr,
-            (PairMarketKind::Contract, PairMarketKind::Contract, true) => AstroRebalancePair::Fr,
-            (PairMarketKind::Spot, PairMarketKind::Contract, false) => AstroRebalancePair::Sf,
-            (PairMarketKind::Contract, PairMarketKind::Contract, false) => AstroRebalancePair::Ff,
-            (PairMarketKind::Contract, PairMarketKind::Spot, false) => AstroRebalancePair::Fs,
-            _ => AstroRebalancePair::Ss,
+            (PairMarketKind::Spot, PairMarketKind::Contract, true) => CardRebalancePair::Sr,
+            (PairMarketKind::Contract, PairMarketKind::Contract, true) => CardRebalancePair::Fr,
+            (PairMarketKind::Spot, PairMarketKind::Contract, false) => CardRebalancePair::Sf,
+            (PairMarketKind::Contract, PairMarketKind::Contract, false) => CardRebalancePair::Ff,
+            (PairMarketKind::Contract, PairMarketKind::Spot, false) => CardRebalancePair::Fs,
+            _ => CardRebalancePair::Ss,
         };
         let quantities = [context.long_actual.quantity, context.short_actual.quantity];
         let prices = [
@@ -1839,7 +1839,7 @@ impl HedgingStrategyWorker {
         let step = metadata.map(|m| m.quantity_step.unwrap_or_default());
         let mut minimum = metadata.map(|m| m.min_quantity.unwrap_or_default());
         if ratio {
-            let min_notional = astro_minimum_notional(&context);
+            let min_notional = card_minimum_notional(&context);
             for index in 0..2 {
                 let m = metadata[index];
                 let Some(range) = RatioQuantityRange::refresh(
@@ -1867,7 +1867,7 @@ impl HedgingStrategyWorker {
         let value_ratio = FuturesRatioConfig::from_params(&h.params)
             .filter(|_| ratio)
             .map_or(Decimal::ONE, |config| config.position_value_ratio);
-        let Some((leg, quantity)) = arb_engine_core::plan_astro_rebalance(AstroRebalanceInput {
+        let Some((leg, quantity)) = arb_engine_core::plan_card_rebalance(CardRebalanceInput {
             pair,
             mode,
             a_kind,
@@ -1880,7 +1880,7 @@ impl HedgingStrategyWorker {
             order_prices: {
                 let bbo = target_action_bbo(
                     &context.quotes,
-                    mode == arb_domain::AstroRebalanceMode::Fill,
+                    mode == arb_domain::CardRebalanceMode::Fill,
                 );
                 [bbo.long_price, bbo.short_price]
             },
@@ -1893,7 +1893,7 @@ impl HedgingStrategyWorker {
             });
         };
         let index = usize::from(leg == arb_domain::EpisodeLeg::Short);
-        let physical_opening = (mode == arb_domain::AstroRebalanceMode::Fill)
+        let physical_opening = (mode == arb_domain::CardRebalanceMode::Fill)
             != context
                 .record
                 .execution
@@ -1904,10 +1904,10 @@ impl HedgingStrategyWorker {
         // capacity. FS's spot B leg has an inventory checker rather than a holding ceiling.
         if physical_opening && !self.runtime_hedgings.allows_opening(context.now_ns).await {
             return Ok(HedgingTickObservation::BatchIdle {
-                reason: "astro-max-hold",
+                reason: "card-max-hold",
             });
         }
-        if physical_opening && !(pair == AstroRebalancePair::Fs && index == 1) {
+        if physical_opening && !(pair == CardRebalancePair::Fs && index == 1) {
             let Some(settings) = context.record.execution.notional else {
                 return Ok(HedgingTickObservation::NotionalSettingsMissing { stage: "rebalance" });
             };
@@ -1941,7 +1941,7 @@ impl HedgingStrategyWorker {
                 (reference, quantities[index] / scale, quantity / scale)
             };
             if amount
-                > arb_engine_core::astro_opening_capacity(
+                > arb_engine_core::card_opening_capacity(
                     settings.max_position_notional,
                     reference,
                     held,
@@ -2017,7 +2017,7 @@ impl HedgingStrategyWorker {
         .await
     }
 
-    async fn astro_risk(&self, context: &TargetExecutionContext) -> (bool, bool) {
+    async fn card_risk(&self, context: &TargetExecutionContext) -> (bool, bool) {
         let mut mmr = [None, None];
         let mut liq = [None, None];
         for (index, position) in [&context.long_actual, &context.short_actual]
@@ -2034,11 +2034,11 @@ impl HedgingStrategyWorker {
                 .account_risk(&position.key.account, position.key.market_type)
                 .await
             {
-                mmr[index] = arb_engine_core::astro_maintenance_ratio(&risk.risk_metrics);
+                mmr[index] = arb_engine_core::card_maintenance_ratio(&risk.risk_metrics);
             }
             if position.key.account.venue != Venue::Hyperliquid {
                 let positions = self.accounts.positions(&position.key.account).await;
-                // Astro FS reads the A future LIQ key with SHORT (v1.9.16 FS offset 4052);
+                // Card FS reads the A future LIQ key with SHORT (v1.9.16 FS offset 4052);
                 // FF/FR use LONG for A. Preserve this observable source behavior.
                 let side = if index == 0
                     && PairMarketKind::from_market_type(context.short_actual.key.market_type)
@@ -2077,16 +2077,16 @@ impl HedgingStrategyWorker {
         let spot_spot = [hedging.long.market_type, hedging.short.market_type]
             .into_iter()
             .all(|m| PairMarketKind::from_market_type(m) == PairMarketKind::Spot);
-        arb_engine_core::astro_risk_action(&context.record.execution, mmr, liq, spot_spot)
+        arb_engine_core::card_risk_action(&context.record.execution, mmr, liq, spot_spot)
     }
 
-    async fn handle_astro_pending(
+    async fn handle_card_pending(
         &self,
         context: &TargetExecutionContext,
     ) -> Result<Option<HedgingTickObservation>> {
-        use arb_engine_core::AstroPendingAction;
+        use arb_engine_core::CardPendingAction;
         let pending = self.accounts.active_strategy_orders(&self.id).await;
-        let (_, force_reduce) = self.astro_risk(context).await;
+        let (_, force_reduce) = self.card_risk(context).await;
         if self
             .runtime_state
             .card
@@ -2096,7 +2096,7 @@ impl HedgingStrategyWorker {
         {
             self.accounts.supersede_strategy_orders(&pending).await;
             return Ok(Some(HedgingTickObservation::BatchIdle {
-                reason: "astro-risk-recovery",
+                reason: "card-risk-recovery",
             }));
         }
         let action = {
@@ -2118,12 +2118,12 @@ impl HedgingStrategyWorker {
             )
         };
         match action {
-            AstroPendingAction::Continue => Ok(None),
-            AstroPendingAction::Wait => Ok(Some(HedgingTickObservation::PendingIntent)),
-            AstroPendingAction::Stop => Ok(Some(HedgingTickObservation::BatchIdle {
-                reason: "astro-stop-trade",
+            CardPendingAction::Continue => Ok(None),
+            CardPendingAction::Wait => Ok(Some(HedgingTickObservation::PendingIntent)),
+            CardPendingAction::Stop => Ok(Some(HedgingTickObservation::BatchIdle {
+                reason: "card-stop-trade",
             })),
-            AstroPendingAction::Retry => {
+            CardPendingAction::Retry => {
                 let original = &pending[0];
                 // Binance Stock explicitly disables callbacks after unknown submission.
                 if original.order.venue == Venue::Binance
@@ -2134,13 +2134,13 @@ impl HedgingStrategyWorker {
                         reason: "stock-unknown-no-resubmit",
                     }));
                 }
-                self.retry_astro_order(original).await?;
+                self.retry_card_order(original).await?;
                 Ok(Some(HedgingTickObservation::PendingIntent))
             }
         }
     }
 
-    async fn retry_astro_order(&self, pending: &arb_engine_core::PendingOrder) -> Result<()> {
+    async fn retry_card_order(&self, pending: &arb_engine_core::PendingOrder) -> Result<()> {
         let Some(owner) = self
             .accounts
             .strategy_positions
@@ -2234,7 +2234,7 @@ impl HedgingStrategyWorker {
         &self,
         mut context: TargetExecutionContext,
     ) -> Result<HedgingTickObservation> {
-        let (risk_forbid, force_reduce) = self.astro_risk(&context).await;
+        let (risk_forbid, force_reduce) = self.card_risk(&context).await;
         // A manual open is consumed by the first batch evaluation; it never waits for a later price.
         let manual_open = self
             .runtime_state
@@ -2248,7 +2248,7 @@ impl HedgingStrategyWorker {
             });
         if self.runtime_state.card.lock().await.stopped && !force_reduce {
             return Ok(HedgingTickObservation::BatchIdle {
-                reason: "astro-stop-trade",
+                reason: "card-stop-trade",
             });
         }
         let record = &context.record;
@@ -2307,7 +2307,7 @@ impl HedgingStrategyWorker {
             min_quantity: metadata.min_quantity.unwrap_or_default(),
             min_notional: metadata.min_notional.unwrap_or_default(),
         };
-        let minimum_notional = astro_minimum_notional(&context);
+        let minimum_notional = card_minimum_notional(&context);
         let maximum_notional = record.execution.max_order_notional.max(minimum_notional);
         let mut ranges = self.runtime_state.ratio_ranges.lock().await;
         let refreshed = if ratio_mode {
@@ -2414,7 +2414,7 @@ impl HedgingStrategyWorker {
                 .await
             {
                 return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "astro-order-rate-limit",
+                    reason: "card-order-rate-limit",
                 });
             }
             let (qa, qb) = match pending.leg {
@@ -2424,7 +2424,7 @@ impl HedgingStrategyWorker {
             if pending.opening {
                 if !self.runtime_hedgings.allows_opening(context.now_ns).await {
                     return Ok(HedgingTickObservation::BatchIdle {
-                        reason: "astro-max-hold",
+                        reason: "card-max-hold",
                     });
                 }
                 let (leg, metadata, ports, role, price, held) =
@@ -2461,7 +2461,7 @@ impl HedgingStrategyWorker {
                     pending.quantity / hedging.scale
                 };
                 if normalized
-                    > arb_engine_core::astro_opening_capacity(
+                    > arb_engine_core::card_opening_capacity(
                         settings.max_position_notional,
                         reference,
                         held,
@@ -2548,7 +2548,7 @@ impl HedgingStrategyWorker {
                 .await
         {
             return Ok(HedgingTickObservation::BatchIdle {
-                reason: "astro-order-rate-limit",
+                reason: "card-order-rate-limit",
             });
         }
         // A trigger with a position latches reduce-only closing until flat: one rate-limited
@@ -2575,7 +2575,7 @@ impl HedgingStrategyWorker {
         let forced_close = force_reduce || stop_loss;
         if stopped && !force_reduce {
             return Ok(HedgingTickObservation::BatchIdle {
-                reason: "astro-stop-trade",
+                reason: "card-stop-trade",
             });
         }
         let position_reference = context
@@ -2751,7 +2751,7 @@ impl HedgingStrategyWorker {
             && record.execution.ab_first.is_none()
             && (opening || reduce.is_none_or(|amount| amount >= market_close_value))
             && PairMarketKind::from_market_type(hedging.long.market_type) == PairMarketKind::Spot
-            && let Some((leg, quantity)) = arb_engine_core::astro_pretrade_rebalance(
+            && let Some((leg, quantity)) = arb_engine_core::card_pretrade_rebalance(
                 [
                     context.long_actual.quantity,
                     context.short_actual.quantity / hedging.scale,
@@ -2816,7 +2816,7 @@ impl HedgingStrategyWorker {
                 };
                 if opening
                     && quantity
-                        > arb_engine_core::astro_opening_capacity(limit, position_reference, held)
+                        > arb_engine_core::card_opening_capacity(limit, position_reference, held)
                 {
                     if full_latch_enabled(role) {
                         self.runtime_state.card.lock().await.disable_open = true;
@@ -2852,7 +2852,7 @@ impl HedgingStrategyWorker {
         }
         let mut balance_limit: Option<Decimal> = None;
         if opening {
-            // Astro checks the initial block, falls back to minimum, then applies cost correction.
+            // Card checks the initial block, falls back to minimum, then applies cost correction.
             // The no-borrow boundary also checks inventory for spot B sells.
             // Contract legs size against cached available margin at notional / leverage. A batch
             // the pooled margin cannot carry falls back to the minimum block; whether even that
@@ -3045,7 +3045,7 @@ impl HedgingStrategyWorker {
             .any(|(role, q, held, price)| {
                 selected(role)
                     && full_latch_enabled(role)
-                    && q > arb_engine_core::astro_opening_capacity(limit, price, held)
+                    && q > arb_engine_core::card_opening_capacity(limit, price, held)
             });
             if full {
                 self.runtime_state.card.lock().await.disable_open = true;
@@ -3280,7 +3280,7 @@ impl HedgingStrategyWorker {
             if matches!(selected, LegPlanDecision::Ready(_))
                 && let LegPlanDecision::Ready(plan) = peer
             {
-                next_ab = Some(arb_engine_core::AstroAbPending {
+                next_ab = Some(arb_engine_core::CardAbPending {
                     leg: peer_leg,
                     opening,
                     quantity: plan.order.quantity,
@@ -3787,7 +3787,7 @@ fn target_action_bbo(quotes: &FreshPairBboSnapshot, opening: bool) -> PairNotion
     }
 }
 
-fn astro_minimum_notional(context: &TargetExecutionContext) -> Decimal {
+fn card_minimum_notional(context: &TargetExecutionContext) -> Decimal {
     context
         .record
         .execution
@@ -3915,8 +3915,8 @@ fn plan_order_legs(
     close_only: bool,
 ) -> Result<(LegPlanDecision, LegPlanDecision)> {
     let physical_role = |role| match context.record.execution.card_options.transfer {
-        Some(arb_domain::AstroTransferMode::ShortAToB) => HedgingLegRole::Short,
-        Some(arb_domain::AstroTransferMode::LongBToA) => HedgingLegRole::Long,
+        Some(arb_domain::CardTransferMode::ShortAToB) => HedgingLegRole::Short,
+        Some(arb_domain::CardTransferMode::LongBToA) => HedgingLegRole::Long,
         None => role,
     };
     let first = gate_stale_account_opening(
@@ -3971,7 +3971,7 @@ fn plan_order_legs(
         } else {
             quote.ask_price
         };
-        let mut decision = decision.into_astro_market(price, role);
+        let mut decision = decision.into_card_market(price, role);
         if let LegPlanDecision::Ready(plan) = &mut decision
             && !plan.opening
             && plan.order.venue == Venue::Hyperliquid
@@ -4043,7 +4043,7 @@ impl ThresholdMonitor {
                     () = shutdown.cancelled() => return,
                     () = &mut wait => break,
                     () = self.runtime_hedgings.notification_ready.notified() => {
-                        // Astro batches later warnings through a 954ms timeout when the last
+                        // Card batches later warnings through a 954ms timeout when the last
                         // actual send is at most 888ms old. Trading never waits for this timer.
                         if last_price_notification.is_some_and(|last| last.elapsed() <= std::time::Duration::from_millis(888))
                             && !wait_or_cancel(&shutdown, std::time::Duration::from_millis(954)).await { return; }
@@ -4054,7 +4054,7 @@ impl ThresholdMonitor {
                                 () = shutdown.cancelled() => return,
                                 result = self.notifications.send(messages) => result,
                             };
-                            if let Err(error) = result { tracing::warn!(%error, "Astro price notification failed"); }
+                            if let Err(error) = result { tracing::warn!(%error, "Card price notification failed"); }
                         }
                     }
                 }
@@ -4373,9 +4373,9 @@ mod tests {
     #[test]
     fn transient_idle_gates_do_not_defeat_observation_dedup() {
         let mut last = None;
-        let disabled = HedgingTickObservationKind::BatchIdle("astro-disabled");
+        let disabled = HedgingTickObservationKind::BatchIdle("card-disabled");
         let throttle = HedgingTickObservationKind::BatchIdle("fr-calculation-throttle");
-        let stale = HedgingTickObservationKind::BatchIdle("astro-book-freshness");
+        let stale = HedgingTickObservationKind::BatchIdle("card-book-freshness");
         assert!(should_log_observation(&mut last, disabled));
         for _ in 0..3 {
             assert!(!should_log_observation(&mut last, throttle));

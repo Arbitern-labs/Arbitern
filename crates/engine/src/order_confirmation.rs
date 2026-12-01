@@ -8,14 +8,14 @@ use arb_ports::{OrderExecutionError, OrderPreparationPort};
 use async_trait::async_trait;
 use std::time::Duration;
 
-pub const ASTRO_ORDER_CHECK_DELAY: Duration = Duration::from_millis(4800);
+pub const CARD_ORDER_CHECK_DELAY: Duration = Duration::from_millis(4800);
 
 #[must_use]
-pub const fn astro_order_check_delay(market: MarketType) -> Duration {
+pub const fn card_order_check_delay(market: MarketType) -> Duration {
     if matches!(market, MarketType::CrossExSpot | MarketType::CrossExFutures) {
         Duration::from_millis(600)
     } else {
-        ASTRO_ORDER_CHECK_DELAY
+        CARD_ORDER_CHECK_DELAY
     }
 }
 

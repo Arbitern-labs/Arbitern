@@ -1,4 +1,4 @@
-//! Astro v1.9.16 自定义 FR 开仓定量的窄回归：覆盖成对计划和严格改善的单腿回退。
+//! Card v1.9.16 自定义 FR 开仓定量的窄回归：覆盖成对计划和严格改善的单腿回退。
 
 use arb_engine_core::{
     FuturesRatioBatchInput, PairNotionalBbo, RatioQuantityRange, StrategistMarketInput,
@@ -55,7 +55,7 @@ fn custom_fr_keeps_b_only_when_it_strictly_improves_ratio_error() {
     let mut input = custom_fr_input();
     input.position_limit = d("90.618");
 
-    // Astro's plan is A=0, B=0.25. The zero A leg is not a pair gate: B alone
+    // Card's plan is A=0, B=0.25. The zero A leg is not a pair gate: B alone
     // moves |100 - 2 * 20| from 60 to 10 and is therefore retained.
     assert_eq!(futures_ratio_open_batch(input), Some((d("0"), d("0.25"))));
 }

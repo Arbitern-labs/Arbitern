@@ -1,5 +1,5 @@
 //! 账户风险观测的公共合并、时效和强平距离计算，输入为已归一化的内存事实。
-//! 输出展示指标和 Astro 阈值决策；不采集交易所数据，不提交订单或改变账户事实准入。
+//! 输出展示指标和 Card 阈值决策；不采集交易所数据，不提交订单或改变账户事实准入。
 
 use arb_domain::{AccountPosition, OrderSide, PositionSide, RiskMetric, RiskMetricKind};
 use rust_decimal::Decimal;
@@ -131,9 +131,9 @@ pub fn liquidation_distance(
     Some(metric)
 }
 
-/// Astro uses account maintenance/equity, including reciprocal native equity/maintenance metrics.
+/// Card uses account maintenance/equity, including reciprocal native equity/maintenance metrics.
 #[must_use]
-pub fn astro_maintenance_ratio(metrics: &[RiskMetric]) -> Option<Decimal> {
+pub fn card_maintenance_ratio(metrics: &[RiskMetric]) -> Option<Decimal> {
     metrics
         .iter()
         .find_map(|metric| match metric.kind {
@@ -147,10 +147,10 @@ pub fn astro_maintenance_ratio(metrics: &[RiskMetric]) -> Option<Decimal> {
         .map(|value| value.max(Decimal::new(1, 4)))
 }
 
-/// Global Astro threshold percentages are exposed per card by this control application.
+/// Global Card threshold percentages are exposed per card by this control application.
 /// Zero disables each threshold; missing observations use the source's benign defaults.
 #[must_use]
-pub fn astro_risk_action(
+pub fn card_risk_action(
     settings: &arb_domain::HedgingExecutionSettings,
     mmr: [Option<Decimal>; 2],
     liquidation_distance: [Option<Decimal>; 2],
@@ -188,7 +188,7 @@ mod tests {
     };
 
     #[test]
-    fn astro_thresholds_are_strict_and_spot_spot_ignores_contract_risk() {
+    fn card_thresholds_are_strict_and_spot_spot_ignores_contract_risk() {
         let settings = arb_domain::HedgingExecutionSettings {
             mmr_forbid_open: Decimal::from(70),
             mmr_force_reduce: Decimal::from(80),
@@ -197,7 +197,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            astro_risk_action(
+            card_risk_action(
                 &settings,
                 [Some(Decimal::new(7, 1)), None],
                 [Some(Decimal::new(1, 1)), None],
@@ -206,7 +206,7 @@ mod tests {
             (false, false)
         );
         assert_eq!(
-            astro_risk_action(
+            card_risk_action(
                 &settings,
                 [Some(Decimal::new(81, 2)), None],
                 [None, None],
@@ -215,7 +215,7 @@ mod tests {
             (true, true)
         );
         assert_eq!(
-            astro_risk_action(
+            card_risk_action(
                 &settings,
                 [None, None],
                 [Some(Decimal::new(4, 2)), None],
@@ -224,7 +224,7 @@ mod tests {
             (true, true)
         );
         assert_eq!(
-            astro_risk_action(
+            card_risk_action(
                 &settings,
                 [Some(Decimal::ONE); 2],
                 [Some(Decimal::ZERO); 2],

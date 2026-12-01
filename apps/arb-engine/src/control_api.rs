@@ -157,8 +157,8 @@ use notifications_api::{
     update_notification,
 };
 
-#[path = "control_api_astro.rs"]
-mod astro_api;
+#[path = "control_api_card.rs"]
+mod card_api;
 
 #[path = "control_api_hedgings.rs"]
 mod hedgings_api;
@@ -787,40 +787,40 @@ fn build_router(state: ControlApiState, ui_directory: PathBuf) -> Router {
         .route("/api/v1/execution-api-latency", get(execution_api_latency))
         .route("/api/v1/stream", get(control_stream))
         .route(
-            "/api/v1/astro/settings",
-            get(astro_api::settings).put(astro_api::save_settings),
+            "/api/v1/card/settings",
+            get(card_api::settings).put(card_api::save_settings),
         )
         .route(
             "/api/v1/hedgings/{id}/rebalance",
-            axum::routing::post(astro_api::rebalance),
+            axum::routing::post(card_api::rebalance),
         )
         .route(
             "/api/v1/hedgings/{id}/close",
-            axum::routing::post(astro_api::close_hedging),
+            axum::routing::post(card_api::close_hedging),
         )
         .route(
             "/api/v1/hedgings/{id}/open",
-            axum::routing::post(astro_api::open_hedging),
+            axum::routing::post(card_api::open_hedging),
         )
         .route(
             "/api/v1/hedgings/{id}/reset-position",
-            axum::routing::post(astro_api::reset_position),
+            axum::routing::post(card_api::reset_position),
         )
         .route(
             "/api/v1/hedgings/{id}/force-calc",
-            axum::routing::post(astro_api::force_calc),
+            axum::routing::post(card_api::force_calc),
         )
         .route(
             "/api/v1/hedgings/{id}/profit-summary",
-            get(astro_api::profit_summary),
+            get(card_api::profit_summary),
         )
         .route(
             "/api/v1/hedgings/{id}/profits",
-            get(astro_api::profits).post(astro_api::add_profit),
+            get(card_api::profits).post(card_api::add_profit),
         )
         .route(
             "/api/v1/hedgings/{id}/profits/{profit_id}",
-            axum::routing::delete(astro_api::delete_profit),
+            axum::routing::delete(card_api::delete_profit),
         )
         .route("/api/v1/health", get(health));
     api.layer(middleware::from_fn_with_state(

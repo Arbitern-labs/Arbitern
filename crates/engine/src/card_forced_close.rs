@@ -1,4 +1,4 @@
-//! Astro 强平/ADL 成交归属与剩余腿补偿计划。
+//! Card 强平/ADL 成交归属与剩余腿补偿计划。
 //!
 //! 接收私有流的真实异常成交，按账户、产品、原生 instrument 和方向分配给未删除卡片；
 //! 冻结原始腿与只减数量，暂停匹配卡片，并用 60 秒 reservation 扣除已安排的补偿。
@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
-pub struct AstroForcedClose {
+pub struct CardForcedClose {
     pub record: HedgingRecord,
     pub leg: EpisodeLeg,
     pub position: AccountPosition,
@@ -22,7 +22,7 @@ pub struct AstroForcedClose {
 }
 
 #[derive(Default)]
-pub struct AstroForcedCloses {
+pub struct CardForcedCloses {
     fills: Mutex<VecDeque<TradeFill>>,
     reservations: Mutex<HashMap<(String, EpisodeLeg), Reservation>>,
 }
@@ -33,7 +33,7 @@ struct Reservation {
     expires_ns: i64,
 }
 
-impl AstroForcedCloses {
+impl CardForcedCloses {
     pub async fn observe(&self, fill: &TradeFill) {
         if matches!(
             fill.cause,
@@ -64,7 +64,7 @@ impl AstroForcedCloses {
         store: &RuntimeHedgingStore,
         positions: &StrategyPositions,
         now_ns: i64,
-    ) -> Vec<AstroForcedClose> {
+    ) -> Vec<CardForcedClose> {
         let fills: Vec<_> = self.fills.lock().await.drain(..).collect();
         if !store
             .global_settings()
@@ -100,7 +100,7 @@ impl AstroForcedCloses {
             let mut planned = Vec::new();
             for record in &records {
                 let h = &record.state.hedging;
-                // Astro's cleanup handles SF/FF/SR/FR. Spot targets may only be sold; FS has no
+                // Card's cleanup handles SF/FF/SR/FR. Spot targets may only be sold; FS has no
                 // borrowed spot position in this application and SS has no liquidation leg.
                 if remaining.is_zero()
                     || record.execution.card_options.transfer.is_some()
@@ -150,7 +150,7 @@ impl AstroForcedCloses {
                         )
                         .await;
                     if close > Decimal::ZERO {
-                        planned.push(AstroForcedClose {
+                        planned.push(CardForcedClose {
                             record: record.clone(),
                             leg: opposite,
                             position: target_position,
@@ -182,7 +182,7 @@ impl AstroForcedCloses {
             {
                 continue;
             }
-            // Astro dealLIQ closes the other side of every card on the affected exchange;
+            // Card dealLIQ closes the other side of every card on the affected exchange;
             // here the account/product scope preserves multi-account isolation. Only the actual
             // instrument's real Fill is allocated above; unrelated fills are never invented.
             if liquidation {
@@ -211,7 +211,7 @@ impl AstroForcedCloses {
                         .reserve(&h.id, side, position.quantity, Decimal::ONE, now_ns)
                         .await;
                     if close > Decimal::ZERO {
-                        planned.push(AstroForcedClose {
+                        planned.push(CardForcedClose {
                             record: record.clone(),
                             leg: side,
                             position,

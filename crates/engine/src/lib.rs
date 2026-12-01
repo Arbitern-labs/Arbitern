@@ -8,12 +8,12 @@ mod account_cleanup;
 mod account_mirror;
 mod account_risk;
 mod account_supervisor;
-mod astro_books;
-mod astro_card;
-mod astro_forced_close;
-mod astro_funding;
-mod astro_price_alert;
-mod astro_rebalance;
+mod card_books;
+mod card;
+mod card_forced_close;
+mod card_funding;
+mod card_price_alert;
+mod card_rebalance;
 mod episode;
 mod exchange_event;
 mod futures_ratio;
@@ -51,21 +51,21 @@ pub use account_mirror::{
     AccountMirror, AccountUpdate, PendingOrder, PositionIntentToken, ReconcileCheckpoint,
 };
 pub use account_risk::{
-    ACCOUNT_RISK_TTL_NS, MAINTENANCE_TIERS_TTL_NS, astro_maintenance_ratio, astro_risk_action,
+    ACCOUNT_RISK_TTL_NS, MAINTENANCE_TIERS_TTL_NS, card_maintenance_ratio, card_risk_action,
     liquidation_distance, maintenance_margin_rate, risk_metric_is_fresh,
 };
 pub use account_supervisor::{AccountRuntimeStatus, AccountSupervisor, AccountSupervisorError};
-pub use astro_books::AstroBooks;
-pub use astro_card::{
-    AstroAbPending, AstroCardState, AstroPendingAction, astro_pretrade_rebalance,
+pub use card_books::CardBooks;
+pub use card::{
+    CardAbPending, CardState, CardPendingAction, card_pretrade_rebalance,
 };
-pub use astro_forced_close::{AstroForcedClose, AstroForcedCloses};
-pub use astro_funding::{astro_funding_profit, astro_funding_snapshot};
-pub use astro_price_alert::{
-    AstroPriceAlertEvent, AstroPriceAlertInput, AstroPriceAlertState, astro_price_change_percent,
-    evaluate_astro_price_alerts,
+pub use card_forced_close::{CardForcedClose, CardForcedCloses};
+pub use card_funding::{card_funding_profit, card_funding_snapshot};
+pub use card_price_alert::{
+    CardPriceAlertEvent, CardPriceAlertInput, CardPriceAlertState, card_price_change_percent,
+    evaluate_card_price_alerts,
 };
-pub use astro_rebalance::{AstroRebalanceInput, AstroRebalancePair, plan_astro_rebalance};
+pub use card_rebalance::{CardRebalanceInput, CardRebalancePair, plan_card_rebalance};
 pub use episode::{
     EPISODE_FINALIZE_DELAY_NS, EPISODE_FINALIZE_RETRY_NS, EPISODE_FUNDING_LOOKBACK_NS,
     EPISODE_ZERO_CONFIRM_NS, EpisodeObservation, EpisodeProjector, EpisodeProjectorError,
@@ -82,7 +82,7 @@ pub use futures_ratio::{
 pub use hedging_strategy::{
     AdjustmentCause, FormulaLegInput, FormulaRuntimeInput, PairNotionalBbo, PairNotionalOrderSize,
     SpreadBatchInput, SpreadThresholdCyclePhase, StrategistDecision, StrategistMarketInput,
-    StrategistSteps, amount_order_size, amount_position_quantity, astro_opening_capacity,
+    StrategistSteps, amount_order_size, amount_position_quantity, card_opening_capacity,
     bbo_order_quantity, build_formula_context, common_lot_step, decide_hedging_target,
     decide_prepared_hedging_target, minimum_order_notional, minimum_order_quantity,
     minimum_pair_order_notional, notional_target_quantity, spread_close_amounts,
@@ -98,7 +98,7 @@ pub use opportunity::{
     arbitern_evaluation_error,
 };
 pub use order_confirmation::{
-    ASTRO_ORDER_CHECK_DELAY, ArbiternNoopOrderPreparation, astro_order_check_delay,
+    CARD_ORDER_CHECK_DELAY, ArbiternNoopOrderPreparation, card_order_check_delay,
 };
 pub use pair_catalog::{PairCatalogPage, PairCatalogStore};
 pub use pair_execution::{

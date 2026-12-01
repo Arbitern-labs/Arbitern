@@ -346,7 +346,7 @@ impl TickStore {
     }
 
     /// Reads complete, frame-consistent books for a caller owning its freshness policy.
-    /// Astro execution checks source timestamps and cadence; display/history may still use TTL.
+    /// Card execution checks source timestamps and cadence; display/history may still use TTL.
     ///
     /// # Errors
     /// Returns the same structural/price errors as `fresh_pair_bbo`, without its receipt TTL gate.

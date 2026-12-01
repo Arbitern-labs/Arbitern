@@ -1,4 +1,4 @@
-//! Pure Astro price and ratio alert evaluation.
+//! Pure Card price and ratio alert evaluation.
 //!
 //! The caller supplies the current ratio/spread points, price changes from each open-price
 //! baseline, and the last warning timestamp; this module returns display values, alert events,
@@ -6,22 +6,22 @@
 //! display multipliers are ignored. It does not read configuration, schedule work, send
 //! notifications, or persist state.
 
-use arb_domain::AstroCardOptions;
+use arb_domain::CardOptions;
 use rust_decimal::Decimal;
 
-/// Astro's shared strict interval between price/spread/ratio warnings, in milliseconds.
-pub const ASTRO_PRICE_ALERT_COOLDOWN_MS: i64 = 10_000;
+/// Card's shared strict interval between price/spread/ratio warnings, in milliseconds.
+pub const CARD_PRICE_ALERT_COOLDOWN_MS: i64 = 10_000;
 
 /// State retained by one card between pure alert evaluations.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
-pub struct AstroPriceAlertState {
+pub struct CardPriceAlertState {
     /// Timestamp of the most recent price or ratio warning, in Unix milliseconds.
     pub last_warning_at_ms: Option<i64>,
 }
 
-/// Current values consumed by Astro's two alert families.
+/// Current values consumed by Card's two alert families.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
-pub struct AstroPriceAlertInput {
+pub struct CardPriceAlertInput {
     /// Whether `open_point` and `close_point` are ratio points and should use ratio alerts.
     pub is_ratio: bool,
     /// Raw current opening ratio, or no point when the quote is unavailable.
@@ -40,7 +40,7 @@ pub struct AstroPriceAlertInput {
 
 /// Values displayed by the ratio alert utility and used for strict threshold comparisons.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AstroRatioAlertDisplay {
+pub struct CardRatioAlertDisplay {
     /// Raw current opening point, or its regression percentage when a zero is configured.
     pub open: Option<Decimal>,
     /// Raw current closing point, or its regression percentage when a zero is configured.
@@ -59,7 +59,7 @@ pub struct AstroRatioAlertDisplay {
     pub less_triggered: bool,
 }
 
-impl Default for AstroRatioAlertDisplay {
+impl Default for CardRatioAlertDisplay {
     fn default() -> Self {
         Self {
             open: None,
@@ -76,7 +76,7 @@ impl Default for AstroRatioAlertDisplay {
 
 /// A warning produced by one evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AstroPriceAlertEvent {
+pub enum CardPriceAlertEvent {
     /// At least one leg exceeded `price_alert` according to `price_alert_only_rise`.
     PriceChange {
         open_change_percent: Option<Decimal>,
@@ -88,25 +88,25 @@ pub enum AstroPriceAlertEvent {
     Less { label: String },
 }
 
-/// Result of evaluating both Astro alert families.
+/// Result of evaluating both Card alert families.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AstroPriceAlertEvaluation {
-    pub display: AstroRatioAlertDisplay,
-    pub events: Vec<AstroPriceAlertEvent>,
-    pub next_state: AstroPriceAlertState,
+pub struct CardPriceAlertEvaluation {
+    pub display: CardRatioAlertDisplay,
+    pub events: Vec<CardPriceAlertEvent>,
+    pub next_state: CardPriceAlertState,
 }
 
 /// Evaluate one card's price and ratio alerts without side effects.
 ///
-/// Astro initializes the warning timestamp on the first calculation. A price-change event then
+/// Card initializes the warning timestamp on the first calculation. A price-change event then
 /// requires a timestamp delta strictly greater than 10 seconds, including greater/less alerts.
 /// Display comparisons remain available during cooldown.
 #[must_use]
-pub fn evaluate_astro_price_alerts(
-    options: &AstroCardOptions,
-    state: AstroPriceAlertState,
-    input: AstroPriceAlertInput,
-) -> AstroPriceAlertEvaluation {
+pub fn evaluate_card_price_alerts(
+    options: &CardOptions,
+    state: CardPriceAlertState,
+    input: CardPriceAlertInput,
+) -> CardPriceAlertEvaluation {
     let mut next_state = state;
     if next_state.last_warning_at_ms.is_none() {
         next_state.last_warning_at_ms = Some(input.now_ms);
@@ -125,7 +125,7 @@ pub fn evaluate_astro_price_alerts(
 
     let mut events = Vec::new();
     let price_change_due = next_state.last_warning_at_ms.is_some_and(|timestamp| {
-        input.now_ms.saturating_sub(timestamp) > ASTRO_PRICE_ALERT_COOLDOWN_MS
+        input.now_ms.saturating_sub(timestamp) > CARD_PRICE_ALERT_COOLDOWN_MS
     });
     if price_change_due
         && should_trigger_price_change_alert(
@@ -135,7 +135,7 @@ pub fn evaluate_astro_price_alerts(
             options.price_alert_only_rise,
         )
     {
-        events.push(AstroPriceAlertEvent::PriceChange {
+        events.push(CardPriceAlertEvent::PriceChange {
             open_change_percent: input.open_change_percent,
             close_change_percent: input.close_change_percent,
         });
@@ -143,30 +143,30 @@ pub fn evaluate_astro_price_alerts(
     }
 
     if price_change_due && display.less_triggered {
-        events.push(AstroPriceAlertEvent::Less {
+        events.push(CardPriceAlertEvent::Less {
             label: display.less_label.clone(),
         });
         next_state.last_warning_at_ms = Some(input.now_ms);
     }
     if price_change_due && display.greater_triggered {
-        events.push(AstroPriceAlertEvent::Greater {
+        events.push(CardPriceAlertEvent::Greater {
             label: display.greater_label.clone(),
         });
         next_state.last_warning_at_ms = Some(input.now_ms);
     }
 
-    AstroPriceAlertEvaluation {
+    CardPriceAlertEvaluation {
         display,
         events,
         next_state,
     }
 }
 
-/// Compute Astro's leg price-change percentage from an average opening price.
+/// Compute Card's leg price-change percentage from an average opening price.
 ///
-/// Astro uses `(current_mid - average_open) / average_open * 100`; positive means rising.
+/// Card uses `(current_mid - average_open) / average_open * 100`; positive means rising.
 #[must_use]
-pub fn astro_price_change_percent(
+pub fn card_price_change_percent(
     average_open_price: Decimal,
     current_price: Decimal,
 ) -> Option<Decimal> {
@@ -180,10 +180,10 @@ pub fn astro_price_change_percent(
 }
 
 fn spread_alert_display(
-    options: &AstroCardOptions,
+    options: &CardOptions,
     open: Option<Decimal>,
     close: Option<Decimal>,
-) -> AstroRatioAlertDisplay {
+) -> CardRatioAlertDisplay {
     let greater = options.greater_price_alert;
     let less = options.less_price_alert;
     let label = |value: Option<Decimal>| {
@@ -192,7 +192,7 @@ fn spread_alert_display(
             |value| format!("{}%", value / Decimal::from(100)),
         )
     };
-    AstroRatioAlertDisplay {
+    CardRatioAlertDisplay {
         open,
         close,
         greater,
@@ -215,18 +215,18 @@ fn spread_alert_display(
 }
 
 fn ratio_alert_display(
-    options: &AstroCardOptions,
+    options: &CardOptions,
     open_point: Option<Decimal>,
     close_point: Option<Decimal>,
     regression: Option<Decimal>,
-) -> AstroRatioAlertDisplay {
+) -> CardRatioAlertDisplay {
     let regression = positive(regression);
     let open = ratio_display_value(open_point, regression);
     let close = ratio_display_value(close_point, regression);
     let greater = ratio_display_value(options.greater_price_alert, regression);
     let less = ratio_display_value(options.less_price_alert, regression);
 
-    AstroRatioAlertDisplay {
+    CardRatioAlertDisplay {
         open,
         close,
         greater,
@@ -334,50 +334,50 @@ mod tests {
     use super::*;
     use rust_decimal::Decimal;
 
-    fn options() -> AstroCardOptions {
-        AstroCardOptions {
+    fn options() -> CardOptions {
+        CardOptions {
             price_alert: Some(Decimal::from(5)),
-            ..AstroCardOptions::default()
+            ..CardOptions::default()
         }
     }
 
     #[test]
     fn price_change_uses_average_open_baseline() {
         assert_eq!(
-            astro_price_change_percent(Decimal::from(100), Decimal::from(95)),
+            card_price_change_percent(Decimal::from(100), Decimal::from(95)),
             Some(Decimal::from(-5))
         );
         assert_eq!(
-            astro_price_change_percent(Decimal::ZERO, Decimal::from(95)),
+            card_price_change_percent(Decimal::ZERO, Decimal::from(95)),
             None
         );
     }
 
     #[test]
     fn price_alert_initializes_then_requires_strict_ten_second_interval() {
-        let input = AstroPriceAlertInput {
+        let input = CardPriceAlertInput {
             open_change_percent: Some(Decimal::from(6)),
             now_ms: 1_000,
-            ..AstroPriceAlertInput::default()
+            ..CardPriceAlertInput::default()
         };
-        let first = evaluate_astro_price_alerts(&options(), AstroPriceAlertState::default(), input);
+        let first = evaluate_card_price_alerts(&options(), CardPriceAlertState::default(), input);
         assert!(first.events.is_empty());
         assert_eq!(first.next_state.last_warning_at_ms, Some(1_000));
 
-        let equal = evaluate_astro_price_alerts(
+        let equal = evaluate_card_price_alerts(
             &options(),
             first.next_state,
-            AstroPriceAlertInput {
+            CardPriceAlertInput {
                 now_ms: 11_000,
                 ..input
             },
         );
         assert!(equal.events.is_empty());
 
-        let due = evaluate_astro_price_alerts(
+        let due = evaluate_card_price_alerts(
             &options(),
             equal.next_state,
-            AstroPriceAlertInput {
+            CardPriceAlertInput {
                 now_ms: 11_001,
                 ..input
             },
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(due.events.len(), 1);
         assert!(matches!(
             due.events[0],
-            AstroPriceAlertEvent::PriceChange { .. }
+            CardPriceAlertEvent::PriceChange { .. }
         ));
         assert_eq!(due.next_state.last_warning_at_ms, Some(11_001));
     }
@@ -394,27 +394,27 @@ mod tests {
     fn only_rise_uses_positive_changes_and_equality_does_not_trigger() {
         let mut config = options();
         config.price_alert_only_rise = true;
-        let state = AstroPriceAlertState {
+        let state = CardPriceAlertState {
             last_warning_at_ms: Some(1),
         };
-        let falling = evaluate_astro_price_alerts(
+        let falling = evaluate_card_price_alerts(
             &config,
             state,
-            AstroPriceAlertInput {
+            CardPriceAlertInput {
                 open_change_percent: Some(Decimal::from(-6)),
                 now_ms: 20_002,
-                ..AstroPriceAlertInput::default()
+                ..CardPriceAlertInput::default()
             },
         );
         assert!(falling.events.is_empty());
 
-        let equal = evaluate_astro_price_alerts(
+        let equal = evaluate_card_price_alerts(
             &config,
             state,
-            AstroPriceAlertInput {
+            CardPriceAlertInput {
                 open_change_percent: Some(Decimal::from(5)),
                 now_ms: 10_001,
-                ..AstroPriceAlertInput::default()
+                ..CardPriceAlertInput::default()
             },
         );
         assert!(equal.events.is_empty());
@@ -422,21 +422,21 @@ mod tests {
 
     #[test]
     fn raw_ratio_display_ignores_legacy_multiplier() {
-        let mut config = AstroCardOptions {
+        let mut config = CardOptions {
             greater_price_alert: Some(Decimal::from(10)),
             less_price_alert: Some(Decimal::from(5)),
             rate_multiply: Decimal::from(2),
-            ..AstroCardOptions::default()
+            ..CardOptions::default()
         };
-        let result = evaluate_astro_price_alerts(
+        let result = evaluate_card_price_alerts(
             &config,
-            AstroPriceAlertState::default(),
-            AstroPriceAlertInput {
+            CardPriceAlertState::default(),
+            CardPriceAlertInput {
                 is_ratio: true,
                 open_point: Some(Decimal::from(6)),
                 close_point: Some(Decimal::from(5)),
                 now_ms: 1,
-                ..AstroPriceAlertInput::default()
+                ..CardPriceAlertInput::default()
             },
         );
         assert_eq!(result.display.open, Some(Decimal::from(6)));
@@ -449,35 +449,35 @@ mod tests {
         assert_eq!(result.display.less_label, "5");
 
         config.rate_multiply = Decimal::ZERO;
-        let fallback = evaluate_astro_price_alerts(
+        let fallback = evaluate_card_price_alerts(
             &config,
-            AstroPriceAlertState::default(),
-            AstroPriceAlertInput {
+            CardPriceAlertState::default(),
+            CardPriceAlertInput {
                 is_ratio: true,
                 open_point: Some(Decimal::from(6)),
                 now_ms: 1,
-                ..AstroPriceAlertInput::default()
+                ..CardPriceAlertInput::default()
             },
         );
         assert_eq!(fallback.display.open, Some(Decimal::from(6)));
     }
 
     #[test]
-    fn regression_display_and_strict_greater_less_match_astro() {
-        let config = AstroCardOptions {
+    fn regression_display_and_strict_greater_less_match_card() {
+        let config = CardOptions {
             greater_price_alert: Some(Decimal::from(100)),
             less_price_alert: Some(Decimal::from(-10)),
-            ..AstroCardOptions::default()
+            ..CardOptions::default()
         };
-        let equal = evaluate_astro_price_alerts(
+        let equal = evaluate_card_price_alerts(
             &config,
-            AstroPriceAlertState::default(),
-            AstroPriceAlertInput {
+            CardPriceAlertState::default(),
+            CardPriceAlertInput {
                 is_ratio: true,
                 regression: Some(Decimal::from(100)),
                 open_point: Some(Decimal::from(100)),
                 now_ms: 1,
-                ..AstroPriceAlertInput::default()
+                ..CardPriceAlertInput::default()
             },
         );
         assert_eq!(equal.display.open, Some(Decimal::ZERO));
@@ -490,20 +490,20 @@ mod tests {
 
     #[test]
     fn invalid_ratio_points_do_not_trigger_or_display() {
-        let config = AstroCardOptions {
+        let config = CardOptions {
             greater_price_alert: Some(Decimal::from(1)),
             less_price_alert: Some(Decimal::from(1)),
-            ..AstroCardOptions::default()
+            ..CardOptions::default()
         };
-        let result = evaluate_astro_price_alerts(
+        let result = evaluate_card_price_alerts(
             &config,
-            AstroPriceAlertState::default(),
-            AstroPriceAlertInput {
+            CardPriceAlertState::default(),
+            CardPriceAlertInput {
                 is_ratio: true,
                 open_point: Some(Decimal::ZERO),
                 close_point: Some(Decimal::from(-1)),
                 now_ms: 1,
-                ..AstroPriceAlertInput::default()
+                ..CardPriceAlertInput::default()
             },
         );
         assert_eq!(result.display.open, None);
@@ -514,41 +514,41 @@ mod tests {
     #[test]
     fn ordinary_and_ratio_alerts_share_strict_cooldown() {
         for is_ratio in [false, true] {
-            let config = AstroCardOptions {
+            let config = CardOptions {
                 greater_price_alert: Some(Decimal::ONE),
-                ..AstroCardOptions::default()
+                ..CardOptions::default()
             };
-            let state = AstroPriceAlertState {
+            let state = CardPriceAlertState {
                 last_warning_at_ms: Some(0),
             };
-            let input = AstroPriceAlertInput {
+            let input = CardPriceAlertInput {
                 is_ratio,
                 open_point: Some(Decimal::from(2)),
                 now_ms: 10_000,
-                ..AstroPriceAlertInput::default()
+                ..CardPriceAlertInput::default()
             };
             assert!(
-                evaluate_astro_price_alerts(&config, state, input)
+                evaluate_card_price_alerts(&config, state, input)
                     .events
                     .is_empty()
             );
-            let due = evaluate_astro_price_alerts(
+            let due = evaluate_card_price_alerts(
                 &config,
                 state,
-                AstroPriceAlertInput {
+                CardPriceAlertInput {
                     now_ms: 10_001,
                     ..input
                 },
             );
             assert!(matches!(
                 due.events.as_slice(),
-                [AstroPriceAlertEvent::Greater { .. }]
+                [CardPriceAlertEvent::Greater { .. }]
             ));
             assert!(
-                evaluate_astro_price_alerts(
+                evaluate_card_price_alerts(
                     &config,
                     due.next_state,
-                    AstroPriceAlertInput {
+                    CardPriceAlertInput {
                         now_ms: 10_002,
                         ..input
                     }
@@ -557,9 +557,9 @@ mod tests {
                 .is_empty()
             );
         }
-        let config = AstroCardOptions {
+        let config = CardOptions {
             less_price_alert: Some(Decimal::ZERO),
-            ..AstroCardOptions::default()
+            ..CardOptions::default()
         };
         assert!(spread_alert_display(&config, Some(Decimal::NEGATIVE_ONE), None).less_triggered);
     }

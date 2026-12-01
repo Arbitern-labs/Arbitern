@@ -30,7 +30,7 @@ pub struct PositionLadder {
 }
 
 impl PositionLadder {
-    /// Mirrors Astro's per-side ordering while retaining the configured position budget ceiling.
+    /// Mirrors Card's per-side ordering while retaining the configured position budget ceiling.
     #[must_use]
     pub fn is_valid(&self, futures_ratio: bool, maximum: Decimal) -> bool {
         if maximum <= Decimal::ZERO || (self.open.is_empty() && self.close.is_empty()) {

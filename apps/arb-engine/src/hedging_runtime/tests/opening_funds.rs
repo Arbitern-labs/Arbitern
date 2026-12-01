@@ -923,7 +923,7 @@ async fn all_modes_reject_stale_or_future_source_books_despite_fresh_receive_tim
             assert!(matches!(
                 fixture.observation().await,
                 HedgingTickObservation::BatchIdle {
-                    reason: "astro-book-freshness"
+                    reason: "card-book-freshness"
                 }
             ));
         }
@@ -1149,7 +1149,7 @@ async fn stale_source_books_block_before_execution() {
     assert!(matches!(
         stale.observation().await,
         HedgingTickObservation::BatchIdle {
-            reason: "astro-book-freshness"
+            reason: "card-book-freshness"
         }
     ));
 }
@@ -1769,7 +1769,7 @@ async fn legacy_strategies_cannot_submit_or_update_targets_even_when_imbalanced(
         assert!(
             error
                 .to_string()
-                .contains("outside the Astro execution scope")
+                .contains("outside the Card execution scope")
         );
         assert!(fixture.submissions().is_empty());
         assert_eq!(
@@ -2038,9 +2038,9 @@ async fn fs_liquidation_risk_reads_source_short_key_while_ff_reads_long() {
         "fixture",
     ));
     fixture.accounts.apply_position_frame(long).await;
-    assert!(fixture.worker.astro_risk(&context).await.1);
+    assert!(fixture.worker.card_risk(&context).await.1);
     context.short_actual.key.market_type = MarketType::Spot;
-    assert!(!fixture.worker.astro_risk(&context).await.1);
+    assert!(!fixture.worker.card_risk(&context).await.1);
     let mut short = position(&fixture.long, PositionSide::Short);
     short.quantity = Decimal::ONE;
     short.source_version = Some(2);
@@ -2051,7 +2051,7 @@ async fn fs_liquidation_risk_reads_source_short_key_while_ff_reads_long() {
         "fixture",
     ));
     fixture.accounts.apply_position_frame(short).await;
-    assert!(fixture.worker.astro_risk(&context).await.1);
+    assert!(fixture.worker.card_risk(&context).await.1);
 }
 
 #[tokio::test]
@@ -2124,7 +2124,7 @@ async fn stopped_card_cannot_submit_a_remembered_ab_peer_after_late_confirmation
     {
         let mut card = fixture.runtime.card.lock().await;
         card.stopped = true;
-        card.ab_pending = Some(arb_engine_core::AstroAbPending {
+        card.ab_pending = Some(arb_engine_core::CardAbPending {
             leg: arb_domain::EpisodeLeg::Short,
             opening: true,
             quantity: Decimal::ONE,
@@ -2136,14 +2136,14 @@ async fn stopped_card_cannot_submit_a_remembered_ab_peer_after_late_confirmation
     assert!(matches!(
         fixture.observation().await,
         HedgingTickObservation::BatchIdle {
-            reason: "astro-stop-trade"
+            reason: "card-stop-trade"
         }
     ));
 }
 
 #[tokio::test]
 async fn transfer_plans_use_physical_sides_and_hl_reverse_close_requires_both_permissions() {
-    use arb_domain::{AstroTransferMode, OrderSide};
+    use arb_domain::{CardTransferMode, OrderSide};
     let fixture = opening_fixture(
         (100, 100),
         notional(500),
@@ -2158,12 +2158,12 @@ async fn transfer_plans_use_physical_sides_and_hl_reverse_close_requires_both_pe
     .await;
     for (transfer, targets, expected) in [
         (
-            AstroTransferMode::ShortAToB,
+            CardTransferMode::ShortAToB,
             (Decimal::ONE, Decimal::from(3)),
             [(OrderSide::Buy, true), (OrderSide::Sell, false)],
         ),
         (
-            AstroTransferMode::LongBToA,
+            CardTransferMode::LongBToA,
             (Decimal::from(3), Decimal::ONE),
             [(OrderSide::Buy, false), (OrderSide::Sell, true)],
         ),
@@ -2262,7 +2262,7 @@ async fn explicit_rebalance_is_consumed_once_before_disabled_start_time_and_stop
         let mut card = fixture.runtime.card.lock().await;
         card.stopped = true;
         card.single_leg = true;
-        card.rebalance = Some(arb_domain::AstroRebalanceMode::Fill);
+        card.rebalance = Some(arb_domain::CardRebalanceMode::Fill);
     }
     fixture.publish_bbo(100, 100, 0).await;
     fixture.evaluate().await;
@@ -2299,7 +2299,7 @@ async fn explicit_rebalance_uses_native_scale_and_rechecks_ratio_capacity() {
     fixture
         .set_positions(Decimal::TWO, Decimal::from(1000))
         .await;
-    fixture.runtime.card.lock().await.rebalance = Some(arb_domain::AstroRebalanceMode::Fill);
+    fixture.runtime.card.lock().await.rebalance = Some(arb_domain::CardRebalanceMode::Fill);
     fixture.evaluate().await;
     let orders = fixture.submissions();
     assert_eq!(orders.len(), 1);
@@ -2341,7 +2341,7 @@ async fn explicit_rebalance_uses_native_scale_and_rechecks_ratio_capacity() {
         fixture
             .set_positions(Decimal::from(1000), Decimal::from(490))
             .await;
-        fixture.runtime.card.lock().await.rebalance = Some(arb_domain::AstroRebalanceMode::Fill);
+        fixture.runtime.card.lock().await.rebalance = Some(arb_domain::CardRebalanceMode::Fill);
         fixture.evaluate().await;
         let orders = fixture.submissions();
         if limit == 1000 {
@@ -3103,7 +3103,7 @@ async fn blocked_ab_back_leg_does_not_preempt_stop_loss() {
         record.execution.notional = Some(notional(5));
         record.execution.stop_loss = Some(Decimal::from(-1_000));
     }
-    fixture.runtime.card.lock().await.ab_pending = Some(arb_engine_core::AstroAbPending {
+    fixture.runtime.card.lock().await.ab_pending = Some(arb_engine_core::CardAbPending {
         leg: arb_domain::EpisodeLeg::Short,
         opening: true,
         quantity: Decimal::new(121, 2),

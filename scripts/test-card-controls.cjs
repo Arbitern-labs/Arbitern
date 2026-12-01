@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
-// Narrow Astro control smoke test.
+// Narrow Card control smoke test.
 //
 // This reuses the full workflow's isolated static server and base fixtures,
-// then exercises only the Astro card controls added to the strategy detail and
+// then exercises only the Card card controls added to the strategy detail and
 // editor. The Rust control service and exchanges are never contacted.
 
 const assert = require("node:assert/strict");
@@ -20,12 +20,12 @@ const {
 } = require(path.join(__dirname, "test-ui-workflow.cjs"));
 
 const TEST_BROWSER_PATH = process.env.ARBITERN_TEST_BROWSER_PATH || "";
-const CARD_ID = "astro-controls-fixture";
-const CARD_NAME = "Astro 控件验收";
-const CLOSE_CARD_ID = "astro-close-fixture";
-const CLOSE_CARD_NAME = "Astro 清仓验收";
-const RATIO_CARD_ID = "astro-ratio-controls-fixture";
-const RATIO_CARD_NAME = "Astro 比值控件验收";
+const CARD_ID = "card-controls-fixture";
+const CARD_NAME = "Card 控件验收";
+const CLOSE_CARD_ID = "card-close-fixture";
+const CLOSE_CARD_NAME = "Card 清仓验收";
+const RATIO_CARD_ID = "card-ratio-controls-fixture";
+const RATIO_CARD_NAME = "Card 比值控件验收";
 const jsonHeaders = { "content-type": "application/json; charset=utf-8" };
 
 function jsonBody(request) {
@@ -76,7 +76,7 @@ function controlRecord(id = CARD_ID, name = CARD_NAME, ratioMode = false) {
     risk_reduction: false,
     risk_recovery_used: false,
     ab_pending: { leg: "long", opening: true, quantity: "0.1" },
-    pending: [{ client_order_id: "astro-pending-1", attempts: 1, age_ms: 5000 }],
+    pending: [{ client_order_id: "card-pending-1", attempts: 1, age_ms: 5000 }],
     rebalance: "fill",
   };
   return record;
@@ -86,7 +86,7 @@ function findCard(state, id) {
   return state.hedgings.find((record) => record.hedging.id === id);
 }
 
-async function handleAstroControlApi(route, state) {
+async function handleCardControlApi(route, state) {
   const request = route.request();
   const url = new URL(request.url());
   const pathname = url.pathname;
@@ -160,16 +160,16 @@ async function handleAstroControlApi(route, state) {
   return false;
 }
 
-async function handleAstroUpdate(route, state) {
+async function handleCardUpdate(route, state) {
   const request = route.request();
   const url = new URL(request.url());
   const match = url.pathname.match(/^\/api\/v1\/hedgings\/([^/]+)$/);
   if (!match || request.method().toUpperCase() !== "PUT") return false;
   const body = jsonBody(request);
-  assert(body.card_options, "Astro editor update must include card_options");
+  assert(body.card_options, "Card editor update must include card_options");
   const id = decodeURIComponent(match[1]);
   const record = findCard(state, id);
-  assert(record, "Astro control fixture must exist");
+  assert(record, "Card control fixture must exist");
   state.mutations.push({ method: "PUT", url: url.pathname, body });
   state.hedgings = state.hedgings.map((item) => item.hedging.id === id
     ? { ...item, name: body.name, execution: { ...item.execution, card_options: body.card_options } }
@@ -290,8 +290,8 @@ async function run() {
         return;
       }
       try {
-        if (await handleAstroControlApi(route, state)) return;
-        if (await handleAstroUpdate(route, state)) return;
+        if (await handleCardControlApi(route, state)) return;
+        if (await handleCardUpdate(route, state)) return;
         await handleApi(route, state);
       } catch (error) {
         await route.abort().catch(() => {});
@@ -318,7 +318,7 @@ async function run() {
     const connection = page.getByRole("button", { name: /控制服务已连接/ });
     await assertVisible(connection, "mock control connection badge");
     const card = strategyCard(page, CARD_ID, state);
-    await assertVisible(card, "Astro control strategy card");
+    await assertVisible(card, "Card control strategy card");
     assert.equal(await card.locator(".strategy-card__runtime").count(), 0);
     assert.doesNotMatch(await card.textContent(), /Worker|运行状态/);
 
@@ -345,14 +345,14 @@ async function run() {
 
     await card.getByRole("button", { name: "查看策略详情" }).click();
     const detail = page.locator(".strategy-detail");
-    await assertVisible(detail, "Astro strategy detail");
+    await assertVisible(detail, "Card strategy detail");
     assert.equal(await detail.locator(".strategy-card__runtime").count(), 0);
     assert.doesNotMatch(await detail.textContent(), /Worker|运行状态/);
     const operations = detail.locator("details.strategy-card-operations");
     await operations.locator("summary").click();
     await waitFor(() => state.profitGets >= 1, "initial profit list request");
     await waitFor(() => state.profitSummaryGets >= 1, "initial profit summary request");
-    await assertVisible(operations.locator('[aria-label="Astro展示账务"]'), "Astro display accounting summary");
+    await assertVisible(operations.locator('[aria-label="Card展示账务"]'), "Card display accounting summary");
     assert.match(await operations.textContent(), /已实现利润/);
     assert.match(await operations.textContent(), /A 开仓均价/);
     assert.match(await operations.textContent(), /B 平仓均价/);
@@ -384,17 +384,17 @@ async function run() {
     });
 
     await operations.getByLabel("手工利润金额").fill("12.34");
-    await operations.getByLabel("手工利润备注").fill("Astro controls smoke");
+    await operations.getByLabel("手工利润备注").fill("Card controls smoke");
     await operations.locator(".strategy-card-operations__profit-form button[type=submit]").click();
     const profit = await waitForMutation(state, (item) => item.url.endsWith("/profits") && item.method === "POST", "manual profit request");
-    assert.deepEqual(profit.body, { amount: "12.34", remark: "Astro controls smoke" });
+    assert.deepEqual(profit.body, { amount: "12.34", remark: "Card controls smoke" });
     assert.equal(state.profits.length, 4);
 
     await detail.getByRole("button", { name: "关闭" }).click();
     const cardAfterDetail = strategyCard(page, CARD_ID, state);
     await cardAfterDetail.getByRole("button", { name: "编辑策略" }).click();
     const editor = page.locator(".strategy-editor-form");
-    await assertVisible(editor, "Astro strategy editor");
+    await assertVisible(editor, "Card strategy editor");
     const options = editor.locator("details.strategy-card-options");
     await options.locator("summary").click();
     await options.locator('input[name="adjustment_enabled"]').check();
@@ -413,7 +413,7 @@ async function run() {
     assert.equal(await editor.locator('input[name="rate_multiply"]').count(), 0);
     const saveButton = page.locator('.config-form--editor button[type="submit"]');
     await saveButton.click();
-    const update = await waitForMutation(state, (item) => item.method === "PUT" && item.url === `/api/v1/hedgings/${CARD_ID}`, "Astro card options update");
+    const update = await waitForMutation(state, (item) => item.method === "PUT" && item.url === `/api/v1/hedgings/${CARD_ID}`, "Card card options update");
     const optionsBody = update.body.card_options;
     assert.equal(optionsBody.start_time_ms, 0);
     assert(optionsBody.adjustment.at_ms > Date.now(), "scheduled adjustment timestamp should be in the future");
@@ -438,8 +438,8 @@ async function run() {
     const ratioLeverageReads = state.leverageRequests.length;
     await ratioCard.getByRole("button", { name: "编辑策略" }).click();
     const ratioEditor = page.locator(".strategy-editor-form");
-    await assertVisible(ratioEditor, "Astro ratio strategy editor");
-    await waitFor(() => state.leverageRequests.length >= ratioLeverageReads + 2, "Astro ratio leverage reads");
+    await assertVisible(ratioEditor, "Card ratio strategy editor");
+    await waitFor(() => state.leverageRequests.length >= ratioLeverageReads + 2, "Card ratio leverage reads");
     const ratioOptions = ratioEditor.locator(".strategy-card-options--inline");
     await ratioOptions.locator('input[name="price_alert"]').fill("5");
     await ratioOptions.locator('input[name="price_alert_only_rise"]').check();
@@ -448,7 +448,7 @@ async function run() {
     assert.equal(await ratioEditor.getByRole("group", { name: "汇率显示倍数" }).count(), 0);
     assert.equal(await ratioEditor.locator('input[name="rate_multiply"]').count(), 0);
     await page.locator('.config-form--editor button[type="submit"]').click();
-    const ratioUpdate = await waitForMutation(state, (item) => item.method === "PUT" && item.url === `/api/v1/hedgings/${RATIO_CARD_ID}`, "Astro ratio card options update");
+    const ratioUpdate = await waitForMutation(state, (item) => item.method === "PUT" && item.url === `/api/v1/hedgings/${RATIO_CARD_ID}`, "Card ratio card options update");
     const ratioOptionsBody = ratioUpdate.body.card_options;
     assert.equal(ratioOptionsBody.price_alert, "5");
     assert.equal(ratioOptionsBody.price_alert_only_rise, true);
@@ -458,15 +458,15 @@ async function run() {
 
     await page.goto(`${origin}/#settings`, { waitUntil: "domcontentloaded" });
     const globalRisk = page.getByRole("button", { name: /全局风控/ });
-    await assertVisible(globalRisk, "global Astro risk settings");
+    await assertVisible(globalRisk, "global Card risk settings");
     await globalRisk.click();
     await page.getByLabel("最大持仓成本上限").fill("500");
     await page.getByLabel("MMR 禁止开仓").fill("70");
     await page.getByRole("button", { name: "保存全局风控" }).click();
     const globalRiskMutation = await waitForMutation(
       state,
-      (item) => item.method === "PUT" && item.url === "/api/v1/astro/settings",
-      "global Astro risk settings request",
+      (item) => item.method === "PUT" && item.url === "/api/v1/card/settings",
+      "global Card risk settings request",
     );
     assert.equal(globalRiskMutation.body.max_hold, "500");
     assert.equal(globalRiskMutation.body.mmr_forbid_open, "70");

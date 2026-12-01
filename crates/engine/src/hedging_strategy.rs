@@ -157,7 +157,7 @@ pub fn bbo_order_quantity(depth: Decimal, minimum_quantity: Decimal) -> Option<D
 
 #[derive(Debug, Clone, Copy)]
 pub struct SpreadBatchInput {
-    pub transfer: Option<arb_domain::AstroTransferMode>,
+    pub transfer: Option<arb_domain::CardTransferMode>,
     pub bbo: PairNotionalBbo,
     pub long_quantity: Decimal,
     pub short_quantity: Decimal,
@@ -213,9 +213,9 @@ pub fn spread_quantity_range(
     )
 }
 
-/// Astro checker reserves 0.618 quote units before converting a per-leg limit to quantity.
+/// Card checker reserves 0.618 quote units before converting a per-leg limit to quantity.
 #[must_use]
-pub fn astro_opening_capacity(limit: Decimal, reference: Decimal, held: Decimal) -> Decimal {
+pub fn card_opening_capacity(limit: Decimal, reference: Decimal, held: Decimal) -> Decimal {
     if reference <= Decimal::ZERO {
         return Decimal::ZERO;
     }
@@ -229,8 +229,8 @@ pub fn spread_opening_capacity(input: &SpreadBatchInput) -> Option<Decimal> {
         return None;
     }
     let held = match input.transfer {
-        Some(arb_domain::AstroTransferMode::ShortAToB) => input.short_quantity / input.scale,
-        Some(arb_domain::AstroTransferMode::LongBToA) => input.long_quantity,
+        Some(arb_domain::CardTransferMode::ShortAToB) => input.short_quantity / input.scale,
+        Some(arb_domain::CardTransferMode::LongBToA) => input.long_quantity,
         None if input.long_kind == arb_domain::PairMarketKind::Contract
             && input.short_kind == arb_domain::PairMarketKind::Spot =>
         {
@@ -238,7 +238,7 @@ pub fn spread_opening_capacity(input: &SpreadBatchInput) -> Option<Decimal> {
         }
         None => input.long_quantity.max(input.short_quantity / input.scale),
     };
-    Some(astro_opening_capacity(
+    Some(card_opening_capacity(
         input.position_limit,
         input.position_reference_price,
         held,
@@ -262,7 +262,7 @@ pub fn spread_close_amounts(
     }
 }
 
-/// Astro ordinary SF/FF/FS/SS sizing. Capacity is a per-leg quantity ceiling from the reference
+/// Card ordinary SF/FF/FS/SS sizing. Capacity is a per-leg quantity ceiling from the reference
 /// price; a failed planned block falls back to the minimum block, never an arbitrary remainder.
 /// Ordinary finite ladder reductions convert the more valuable leg's current quote amount
 /// into a common quantity, ceil one native common step, then obey batch/holding limits.
@@ -293,10 +293,10 @@ pub fn spread_order_batch(input: &SpreadBatchInput) -> Option<(Decimal, Decimal)
         let fits = |quantity| {
             quantity <= available
                 && match input.transfer {
-                    Some(arb_domain::AstroTransferMode::ShortAToB) => {
+                    Some(arb_domain::CardTransferMode::ShortAToB) => {
                         quantity <= input.long_quantity
                     }
-                    Some(arb_domain::AstroTransferMode::LongBToA) => {
+                    Some(arb_domain::CardTransferMode::LongBToA) => {
                         quantity * input.scale <= input.short_quantity
                     }
                     None => true,
@@ -955,7 +955,7 @@ mod tests {
         ] {
             let minimum = minimum_pair_order_notional(long, short, Decimal::ONE, kind).unwrap();
             assert_eq!(
-                astro_opening_capacity(minimum, reference, Decimal::ZERO),
+                card_opening_capacity(minimum, reference, Decimal::ZERO),
                 Decimal::from(1140)
             );
             assert!(minimum < Decimal::from(6));
