@@ -2,7 +2,7 @@
 //! 输入是产品包装层已校验的订单操作，输出统一确认或状态；合约订单必须为 Long/Short 并省略 `reduceOnly`，不支持旧单向合约订单，合约换算、杠杆准备和产品准入由外层负责。
 //! 所有产品在发送前校验原生客户端 ID，按官方错误码区分参数拒绝与未知结果；不负责重试或清理账本。
 
-use crate::shared::{auth::rest_timestamp, broker::OKX_BROKER_TAG, credentials::OkxCredentials};
+use crate::shared::{auth::rest_timestamp, credentials::OkxCredentials};
 use arb_domain::{
     MarketType, OrderAcknowledgement, OrderLocator, OrderSide, OrderState, OrderStatus, OrderType,
     PositionSide, SubmitOrder, TimeInForce, Venue,
@@ -67,7 +67,6 @@ struct OkxOrder<'a> {
     pos_side: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reduce_only: Option<bool>,
-    tag: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     tgt_ccy: Option<&'static str>,
 }
@@ -313,7 +312,6 @@ fn order_body(order: &SubmitOrder) -> Result<String, OrderExecutionError> {
             PositionSide::Short => Some("short"),
         },
         reduce_only: (order.market_type == MarketType::CrossMargin).then_some(false),
-        tag: OKX_BROKER_TAG,
         // Cash market buys use base-currency quantity.  `tdMode: cash` above
         // deliberately leaves borrowing disabled; derivatives keep their
         // contract sizing and position side below unchanged.
@@ -876,7 +874,7 @@ mod tests {
         assert_eq!(value["tdMode"], "cash");
         assert_eq!(value["sz"], "0.0025");
         assert_eq!(value["tgtCcy"], "base_ccy");
-        assert_eq!(value["tag"], "c2ae3611d102BCDE");
+        assert!(value.get("tag").is_none());
         assert!(value.get("px").is_none());
         assert!(value.get("posSide").is_none());
         assert!(value.get("reduceOnly").is_none());

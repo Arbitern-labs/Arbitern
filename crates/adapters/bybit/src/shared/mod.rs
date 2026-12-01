@@ -3,5 +3,4 @@
 //! 本模块不负责行情协议、账户事件流、执行历史、目录发现、运行时装配或订单执行。
 /// Settlement domains required to enumerate every Bybit linear account position or order.
 pub(crate) const LINEAR_SETTLE_COINS: [&str; 2] = ["USDT", "USDC"];
-pub(crate) mod broker;
 pub(crate) mod private;

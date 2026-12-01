@@ -99,12 +99,9 @@ Gate CrossEx Spot 的賬戶鏡像資產使用 `<EXCHANGE>:<ASSET>` 命名空間�
 | Venue | 承載位置 | 說明 |
 |---|---|---|
 | Binance 現貨 / U 本位合約 | 原生 `newClientOrderId` 前綴 `x-<broker id>` | 本地 `ClientOrderId` 不變；下單與按 `origClientOrderId` 查單時加前綴，私有流 `c` 與掛單 `clientOrderId` 讀回時剝離。Binance Stock 不加前綴 |
-| OKX | 下單請求體 `tag` | 現貨、全倉槓桿與永續共用 |
-| Bybit | 私有 REST 頭與 Trade WS `header` 的 `Referer` | |
 | Bitget | 私有 REST 頭 `X-CHANNEL-API-CODE` | |
-| Gate（含 CrossEx） | 私有 REST 頭 `X-Gate-Channel-Id` | |
 
-返傭歸因是否生效需在交易所後臺確認，代碼側未實網驗證。
+OKX、Bybit、Gate（含 CrossEx）目前不攜帶歸因碼。返傭歸因是否生效需在交易所後臺確認，代碼側未實網驗證。
 
 ## 兩類內部數據路徑
 

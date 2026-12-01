@@ -4,4 +4,4 @@
 
 /// Bitget：私有 REST 请求头 `X-CHANNEL-API-CODE`。
 pub(crate) const BITGET_CHANNEL_HEADER: &str = "X-CHANNEL-API-CODE";
-pub(crate) const BITGET_CHANNEL_API_CODE: &str = "j4z64";
+pub(crate) const BITGET_CHANNEL_API_CODE: &str = "n7lmw";

@@ -941,8 +941,8 @@ mod tests {
     fn broker_prefix_round_trips_to_local_client_order_id() {
         let spot = wire_client_order_id(MarketType::Spot, "ABC123");
         let futures = wire_client_order_id(MarketType::UsdmFutures, "ABC123");
-        assert_eq!(spot, "x-KWWVBDMKABC123");
-        assert_eq!(futures, "x-qNGaFBN3ABC123");
+        assert_eq!(spot, "x-DFVUP2BAABC123");
+        assert_eq!(futures, "x-aG7DMMNcABC123");
         assert_eq!(local_client_order_id(&spot), "ABC123");
         assert_eq!(local_client_order_id(&futures), "ABC123");
         assert_eq!(local_client_order_id("web_external"), "web_external");

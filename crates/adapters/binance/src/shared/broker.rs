@@ -3,6 +3,6 @@
 //! 本模块只描述码值与承载位置，不负责签名、请求组装、client ID 生成或返佣对账。
 
 /// Binance 现货与全仓杠杆：`newClientOrderId` 必须以 `x-<broker id>` 开头。
-pub(crate) const BINANCE_SPOT_BROKER_ID: &str = "KWWVBDMK";
+pub(crate) const BINANCE_SPOT_BROKER_ID: &str = "DFVUP2BA";
 /// Binance U 本位合约：`newClientOrderId` 必须以 `x-<broker id>` 开头。
-pub(crate) const BINANCE_FUTURES_BROKER_ID: &str = "qNGaFBN3";
+pub(crate) const BINANCE_FUTURES_BROKER_ID: &str = "aG7DMMNc";

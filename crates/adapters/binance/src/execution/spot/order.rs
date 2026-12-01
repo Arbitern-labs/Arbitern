@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(value["params"]["side"], "BUY");
         assert_eq!(value["params"]["type"], "MARKET");
         assert_eq!(value["params"]["quantity"], "2");
-        assert_eq!(value["params"]["newClientOrderId"], "x-KWWVBDMKws-order");
+        assert_eq!(value["params"]["newClientOrderId"], "x-DFVUP2BAws-order");
         assert!(value["params"]["price"].is_null());
         let mut signed = BTreeMap::new();
         for (key, value) in value["params"].as_object().unwrap() {
@@ -670,7 +670,7 @@ mod tests {
             let id = request["id"].as_str().unwrap();
             assert_eq!(
                 request["params"]["newClientOrderId"],
-                format!("x-KWWVBDMK{id}")
+                format!("x-DFVUP2BA{id}")
             );
             socket.send(success(id, 42)).await.unwrap();
         });

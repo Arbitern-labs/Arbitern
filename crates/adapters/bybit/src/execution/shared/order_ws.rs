@@ -2,7 +2,6 @@
 //! 产品执行模块传入已经编码好的订单 args，并各自构造独占的 RPC client；本模块只负责认证、
 //! `order.create` envelope 和原始 ACK/传输错误归一，不保存产品、订单或连接生命周期状态。
 
-use crate::shared::broker::{BYBIT_BROKER_ID, BYBIT_REFERER_HEADER};
 use crate::shared::private::{
     BybitCredentials, DEFAULT_RECV_WINDOW_MS, order_rejection, sign_payload, unix_millis,
 };
@@ -71,7 +70,6 @@ pub(crate) fn order_create_frame(req_id: &str, timestamp: u64, args: &Value) -> 
         "header": {
             "X-BAPI-TIMESTAMP": timestamp.to_string(),
             "X-BAPI-RECV-WINDOW": DEFAULT_RECV_WINDOW_MS.to_string(),
-            BYBIT_REFERER_HEADER: BYBIT_BROKER_ID,
         },
         "op": "order.create",
         "args": [args],
