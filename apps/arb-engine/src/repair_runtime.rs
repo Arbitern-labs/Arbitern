@@ -691,7 +691,7 @@ impl RepairCoordinator {
                     }
                     continue;
                 }
-                let delay = arb_engine_core::card_order_check_delay(leg.market_type);
+                let delay = arb_engine_core::card_order_check_delay(leg.venue, leg.market_type);
                 if pending.started_at.elapsed() < delay {
                     continue;
                 }
@@ -2843,6 +2843,30 @@ mod tests {
             .await;
         assert!(!pending[0].resolved);
         assert_eq!(coordinator.job_count().await, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn crossex_first_query_and_recheck_use_the_product_delay() {
+        let mut record = repair_record("crossex-query-delay");
+        record.state.hedging.status = HedgingStatus::Running;
+        record.state.hedging.short.venue = Venue::Gate;
+        record.state.hedging.short.market_type = MarketType::CrossExFutures;
+        let short = &record.state.hedging.short;
+        let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
+        let port = Arc::new(PendingPort::default());
+        install_pending_port(&coordinator, short, port.clone()).await;
+        initial_card_pair(&coordinator, &record).await;
+        assert_eq!(port.submissions.lock().await.len(), 1);
+
+        for expected in 0..2 {
+            tokio::time::advance(Duration::from_millis(599)).await;
+            coordinator.scan_once().await.unwrap();
+            assert_eq!(port.queries.lock().await.len(), expected);
+            tokio::time::advance(Duration::from_millis(1)).await;
+            coordinator.scan_once().await.unwrap();
+            assert_eq!(port.queries.lock().await.len(), expected + 1);
+        }
+        assert_eq!(port.submissions.lock().await.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

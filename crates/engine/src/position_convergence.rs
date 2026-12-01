@@ -85,23 +85,11 @@ impl LegPlanDecision {
             let cash = arb_domain::PairMarketKind::from_market_type(plan.order.market_type)
                 == arb_domain::PairMarketKind::Spot;
             if cash && plan.order.side == OrderSide::Buy {
-                let multiplier = match (plan.order.venue, plan.order.market_type, role) {
-                    (
-                        arb_domain::Venue::Gate | arb_domain::Venue::GateCrossEx,
-                        _,
-                        HedgingLegRole::Short,
-                    ) => Some(Decimal::new(9998, 4)),
-                    (
-                        arb_domain::Venue::Gate
-                        | arb_domain::Venue::GateCrossEx
-                        | arb_domain::Venue::Bitget,
-                        _,
-                        _,
-                    ) => Some(Decimal::new(10016, 4)),
-                    (arb_domain::Venue::Binance, arb_domain::MarketType::Stock, _) => {
-                        Some(Decimal::new(1002, 3))
-                    }
-                    _ => None,
+                let policy =
+                    arb_domain::product_execution_policy(plan.order.venue, plan.order.market_type);
+                let multiplier = match role {
+                    HedgingLegRole::Short => policy.cash_buy_quote_multiplier.short_role,
+                    HedgingLegRole::Long => policy.cash_buy_quote_multiplier.other_roles,
                 };
                 plan.order.quote_quantity = multiplier.map(|factor| {
                     (plan.order.quantity * reference_price * factor).round_dp_with_strategy(
@@ -1264,6 +1252,78 @@ mod tests {
                 metadata: short_metadata,
                 client_order_id: ClientOrderId::new("repair-short").unwrap(),
             },
+        }
+    }
+
+    #[test]
+    fn card_market_quote_budget_requires_a_cash_buy() {
+        let LegPlanDecision::Ready(template) = plan_leg(input(0, 10)) else {
+            panic!("expected plan");
+        };
+        for (venue, market, role, side, budget) in [
+            (
+                Venue::Gate,
+                MarketType::Spot,
+                HedgingLegRole::Long,
+                OrderSide::Buy,
+                Some(100_160),
+            ),
+            (
+                Venue::GateCrossEx,
+                MarketType::CrossExSpot,
+                HedgingLegRole::Short,
+                OrderSide::Buy,
+                Some(99_980),
+            ),
+            (
+                Venue::Bitget,
+                MarketType::Spot,
+                HedgingLegRole::Short,
+                OrderSide::Buy,
+                Some(100_160),
+            ),
+            (
+                Venue::Gate,
+                MarketType::Spot,
+                HedgingLegRole::Long,
+                OrderSide::Sell,
+                None,
+            ),
+            (
+                Venue::Gate,
+                MarketType::Futures,
+                HedgingLegRole::Long,
+                OrderSide::Buy,
+                None,
+            ),
+            (
+                Venue::Binance,
+                MarketType::Stock,
+                HedgingLegRole::Long,
+                OrderSide::Buy,
+                None,
+            ),
+            (
+                Venue::Binance,
+                MarketType::Spot,
+                HedgingLegRole::Long,
+                OrderSide::Buy,
+                None,
+            ),
+        ] {
+            let mut plan = template.clone();
+            plan.order.venue = venue;
+            plan.order.market_type = market;
+            plan.order.side = side;
+            let LegPlanDecision::Ready(plan) =
+                LegPlanDecision::Ready(plan).into_card_market(Decimal::from(100), role)
+            else {
+                panic!("expected market plan");
+            };
+            assert_eq!(
+                plan.order.quote_quantity,
+                budget.map(|n| Decimal::new(n, 2))
+            );
         }
     }
 

@@ -26,7 +26,7 @@ use arb_domain::{
     AccountPosition, AccountScope, ExchangeAlertStage, FuturesRatioConfig, HedgingLeg,
     HedgingRecord, HedgingStatus, InstrumentMetadata, InstrumentTradingStatus, MarketType,
     PairCatalogEntry, PairMarketKind, PositionSide, Venue, is_position_cycle_strategy, market_pair,
-    market_pair_id,
+    market_pair_id, product_execution_policy, venue_execution_policy,
 };
 #[cfg(test)]
 use arb_domain::{FUTURES_RATIO_STRATEGY_ID, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, TickType};
@@ -1679,7 +1679,8 @@ impl HedgingStrategyWorker {
                 record.state.hedging.long.venue,
                 record.state.hedging.short.venue,
             ]
-            .contains(&Venue::Hyperliquid);
+            .into_iter()
+            .any(|venue| venue_execution_policy(venue).slow_book_freshness);
             if !card
                 .books
                 .accepts(timestamps, corrected_now, record.execution.mode, slow_venue)
@@ -2035,7 +2036,7 @@ impl HedgingStrategyWorker {
             {
                 mmr[index] = arb_engine_core::card_maintenance_ratio(&risk.risk_metrics);
             }
-            if position.key.account.venue != Venue::Hyperliquid {
+            if venue_execution_policy(position.key.account.venue).reads_liquidation_distance {
                 let positions = self.accounts.positions(&position.key.account).await;
                 // FS reads the leg A futures liquidation position under SHORT, whereas
                 // FF/FR use LONG for leg A.
@@ -2124,9 +2125,8 @@ impl HedgingStrategyWorker {
             })),
             CardPendingAction::Retry => {
                 let original = &pending[0];
-                // Binance Stock explicitly disables callbacks after unknown submission.
-                if original.order.venue == Venue::Binance
-                    && original.order.market_type == MarketType::Stock
+                if product_execution_policy(original.order.venue, original.order.market_type)
+                    .unknown_submit_stops_instead_of_retry
                 {
                     self.runtime_state.card.lock().await.stopped = true;
                     return Ok(Some(HedgingTickObservation::BatchIdle {
@@ -2749,7 +2749,7 @@ impl HedgingStrategyWorker {
             && !single_leg
             && record.execution.ab_first.is_none()
             && (opening || reduce.is_none_or(|amount| amount >= market_close_value))
-            && PairMarketKind::from_market_type(hedging.long.market_type) == PairMarketKind::Spot
+            && pretrade_balance_has_cash_long(&hedging.long)
             && let Some((leg, quantity)) = arb_engine_core::card_pretrade_rebalance(
                 [
                     context.long_actual.quantity,
@@ -2781,14 +2781,7 @@ impl HedgingStrategyWorker {
                     bbo.short_price,
                 ),
             };
-            let venue = if PairMarketKind::from_market_type(hedging.short.market_type)
-                == PairMarketKind::Spot
-            {
-                trading_leg.venue
-            } else {
-                hedging.long.venue
-            };
-            if matches!(venue, Venue::Gate | Venue::Bitget) {
+            if pretrade_balance_uses_venue(&hedging.long, &hedging.short, trading_leg) {
                 if opening && ports.opening_balance_policy != OpeningBalancePolicy::ExchangeMargin {
                     let available = leg_available_opening_balance(
                         &self.accounts,
@@ -3786,6 +3779,23 @@ fn target_action_bbo(quotes: &FreshPairBboSnapshot, opening: bool) -> PairNotion
     }
 }
 
+fn pretrade_balance_has_cash_long(long: &HedgingLeg) -> bool {
+    PairMarketKind::from_market_type(long.market_type) == PairMarketKind::Spot
+}
+
+fn pretrade_balance_uses_venue(
+    long: &HedgingLeg,
+    short: &HedgingLeg,
+    trading_leg: &HedgingLeg,
+) -> bool {
+    let venue = if PairMarketKind::from_market_type(short.market_type) == PairMarketKind::Spot {
+        trading_leg.venue
+    } else {
+        long.venue
+    };
+    venue_execution_policy(venue).single_leg_pretrade_balance
+}
+
 fn card_minimum_notional(context: &TargetExecutionContext) -> Decimal {
     context
         .record
@@ -3794,13 +3804,11 @@ fn card_minimum_notional(context: &TargetExecutionContext) -> Decimal {
         .max(context.long_metadata.min_notional.unwrap_or_default())
         .max(context.short_metadata.min_notional.unwrap_or_default())
         .max(
-            if [context.long_metadata.venue, context.short_metadata.venue]
-                .contains(&Venue::Hyperliquid)
-            {
-                Decimal::from(13)
-            } else {
-                Decimal::ZERO
-            },
+            venue_execution_policy(context.long_metadata.venue)
+                .min_opening_notional_floor
+                .max(
+                    venue_execution_policy(context.short_metadata.venue).min_opening_notional_floor,
+                ),
         )
 }
 
@@ -3970,26 +3978,37 @@ fn plan_order_legs(
         } else {
             quote.ask_price
         };
-        let mut decision = decision.into_card_market(price, role);
-        if let LegPlanDecision::Ready(plan) = &mut decision
-            && !plan.opening
-            && plan.order.venue == Venue::Hyperliquid
-            && PairMarketKind::from_market_type(plan.order.market_type) == PairMarketKind::Contract
-            && context.hl_close_allow_reverse_position
-            && !context
+        apply_card_reverse_close(
+            decision.into_card_market(price, role),
+            context.hl_close_allow_reverse_position,
+            context
                 .record
                 .execution
                 .card_options
-                .disable_hl_reverse_close
-        {
-            plan.order.reduce_only = false;
-        }
-        decision
+                .disable_hl_reverse_close,
+        )
     };
     Ok((
         market(first, context.quotes.first, HedgingLegRole::Long),
         market(second, context.quotes.second, HedgingLegRole::Short),
     ))
+}
+
+fn apply_card_reverse_close(
+    mut decision: LegPlanDecision,
+    hl_close_allow_reverse_position: bool,
+    disable_hl_reverse_close: bool,
+) -> LegPlanDecision {
+    if let LegPlanDecision::Ready(plan) = &mut decision
+        && !plan.opening
+        && venue_execution_policy(plan.order.venue).close_may_reverse_contract_position
+        && PairMarketKind::from_market_type(plan.order.market_type) == PairMarketKind::Contract
+        && hl_close_allow_reverse_position
+        && !disable_hl_reverse_close
+    {
+        plan.order.reduce_only = false;
+    }
+    decision
 }
 
 fn gate_stale_account_opening(
@@ -4563,6 +4582,84 @@ mod tests {
             time_in_force: arb_domain::TimeInForce::Ioc,
             reduce_only: false,
             client_order_id: arb_domain::ClientOrderId::new("pending-fixture").unwrap(),
+        }
+    }
+
+    #[test]
+    fn single_leg_pretrade_balance_uses_the_selected_venue_after_the_cash_gate() {
+        let mut long = leg(Venue::Gate, MarketType::Spot, "BTCUSDT", "long");
+        let mut short = leg(Venue::Okx, MarketType::Spot, "BTC-USDT", "short");
+        assert!(pretrade_balance_has_cash_long(&long));
+        assert!(pretrade_balance_uses_venue(&long, &short, &long));
+        assert!(!pretrade_balance_uses_venue(&long, &short, &short));
+        short.venue = Venue::Bitget;
+        assert!(pretrade_balance_uses_venue(&long, &short, &short));
+        long.venue = Venue::GateCrossEx;
+        long.market_type = MarketType::CrossExSpot;
+        assert!(pretrade_balance_has_cash_long(&long));
+        assert!(!pretrade_balance_uses_venue(&long, &short, &long));
+        assert!(pretrade_balance_uses_venue(&long, &short, &short));
+        short.market_type = MarketType::Futures;
+        assert!(!pretrade_balance_uses_venue(&long, &short, &short));
+        long.venue = Venue::Gate;
+        short.venue = Venue::Bybit;
+        assert!(pretrade_balance_uses_venue(&long, &short, &short));
+        for market in [MarketType::Futures, MarketType::Stock] {
+            long.market_type = market;
+            assert!(!pretrade_balance_has_cash_long(&long));
+        }
+    }
+
+    #[test]
+    fn card_reverse_close_requires_all_switches_and_a_ready_contract_reduction() {
+        for venue in [Venue::Hyperliquid, Venue::Bybit] {
+            for market in [MarketType::Futures, MarketType::Spot] {
+                let leg = leg(venue, market, "BTC", "fixture");
+                let seed = position(&leg, PositionSide::Long);
+                for mask in 0..16 {
+                    let ready = mask & 1 != 0;
+                    let opening = mask & 2 != 0;
+                    let global_allow = mask & 4 != 0;
+                    let card_disable = mask & 8 != 0;
+                    let mut order = intent_order(&seed, Decimal::ONE);
+                    order.reduce_only = true;
+                    let decision = if ready {
+                        LegPlanDecision::Ready(Box::new(arb_engine_core::PlannedLeg {
+                            ownership: None,
+                            strategy_id: None,
+                            order,
+                            position_seed: seed.clone(),
+                            account_seed: None,
+                            signed_delta: Decimal::ONE,
+                            opening,
+                            quantity_step: None,
+                            min_quantity: None,
+                            min_notional: None,
+                            instrument_kind: arb_domain::InstrumentKind::Perpetual,
+                            margin_asset: "USDT".into(),
+                        }))
+                    } else {
+                        LegPlanDecision::Blocked(PlanBlockReason::UnsupportedMarket)
+                    };
+                    match apply_card_reverse_close(decision, global_allow, card_disable) {
+                        LegPlanDecision::Ready(plan) => {
+                            assert!(ready);
+                            assert_eq!(
+                                plan.order.reduce_only,
+                                !(!opening
+                                    && venue == Venue::Hyperliquid
+                                    && market == MarketType::Futures
+                                    && global_allow
+                                    && !card_disable)
+                            );
+                        }
+                        LegPlanDecision::Blocked(PlanBlockReason::UnsupportedMarket) => {
+                            assert!(!ready);
+                        }
+                        other => panic!("unexpected decision: {other:?}"),
+                    }
+                }
+            }
         }
     }
 

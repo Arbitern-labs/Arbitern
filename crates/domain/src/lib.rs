@@ -104,8 +104,10 @@ pub use account::{
 };
 pub use account_risk::{RiskMetric, RiskMetricKind};
 pub use capabilities::{
-    MarketCapabilities, arbitern_market_capabilities, arbitern_market_capabilities_for_instrument,
-    arbitern_market_capabilities_for_kind,
+    CashBuyMultiplier, MarketCapabilities, ProductExecutionPolicy, RateBucket, RateLimitPolicy,
+    VenueExecutionPolicy, arbitern_market_capabilities,
+    arbitern_market_capabilities_for_instrument, arbitern_market_capabilities_for_kind,
+    product_execution_policy, venue_execution_policy,
 };
 pub use catalog::{MarketStats, PairCatalogEntry, PairGroup, PairMarketKind, PairUnderlying};
 pub use coin_name_mapping::CoinNameMapping;

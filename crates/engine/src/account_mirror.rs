@@ -827,7 +827,8 @@ impl AccountMirror {
         if order.resolved != expected_resolved
             || (order.queried
                 && order.last_query_at.is_some_and(|last| {
-                    last.elapsed() < crate::card_order_check_delay(order.order.market_type)
+                    last.elapsed()
+                        < crate::card_order_check_delay(order.order.venue, order.order.market_type)
                 }))
         {
             return false;
@@ -1349,13 +1350,14 @@ impl AccountMirror {
     }
 }
 
-// Preserve terminal zero-fill orders on Binance Spot/Margin so retry callbacks can observe them.
+// Preserve terminal zero-fill orders on Binance Spot so retry callbacks can observe them.
 fn retains_zero_fill_terminal(
     venue: arb_domain::Venue,
     market: MarketType,
     filled: Decimal,
 ) -> bool {
-    venue == arb_domain::Venue::Binance && market == MarketType::Spot && filled <= Decimal::ZERO
+    arb_domain::product_execution_policy(venue, market).retain_zero_fill_terminal
+        && filled <= Decimal::ZERO
 }
 
 fn spot_position_key(leg: &HedgingLeg) -> PositionKey {
@@ -1651,7 +1653,7 @@ fn cover_resolved_intents(
             !(order.resolved
                 && order.resolved_at.is_some_and(|at| {
                     checkpoint.started_at.saturating_duration_since(at)
-                        >= crate::card_order_check_delay(order.order.market_type)
+                        >= crate::card_order_check_delay(order.order.venue, order.order.market_type)
                 }))
         });
         if record.pending.len() != before {

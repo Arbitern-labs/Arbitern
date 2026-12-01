@@ -31,7 +31,7 @@ pub struct RuntimeHedgingStore {
     records: RwLock<HashMap<String, SharedRuntimeHedgingRecord>>,
     closing_ratios: RwLock<HashMap<String, ClosingRatio>>,
     cards: RwLock<HashMap<String, Arc<Mutex<crate::CardState>>>>,
-    rate_windows: Mutex<HashMap<(arb_domain::Venue, arb_domain::MarketType), VecDeque<i64>>>,
+    rate_windows: Mutex<HashMap<(arb_domain::Venue, arb_domain::RateBucket), VecDeque<i64>>>,
     started_at_ns: std::sync::OnceLock<i64>,
     pub hl_close_allow_reverse_position: std::sync::atomic::AtomicBool,
     pub clock_offset_ms: std::sync::atomic::AtomicI64,
@@ -39,21 +39,10 @@ pub struct RuntimeHedgingStore {
     held_cost: Mutex<Option<(i64, rust_decimal::Decimal)>>,
 }
 
-// Rate limits are shared across accounts, while spot/future keys remain separate. CrossEx folds all
-// routes into gate-crossex; Binance Stock has its distinct binances key.
-fn rate_key(leg: &HedgingLeg) -> ((arb_domain::Venue, arb_domain::MarketType), usize) {
-    use arb_domain::{MarketType, PairMarketKind, Venue};
-    let stock = leg.venue == Venue::Binance && leg.market_type == MarketType::Stock;
-    let market = if stock {
-        MarketType::Stock
-    } else if leg.venue == Venue::GateCrossEx
-        || PairMarketKind::from_market_type(leg.market_type) == PairMarketKind::Spot
-    {
-        MarketType::Spot
-    } else {
-        MarketType::Futures
-    };
-    ((leg.venue, market), if stock { 2 } else { 10 })
+// Windows are shared across accounts and keyed by venue and the policy bucket.
+fn rate_key(leg: &HedgingLeg) -> ((arb_domain::Venue, arb_domain::RateBucket), usize) {
+    let policy = arb_domain::product_execution_policy(leg.venue, leg.market_type).rate_limit;
+    ((leg.venue, policy.bucket), policy.max_in_window)
 }
 
 impl RuntimeHedgingStore {
