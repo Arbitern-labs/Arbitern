@@ -91,7 +91,7 @@ async function handleCardControlApi(route, state) {
   const url = new URL(request.url());
   const pathname = url.pathname;
   const method = request.method().toUpperCase();
-  const match = pathname.match(/^\/api\/v1\/hedgings\/([^/]+)(?:\/(close|rebalance|reset-position|force-calc|profits|profit-summary))?$/);
+  const match = pathname.match(/^\/api\/v1\/hedgings\/([^/]+)(?:\/(close|rebalance))?$/);
   const id = match ? decodeURIComponent(match[1]) : null;
   const action = match?.[2] ?? null;
   const record = id ? findCard(state, id) : null;
@@ -107,52 +107,10 @@ async function handleCardControlApi(route, state) {
     await responseEmpty(route, 202);
     return true;
   }
-  if (action === "profits" && method === "GET") {
-    state.profitGets = (state.profitGets || 0) + 1;
-    await responseJson(route, state.profits || []);
-    return true;
-  }
-  if (action === "profit-summary" && method === "GET") {
-    state.profitSummaryGets = (state.profitSummaryGets || 0) + 1;
-    await responseJson(route, state.profitSummary);
-    return true;
-  }
-  if (action === "profits" && method === "POST") {
-    const body = jsonBody(request);
-    assert.deepEqual(Object.keys(body).sort(), ["amount", "remark"]);
-    mutation(body);
-    const profit = {
-      id: `manual-profit-${(state.profits || []).length + 1}`,
-      amount: body.amount,
-      remark: body.remark,
-      created_at_ms: Date.now(),
-      type: 200,
-      start_ts_ms: null,
-      manual: true,
-    };
-    state.profits = [...(state.profits || []), profit];
-    await responseJson(route, state.profits);
-    return true;
-  }
   if (action === "rebalance" && method === "POST") {
     const body = jsonBody(request);
     assert.deepEqual(Object.keys(body), ["mode"]);
     assert(["fill", "reduce"].includes(body.mode));
-    mutation(body);
-    await responseEmpty(route);
-    return true;
-  }
-  if (action === "reset-position" && method === "POST") {
-    const body = jsonBody(request);
-    assert.deepEqual(Object.keys(body).sort(), ["long_price", "long_quantity", "short_price", "short_quantity"]);
-    assert(Object.values(body).every((value) => /^\d+(?:\.\d+)?$/.test(String(value))));
-    mutation(body);
-    await responseEmpty(route);
-    return true;
-  }
-  if (action === "force-calc" && method === "POST") {
-    const body = jsonBody(request);
-    assert.deepEqual(body, {});
     mutation(body);
     await responseEmpty(route);
     return true;
@@ -211,48 +169,7 @@ async function run() {
     controlRecord(RATIO_CARD_ID, RATIO_CARD_NAME, true),
     closeRecord,
   ];
-  // Keep daily/monthly profit fixtures stable across midnight and month boundaries.
-  const now = new Date("2026-09-24T12:00:00+08:00").getTime();
-  state.profits = [
-    {
-      id: "strategy-profit-1",
-      amount: "8.25",
-      remark: "SF 开平",
-      created_at_ms: now - 60 * 60 * 1000,
-      type: 0,
-      start_ts_ms: now - 2 * 60 * 60 * 1000,
-      manual: false,
-    },
-    {
-      id: "funding-profit-1",
-      amount: "-0.75",
-      remark: "周期费率估算",
-      created_at_ms: now - 2 * 60 * 60 * 1000,
-      type: 102,
-      start_ts_ms: now - 3 * 60 * 60 * 1000,
-      manual: false,
-    },
-    {
-      id: "manual-profit-fixture",
-      amount: "2",
-      remark: "已有手工利润",
-      created_at_ms: now - 2 * 24 * 60 * 60 * 1000,
-      type: 200,
-      start_ts_ms: null,
-      manual: true,
-    },
-  ];
-  state.profitSummary = {
-    long_open_average: "50000",
-    short_open_average: "50010",
-    long_close_average: "50100",
-    short_close_average: "50090",
-    long_open_quantity: "0.25",
-    short_open_quantity: "0.3",
-    realized_profit: "8.25",
-  };
-  state.profitGets = 0;
-  state.profitSummaryGets = 0;
+  state.hedgings[0].short.position.quantity = "0.6";
   const pageErrors = [];
   const httpErrors = [];
   const failedRequests = [];
@@ -271,7 +188,6 @@ async function run() {
       viewport: { width: 1440, height: 900 },
     });
     page = await context.newPage();
-    await page.clock.install({ time: new Date(now) });
     page.setDefaultTimeout(DEFAULT_TIMEOUT);
     page.on("pageerror", (error) => pageErrors.push(String(error.stack || error)));
     page.on("response", (response) => {
@@ -311,15 +227,12 @@ async function run() {
       websocket.send(snapshotEvent(state));
     });
 
-    await page.goto(`${origin}/#trading`, { waitUntil: "domcontentloaded" });
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
     await assertVisible(page.getByText("增强账户安全", { exact: true }), "optional TOTP offer");
     const postpone = page.getByRole("button", { name: "稍后设置" });
     if (await postpone.count() > 0) await postpone.click();
-    const connection = page.getByRole("button", { name: /控制服务已连接/ });
-    await assertVisible(connection, "mock control connection badge");
     const card = strategyCard(page, CARD_ID, state);
     await assertVisible(card, "card control strategy card");
-    assert.equal(await card.locator(".strategy-card__runtime").count(), 0);
     assert.doesNotMatch(await card.textContent(), /Worker|运行状态/);
 
     const closeCard = strategyCard(page, CLOSE_CARD_ID, state);
@@ -329,13 +242,19 @@ async function run() {
       /Binance BTCUSDT：Margin is insufficient（code -2019）/,
       "the card should display the exchange's native rejection code and message",
     );
-    const closeButton = closeCard.locator('button[aria-label="一键清仓"]');
+    const closeButton = closeCard.getByRole("button", { name: /^清仓/ });
     assert.equal(await closeButton.isEnabled(), true);
-    page.once("dialog", (dialog) => dialog.accept());
+    const beforeClose = state.mutations.length;
     await closeButton.click();
+    const confirmation = closeCard.getByRole("alertdialog", { name: "确认清仓" });
+    await assertVisible(confirmation, "inline close confirmation");
+    assert.equal(state.mutations.length, beforeClose);
+    // The inline confirmation ignores a second click for its first 400 ms.
+    await page.waitForTimeout(410);
+    await confirmation.getByRole("button", { name: "确认清仓" }).click();
     const closeMutation = await waitForMutation(
       state,
-      (item) => item.url.endsWith("/close"),
+      (item) => item.url === `/api/v1/hedgings/${CLOSE_CARD_ID}/close`,
       "one-click close request",
     );
     assert.equal(closeMutation.method, "POST");
@@ -343,76 +262,35 @@ async function run() {
     assert.equal(closeRecord.hedging.status, "reduce-only");
     assert.equal(closeRecord.hedging.quantity, 0);
 
-    await card.getByRole("button", { name: "查看策略详情" }).click();
-    const detail = page.locator(".strategy-detail");
+    await card.locator(".cname").click();
+    const detail = page.getByRole("region", { name: "价差详情" });
+    const summary = page.getByRole("complementary", { name: "策略摘要与最近记录" });
     await assertVisible(detail, "strategy card detail");
-    assert.equal(await detail.locator(".strategy-card__runtime").count(), 0);
     assert.doesNotMatch(await detail.textContent(), /Worker|运行状态/);
-    const operations = detail.locator("details.strategy-card-operations");
-    await operations.locator("summary").click();
-    await waitFor(() => state.profitGets >= 1, "initial profit list request");
-    await waitFor(() => state.profitSummaryGets >= 1, "initial profit summary request");
-    await assertVisible(operations.locator('[aria-label="卡片展示账务"]'), "card display accounting summary");
-    assert.match(await operations.textContent(), /已实现利润/);
-    assert.match(await operations.textContent(), /A 开仓均价/);
-    assert.match(await operations.textContent(), /B 平仓均价/);
-    assert.match(await operations.textContent(), /SF 开平/);
-    assert.match(await operations.textContent(), /估算资金费/);
-    assert.match(await operations.textContent(), /开始/);
-    const profitStats = operations.locator(".strategy-card-operations__profit-stats");
-    assert.match(await profitStats.textContent(), /本日[\s\S]*7\.5/);
-    assert.match(await profitStats.textContent(), /本月[\s\S]*9\.5/);
-    assert.match(await profitStats.textContent(), /总计[\s\S]*9\.5/);
-    assert.match(await profitStats.textContent(), /手工利润[\s\S]*2/);
+    await detail.getByRole("button", { name: /^补齐欠腿/ }).click();
+    await waitForMutation(state, (item) => item.method === "POST" && item.url === `/api/v1/hedgings/${CARD_ID}/rebalance` && item.body.mode === "fill", "fill rebalance request");
+    await detail.getByRole("button", { name: /^减掉多出/ }).click();
+    await waitForMutation(state, (item) => item.method === "POST" && item.url === `/api/v1/hedgings/${CARD_ID}/rebalance` && item.body.mode === "reduce", "reduce rebalance request");
 
-    await operations.getByRole("button", { name: "补齐欠腿" }).click();
-    await waitForMutation(state, (item) => item.url.endsWith("/rebalance") && item.body.mode === "fill", "fill rebalance request");
-    await operations.getByRole("button", { name: "减仓配平" }).click();
-    await waitForMutation(state, (item) => item.url.endsWith("/rebalance") && item.body.mode === "reduce", "reduce rebalance request");
-    await operations.getByRole("button", { name: "立即重算" }).click();
-    await waitForMutation(state, (item) => item.url.endsWith("/force-calc"), "force calculation request");
-
-    await operations.getByLabel("A 卡片数量").fill("0.25");
-    await operations.getByLabel("A 卡片价格").fill("50010");
-    await operations.getByLabel("B 卡片数量").fill("0.3");
-    await operations.getByLabel("B 卡片价格").fill("50120");
-    page.once("dialog", (dialog) => dialog.accept());
-    await operations.getByRole("button", { name: "保存卡片账务投影" }).click();
-    const reset = await waitForMutation(state, (item) => item.url.endsWith("/reset-position"), "position reset request");
-    assert.deepEqual(reset.body, {
-      long_quantity: "0.25", long_price: "50010", short_quantity: "0.3", short_price: "50120",
-    });
-
-    await operations.getByLabel("手工利润金额").fill("12.34");
-    await operations.getByLabel("手工利润备注").fill("card controls smoke");
-    await operations.locator(".strategy-card-operations__profit-form button[type=submit]").click();
-    const profit = await waitForMutation(state, (item) => item.url.endsWith("/profits") && item.method === "POST", "manual profit request");
-    assert.deepEqual(profit.body, { amount: "12.34", remark: "card controls smoke" });
-    assert.equal(state.profits.length, 4);
-
-    await detail.getByRole("button", { name: "关闭" }).click();
-    const cardAfterDetail = strategyCard(page, CARD_ID, state);
-    await cardAfterDetail.getByRole("button", { name: "编辑策略" }).click();
-    const editor = page.locator(".strategy-editor-form");
+    await summary.getByRole("button", { name: "编辑策略" }).click();
+    const editor = page.getByRole("dialog", { name: "策略设置" });
     await assertVisible(editor, "strategy card editor");
-    const options = editor.locator("details.strategy-card-options");
-    await options.locator("summary").click();
-    await options.locator('input[name="adjustment_enabled"]').check();
-    await options.locator('input[name="adjustment_at_local"]').fill("2099-01-02T03:04");
-    await options.getByLabel("调仓开仓阈值").fill("0.5");
-    await options.getByLabel("调仓平仓阈值").fill("0.2");
-    await options.locator('input[name="adjustment_min_order_notional"]').fill("12.5");
-    await options.locator('input[name="adjustment_max_order_notional"]').fill("25");
-    await options.locator('[data-slot="native-select"]').click();
-    await page.getByText("空 A → B", { exact: true }).click();
-    await options.locator('input[name="disable_hl_reverse_close"]').check();
-    await options.locator('input[name="price_alert"]').fill("5");
-    await options.locator('input[name="price_alert_only_rise"]').check();
-    await options.locator('input[name="greater_price_alert"]').fill("1.5");
-    await options.locator('input[name="less_price_alert"]').fill("-0.2");
-    assert.equal(await editor.locator('input[name="rate_multiply"]').count(), 0);
-    const saveButton = page.locator('.config-form--editor button[type="submit"]');
-    await saveButton.click();
+    await editor.getByRole("button", { name: "执行", exact: true }).click();
+    await editor.getByRole("button", { name: "A → B", exact: true }).click();
+    await editor.getByLabel("禁止反向平仓").check();
+    await editor.getByRole("button", { name: "调仓与提醒" }).click();
+    await editor.getByLabel("到时间后改用下面的参数").check();
+    await editor.locator("#f-adjAt").fill("2099-01-02 03:04");
+    await editor.locator("#f-adjEntry").fill("0.5");
+    await editor.locator("#f-adjExit").fill("0.2");
+    await editor.locator("#f-adjMin").fill("12.5");
+    await editor.locator("#f-adjMax").fill("25");
+    await editor.locator("#f-alertPct").fill("5");
+    await editor.getByLabel("只提醒上涨").check();
+    await editor.locator("#f-alertHi").fill("1.5");
+    await editor.locator("#f-alertLo").fill("-0.2");
+    assert.equal(await editor.getByText("汇率显示倍数", { exact: true }).count(), 0);
+    await editor.getByRole("button", { name: "保存", exact: true }).click();
     const update = await waitForMutation(state, (item) => item.method === "PUT" && item.url === `/api/v1/hedgings/${CARD_ID}`, "card options update");
     const optionsBody = update.body.card_options;
     assert.equal(optionsBody.start_time_ms, 0);
@@ -436,18 +314,17 @@ async function run() {
 
     const ratioCard = strategyCard(page, RATIO_CARD_ID, state);
     const ratioLeverageReads = state.leverageRequests.length;
-    await ratioCard.getByRole("button", { name: "编辑策略" }).click();
-    const ratioEditor = page.locator(".strategy-editor-form");
-    await assertVisible(ratioEditor, "ratio strategy card editor");
+    await ratioCard.locator(".cname").click();
+    await summary.getByRole("button", { name: "编辑策略" }).click();
+    await assertVisible(editor, "ratio strategy card editor");
     await waitFor(() => state.leverageRequests.length >= ratioLeverageReads + 2, "ratio card leverage reads");
-    const ratioOptions = ratioEditor.locator(".strategy-card-options--inline");
-    await ratioOptions.locator('input[name="price_alert"]').fill("5");
-    await ratioOptions.locator('input[name="price_alert_only_rise"]').check();
-    await ratioOptions.locator('input[name="greater_price_alert"]').fill("1.05");
-    await ratioOptions.locator('input[name="less_price_alert"]').fill("0.95");
-    assert.equal(await ratioEditor.getByRole("group", { name: "汇率显示倍数" }).count(), 0);
-    assert.equal(await ratioEditor.locator('input[name="rate_multiply"]').count(), 0);
-    await page.locator('.config-form--editor button[type="submit"]').click();
+    await editor.getByRole("button", { name: "调仓与提醒" }).click();
+    await editor.locator("#f-alertPct").fill("5");
+    await editor.getByLabel("只提醒上涨").check();
+    await editor.locator("#f-alertHi").fill("1.05");
+    await editor.locator("#f-alertLo").fill("0.95");
+    assert.equal(await editor.getByText("汇率显示倍数", { exact: true }).count(), 0);
+    await editor.getByRole("button", { name: "保存", exact: true }).click();
     const ratioUpdate = await waitForMutation(state, (item) => item.method === "PUT" && item.url === `/api/v1/hedgings/${RATIO_CARD_ID}`, "ratio card options update");
     const ratioOptionsBody = ratioUpdate.body.card_options;
     assert.equal(ratioOptionsBody.price_alert, "5");
@@ -456,13 +333,13 @@ async function run() {
     assert.equal(ratioOptionsBody.less_price_alert, "0.95");
     assert.equal(ratioOptionsBody.rate_multiply, "1");
 
-    await page.goto(`${origin}/#settings`, { waitUntil: "domcontentloaded" });
-    const globalRisk = page.getByRole("button", { name: /全局风控/ });
+    await page.getByRole("tab", { name: "设置", exact: true }).click();
+    const globalRisk = page.getByRole("tab", { name: "全局风控", exact: true });
     await assertVisible(globalRisk, "global card risk settings");
     await globalRisk.click();
     await page.getByLabel("最大持仓成本上限").fill("500");
     await page.getByLabel("MMR 禁止开仓").fill("70");
-    await page.getByRole("button", { name: "保存全局风控" }).click();
+    await page.getByRole("button", { name: "保存", exact: true }).click();
     const globalRiskMutation = await waitForMutation(
       state,
       (item) => item.method === "PUT" && item.url === "/api/v1/card/settings",
@@ -471,6 +348,7 @@ async function run() {
     assert.equal(globalRiskMutation.body.max_hold, "500");
     assert.equal(globalRiskMutation.body.mmr_forbid_open, "70");
     assert.equal(globalRiskMutation.body.adl_liq_clean, true);
+    assert.equal(state.mutations.length, 6, "only the expected close, two rebalances, two strategy updates, and risk settings write");
 
     assert.equal(externalRequests.length, 0, `external requests were attempted: ${externalRequests.join(", ")}`);
     assert.equal(unexpectedWebsockets.length, 0, `unexpected WebSocket requests were attempted: ${unexpectedWebsockets.join(", ")}`);
@@ -483,6 +361,8 @@ async function run() {
       operations: state.mutations.filter((item) => item.url.includes(`/hedgings/${CARD_ID}/`)).map((item) => ({ url: item.url, body: item.body })),
       cardOptions: optionsBody,
       ratioCardOptions: ratioOptionsBody,
+      globalRisk: globalRiskMutation.body,
+      writes: state.mutations.length,
     }, null, 2));
   } finally {
     await context?.close().catch(() => {});

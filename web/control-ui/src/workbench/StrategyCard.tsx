@@ -22,12 +22,12 @@ function MoreButton({ id, onMenu }: { id: string; onMenu: CardActions["onMenu"] 
     onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); onMenu(id, r.left, r.bottom + 2); }}>⋯</button>;
 }
 
-function StatusToggle({ record, onToggle }: { record: HedgingRecord; onToggle: CardActions["onToggle"] }) {
+function StatusToggle({ record, busy, onToggle }: { record: HedgingRecord; busy: boolean; onToggle: CardActions["onToggle"] }) {
   const closing = isManualClose(record);
   const status = closing ? "disabled" : record.hedging.status;
   const on = status !== "disabled";
   return (
-    <button type="button" className={`tgl mini ${on ? "on" : ""}`} role="switch" aria-checked={on} disabled={closing}
+    <button type="button" className={`tgl mini ${on ? "on" : ""}`} role="switch" aria-checked={on} disabled={busy || closing}
       title={closing ? t("正在平掉全部仓位，完成后保持暂停") : on ? t("暂停策略（保留已有仓位）") : t("启用策略")} onClick={(e) => { e.stopPropagation(); onToggle(record); }}>
       <i /><span>{status === "running" ? t("运行") : status === "reduce-only" ? t("只减仓") : t("暂停")}</span>
     </button>
@@ -132,7 +132,7 @@ export const StrategyCard = memo(function StrategyCard({ record, view, selected,
       onDragStart={(e) => dnd.start(view.id, e)} onDragOver={(e) => dnd.over(view.id, e)} onDrop={(e) => dnd.drop(view.id, e)} onDragEnd={dnd.end}
       onContextMenu={(e) => { e.preventDefault(); actions.onMenu(view.id, e.clientX, e.clientY); }}>
       <header className="ch">
-        <StatusToggle record={record} onToggle={actions.onToggle} />
+        <StatusToggle record={record} busy={busy} onToggle={actions.onToggle} />
         <div className="cname"><b>{view.name}</b><span>{a.short} ⇄ {b.short}</span></div>
         {view.ratio ? <span className="tag">{t("比值")}</span> : null}
         <MoreButton id={view.id} onMenu={actions.onMenu} />
