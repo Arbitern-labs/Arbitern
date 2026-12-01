@@ -362,6 +362,15 @@ impl TickStore {
         })
     }
 
+    /// Reads valid whole-frame quotes, including stale quotes, in input order.
+    pub async fn latest_bbos(&self, pairs: &[PairId]) -> Vec<Option<FreshBboSnapshot>> {
+        let state = self.state.read().await;
+        pairs
+            .iter()
+            .map(|&pair_id| fresh_bbo(&state, pair_id, None).ok())
+            .collect()
+    }
+
     /// Reads both markets atomically but retains each leg's freshness result independently.
     /// Normal pair execution still uses `fresh_pair_bbo`; only risk repair may use a healthy leg
     /// when the unrelated peer quote is unavailable.
