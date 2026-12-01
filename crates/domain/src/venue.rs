@@ -20,6 +20,22 @@ pub enum Venue {
 }
 
 impl Venue {
+    /// 面向操作者的交易所标签，独立于序列化标识。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Binance => "Binance",
+            Self::Okx => "OKX",
+            Self::Bybit => "Bybit",
+            Self::Bitget => "Bitget",
+            Self::Gate => "Gate",
+            Self::GateCrossEx => "Gate CrossEx",
+            Self::Hyperliquid => "Hyperliquid",
+            Self::Aster => "Aster",
+            Self::Kraken => "Kraken",
+        }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

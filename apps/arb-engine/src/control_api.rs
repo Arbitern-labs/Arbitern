@@ -106,13 +106,9 @@ mod trading_reset_api;
 mod opportunity_runtime;
 use opportunity_runtime::OpportunityRuntime;
 
-#[path = "control_api_account_discovery.rs"]
-mod account_discovery;
-pub(crate) use account_discovery::rediscover_persisted_account;
-use account_discovery::{
-    AccountDiscovery, discover_account_routes, map_account_discovery_error,
-    validate_supported_account_routes,
-};
+#[path = "control_api_account_discovery_api.rs"]
+mod account_discovery_api;
+use account_discovery_api::{map_account_discovery_error, validate_supported_account_routes};
 
 #[path = "control_api_projection.rs"]
 mod control_projection;
@@ -218,7 +214,6 @@ use streams_api::{control_stream, exchange_alert_stream, exchange_fill_stream};
 
 #[path = "control_api_accounts.rs"]
 mod accounts_api;
-pub(crate) use accounts_api::rediscovered_account_markets;
 #[cfg(test)]
 use accounts_api::*;
 #[cfg(not(test))]
@@ -278,13 +273,8 @@ const CONTROL_HOST_ENV: &str = "ARBITERN_CONTROL_HOST";
 const AUTH_REQUIRED_ENV: &str = "ARBITERN_AUTH_REQUIRED";
 const CONTROL_UI_DIR_ENV: &str = "ARBITERN_CONTROL_UI_DIR";
 const CONTROL_EVENT_CAPACITY: usize = 256;
-const ACCOUNT_VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
 // arbitern account.add 只给每个钱包净值探测 5 秒；失败/超时不阻断账户创建，而是返回 null。
 const ACCOUNT_CREATE_WALLET_EQUITY_TIMEOUT: Duration = Duration::from_secs(5);
-// 只对 Adapter 明确标成瞬时网络故障的请求重试；交易所拒绝、签名错误和输入错误
-// 不重试，避免把权限问题放大成重复请求。数组中的等待时间计入同一请求总超时。
-const ACCOUNT_NETWORK_RETRY_DELAYS: [Duration; 2] =
-    [Duration::from_millis(250), Duration::from_millis(750)];
 const CONTROL_RECORD_LIMIT: u32 = 200;
 
 #[derive(Clone)]

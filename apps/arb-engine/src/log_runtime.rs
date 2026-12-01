@@ -226,7 +226,7 @@ pub(crate) fn start_log_runtime(
                     // 清理失败只影响磁盘保留期，不应终止日志消费者或业务进程。
                     let now = unix_timestamp_ms().unwrap_or(0);
                     let general = state
-                        .delete_logs_before(log_retention_cutoff(now), &[crate::diagnostic_journal::DIAGNOSTIC_EVENT])
+                        .delete_logs_before(log_retention_cutoff(now), &[arb_domain::HEDGING_DIAGNOSTIC_LOG_EVENT])
                         .await;
                     let diagnostic = state
                         .delete_logs_before(now.saturating_sub(DIAGNOSTIC_LOG_RETENTION_MS), &[])
