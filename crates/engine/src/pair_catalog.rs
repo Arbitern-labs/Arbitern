@@ -78,6 +78,15 @@ impl PairCatalogStore {
         self.state.read().await.entries.get(&identity).cloned()
     }
 
+    /// Resolves a batch of exact public identities against one catalog version.
+    pub async fn resolve_identities(&self, identities: &[String]) -> Option<Vec<PairCatalogEntry>> {
+        let state = self.state.read().await;
+        identities
+            .iter()
+            .map(|identity| state.entries.get(identity).cloned())
+            .collect()
+    }
+
     /// Searches the complete catalog with normalized exact/prefix/contains matching.
     pub async fn search(
         &self,
@@ -98,19 +107,52 @@ impl PairCatalogStore {
         market_type: Option<MarketType>,
         kind: Option<PairMarketKind>,
     ) -> PairCatalogPage {
+        self.search_page(search, cursor, limit, |entry, query| {
+            if venue.is_some_and(|venue| entry.venue != venue)
+                || market_type.is_some_and(|market_type| entry.market_type != market_type)
+                || kind.is_some_and(|kind| entry.kind() != kind)
+            {
+                return None;
+            }
+            search_rank(entry, query)
+        })
+        .await
+    }
+
+    /// Pages over matching members with a group key, including matches on normalized group names.
+    pub async fn search_group_members(
+        &self,
+        search: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> PairCatalogPage {
+        self.search_page(search, cursor, limit, |entry, query| {
+            if entry.group.name.is_empty() {
+                return None;
+            }
+            search_rank(entry, query).or_else(|| {
+                normalize_search(&entry.group.name)
+                    .contains(query)
+                    .then_some(2)
+            })
+        })
+        .await
+    }
+
+    async fn search_page(
+        &self,
+        search: &str,
+        cursor: Option<&str>,
+        limit: usize,
+        rank: impl Fn(&PairCatalogEntry, &str) -> Option<u8>,
+    ) -> PairCatalogPage {
         let query = normalize_search(search);
         let state = self.state.read().await;
         let mut rows = state
             .entries
             .values()
             .filter_map(|entry| {
-                if venue.is_some_and(|venue| entry.venue != venue)
-                    || market_type.is_some_and(|market_type| entry.market_type != market_type)
-                    || kind.is_some_and(|kind| entry.kind() != kind)
-                {
-                    return None;
-                }
-                search_rank(entry, &query).map(|rank| (rank, entry.identity(), entry.clone()))
+                rank(entry, &query).map(|rank| (rank, entry.identity(), entry.clone()))
             })
             .collect::<Vec<_>>();
         // Rank first so an exact normalized pair is immediately selectable, then use the

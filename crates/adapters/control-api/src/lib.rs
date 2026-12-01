@@ -216,6 +216,7 @@ use accounts_api::{
 #[path = "control_api_auth.rs"]
 mod auth_api;
 pub mod core_bearer;
+mod core_v0;
 pub use auth_api::control_bind_address;
 #[cfg(test)]
 use auth_api::*;
@@ -582,7 +583,7 @@ pub async fn start_control_api(
 #[allow(clippy::too_many_lines)]
 fn build_router(state: ControlApiState, ui_directory: PathBuf) -> Router {
     // `/api/v1/*` 是控制面 API；静态 PWA 走同一个同源 Router。认证开启时仅把需要
-    // 操作状态的 v1 路由挂在 Cookie/Bearer 中间件下，健康检查和认证引导路由保持公开。
+    // 操作状态的 v1 路由挂在 Cookie 中间件下，健康检查和认证引导路由保持公开。
     let index = ui_directory.join("index.html");
     let api = Router::new()
         .route(
@@ -818,6 +819,7 @@ fn build_router(state: ControlApiState, ui_directory: PathBuf) -> Router {
             axum::routing::delete(card_api::delete_profit),
         )
         .route("/api/v1/health", get(health));
+    let core = core_v0::router(core_v0::CoreReadState::from(&state));
     api.layer(middleware::from_fn_with_state(
         state.clone(),
         trading_reset_api::mutation_guard,
@@ -833,6 +835,7 @@ fn build_router(state: ControlApiState, ui_directory: PathBuf) -> Router {
     .route_service("/debug/adapters/", ServeFile::new(index.clone()))
     .fallback_service(ServeDir::new(ui_directory).not_found_service(ServeFile::new(index)))
     .with_state(state)
+    .merge(core)
 }
 
 fn arbitern_milliseconds_to_nanoseconds(value: i64, field: &str) -> Result<i64, ApiError> {

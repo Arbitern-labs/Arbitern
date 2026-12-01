@@ -1,5 +1,5 @@
 //! Core v0 的 Bearer 鉴权中间件，接收令牌服务与路由所需权限并注入已验证身份。
-//! 控制台 Cookie、CSRF 和令牌管理由控制面处理，Core 路由在后续步骤接入。
+//! 控制台 Cookie、CSRF 和令牌管理由控制面处理。
 
 use crate::{ApiError, map_access_token_service_error, unix_timestamp_ns};
 use arb_domain::{AccessTokenScope, AccessTokenView};

@@ -1,0 +1,386 @@
+//! Core v0 只读 REST 路由，使用 Bearer scope 校验并从目录和行情 Store 投影响应。
+//! 输入为分页或精确品种查询，输出为公开数据；订阅控制、交易所请求和控制台认证由各自模块负责。
+
+use super::{
+    ApiError, ControlApiState,
+    core_bearer::{CoreBearerAuth, require_core_bearer},
+    markets_api::CatalogPageItemView,
+    raw_query_pairs, reject_unknown_query_fields, unix_timestamp_ns,
+};
+use arb_domain::{
+    AccessTokenScope, InstrumentMetadata, InstrumentTradingStatus, MarketType, PairCatalogEntry,
+    PairMarketKind, PairUnderlying, TickType, Venue,
+};
+use arb_engine_core::{AccessTokenService, MarketStore, PairCatalogStore, TickStore};
+use axum::{
+    Json, Router,
+    extract::{Query, RawQuery, State},
+    http::StatusCode,
+    middleware,
+    routing::get,
+};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize, de::IntoDeserializer};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Clone)]
+pub(super) struct CoreReadState {
+    catalog: Arc<PairCatalogStore>,
+    market_store: Arc<MarketStore>,
+    ticks: Arc<TickStore>,
+    tokens: Arc<AccessTokenService>,
+}
+
+impl From<&ControlApiState> for CoreReadState {
+    fn from(state: &ControlApiState) -> Self {
+        Self {
+            catalog: state.pair_catalog.clone(),
+            market_store: state.market_store.clone(),
+            ticks: state.tick_store.clone(),
+            tokens: state.access_tokens.clone(),
+        }
+    }
+}
+
+pub(super) fn router(state: CoreReadState) -> Router {
+    let auth = |required_scope| {
+        middleware::from_fn_with_state(
+            CoreBearerAuth {
+                tokens: state.tokens.clone(),
+                required_scope,
+            },
+            require_core_bearer,
+        )
+    };
+    let reads = Router::new()
+        .route("/catalog", get(catalog))
+        .route("/catalog/groups", get(groups))
+        .route("/markets/specs", get(specs))
+        .route_layer(auth(AccessTokenScope::ReadCatalog));
+    let markets = Router::new()
+        .route("/markets/funding", get(funding))
+        .route("/markets/snapshot", get(snapshot))
+        .route_layer(auth(AccessTokenScope::ReadMarkets));
+    Router::new().nest("/api/core/v0", reads.merge(markets).with_state(state))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageQuery {
+    #[serde(default)]
+    q: String,
+    cursor: Option<String>,
+    limit: Option<usize>,
+    venue: Option<Venue>,
+    market_type: Option<MarketType>,
+}
+
+impl PageQuery {
+    fn limit(&self) -> usize {
+        self.limit.unwrap_or(50).clamp(1, 200)
+    }
+}
+
+#[derive(Serialize)]
+struct Page<T> {
+    version: u64,
+    total: usize,
+    items: Vec<T>,
+    cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CatalogItem {
+    symbol: String,
+    #[serde(flatten)]
+    item: CatalogPageItemView,
+    trading_status: Option<InstrumentTradingStatus>,
+}
+
+impl CoreReadState {
+    async fn catalog_item(&self, entry: PairCatalogEntry) -> CatalogItem {
+        let symbol = entry.identity();
+        let trading_status = self
+            .market_store
+            .instrument(&symbol)
+            .await
+            .map(|m| m.trading_status);
+        CatalogItem {
+            symbol,
+            item: entry.into(),
+            trading_status,
+        }
+    }
+}
+
+async fn catalog(
+    State(state): State<CoreReadState>,
+    Query(query): Query<PageQuery>,
+) -> Json<Page<CatalogItem>> {
+    let page = state
+        .catalog
+        .search_filtered(
+            &query.q,
+            query.cursor.as_deref(),
+            query.limit(),
+            query.venue,
+            query.market_type,
+            None,
+        )
+        .await;
+    let mut items = Vec::with_capacity(page.items.len());
+    for entry in page.items {
+        items.push(state.catalog_item(entry).await);
+    }
+    Json(Page {
+        version: page.version,
+        total: page.total,
+        items,
+        cursor: page.cursor,
+    })
+}
+
+#[derive(Serialize)]
+struct Group {
+    underlying: PairUnderlying,
+    name: String,
+    members: Vec<CatalogItem>,
+}
+
+async fn groups(
+    State(state): State<CoreReadState>,
+    Query(query): Query<PageQuery>,
+) -> Result<Json<Page<Group>>, ApiError> {
+    if query.venue.is_some() || query.market_type.is_some() {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "分組查詢只接受 q、cursor 和 limit。",
+        ));
+    }
+    let page = state
+        .catalog
+        .search_group_members(&query.q, query.cursor.as_deref(), query.limit())
+        .await;
+    let mut by_key = BTreeMap::<_, Vec<_>>::new();
+    for entry in page.items {
+        by_key
+            .entry((entry.group.underlying, entry.group.name.clone()))
+            .or_default()
+            .push(state.catalog_item(entry).await);
+    }
+    let items = by_key
+        .into_iter()
+        .map(|((underlying, name), members)| Group {
+            underlying,
+            name,
+            members,
+        })
+        .collect();
+    Ok(Json(Page {
+        version: page.version,
+        total: page.total,
+        items,
+        cursor: page.cursor,
+    }))
+}
+
+async fn symbols(
+    state: &CoreReadState,
+    raw: Option<&str>,
+) -> Result<Vec<PairCatalogEntry>, ApiError> {
+    let pairs = raw_query_pairs(raw);
+    reject_unknown_query_fields(&pairs, &["symbol"])?;
+    if !(1..=64).contains(&pairs.len()) {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "需提供 1 到 64 個 symbol。",
+        ));
+    }
+    let mut identities = Vec::with_capacity(pairs.len());
+    for (_, symbol) in pairs {
+        let invalid = || {
+            ApiError::bad_request(
+                "invalid_symbol",
+                "symbol 須為 venue:market_type:instrument。",
+            )
+        };
+        let mut parts = symbol.splitn(3, ':');
+        let venue = parts.next().unwrap_or_default();
+        let market = parts.next().ok_or_else(invalid)?;
+        let instrument = parts
+            .next()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(invalid)?;
+        let _: Venue = Venue::deserialize(venue.into_deserializer())
+            .map_err(|_: serde::de::value::Error| invalid())?;
+        let _: MarketType = MarketType::deserialize(market.into_deserializer())
+            .map_err(|_: serde::de::value::Error| invalid())?;
+        if instrument.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        identities.push(symbol);
+    }
+    state
+        .catalog
+        .resolve_identities(&identities)
+        .await
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "unknown_symbol",
+                "至少一個 symbol 不在公開目錄。",
+            )
+        })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Availability {
+    Available,
+    Unavailable,
+    NotApplicable,
+    Fresh,
+    Stale,
+}
+
+#[derive(Serialize)]
+struct MarketRow<T> {
+    symbol: String,
+    status: Availability,
+    data: Option<T>,
+}
+
+#[derive(Serialize)]
+struct Batch<T> {
+    items: Vec<MarketRow<T>>,
+}
+
+async fn specs(
+    State(state): State<CoreReadState>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Batch<InstrumentMetadata>>, ApiError> {
+    let entries = symbols(&state, raw.as_deref()).await?;
+    let mut items = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let symbol = entry.identity();
+        let data = state
+            .market_store
+            .instrument(&symbol)
+            .await
+            .map(Arc::unwrap_or_clone);
+        let status = if data.is_some() {
+            Availability::Available
+        } else {
+            Availability::Unavailable
+        };
+        items.push(MarketRow {
+            symbol,
+            status,
+            data,
+        });
+    }
+    Ok(Json(Batch { items }))
+}
+
+#[derive(Serialize)]
+struct Funding {
+    #[serde(with = "rust_decimal::serde::str")]
+    rate: Decimal,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    interval_ns: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    next_settlement_ns: Option<Decimal>,
+    observed_at_ns: i64,
+}
+
+async fn funding(
+    State(state): State<CoreReadState>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Batch<Funding>>, ApiError> {
+    let entries = symbols(&state, raw.as_deref()).await?;
+    let pairs = entries.iter().map(PairCatalogEntry::pair_id).collect();
+    let snapshots = state.ticks.market_snapshots(&pairs).await;
+    let items = entries
+        .into_iter()
+        .map(|entry| {
+            let data = snapshots.get(&entry.pair_id()).and_then(|snapshot| {
+                let rate = snapshot.latest(TickType::FundingRateNext)?;
+                let value = |kind| snapshot.latest(kind).map(|field| field.value.value());
+                Some(Funding {
+                    rate: rate.value.value(),
+                    interval_ns: value(TickType::SettleInterval),
+                    next_settlement_ns: value(TickType::SettleTimeNext),
+                    observed_at_ns: rate.time_ns,
+                })
+            });
+            let status = if data.is_some() {
+                Availability::Available
+            } else if matches!(entry.kind(), PairMarketKind::Spot | PairMarketKind::Margin) {
+                Availability::NotApplicable
+            } else {
+                Availability::Unavailable
+            };
+            MarketRow {
+                symbol: entry.identity(),
+                status,
+                data,
+            }
+        })
+        .collect();
+    Ok(Json(Batch { items }))
+}
+
+#[derive(Serialize)]
+struct Bbo {
+    #[serde(with = "rust_decimal::serde::str")]
+    bid_price: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    bid_size: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    ask_price: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    ask_size: Decimal,
+    source_at_ns: i64,
+    source_sequence: Option<u64>,
+    received_at_ns: i64,
+}
+
+async fn snapshot(
+    State(state): State<CoreReadState>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Batch<Bbo>>, ApiError> {
+    let entries = symbols(&state, raw.as_deref()).await?;
+    let ids: Vec<_> = entries.iter().map(PairCatalogEntry::pair_id).collect();
+    let quotes = state.ticks.latest_bbos(&ids).await;
+    let now_ns = unix_timestamp_ns().map_err(ApiError::internal)?;
+    let items = entries
+        .into_iter()
+        .zip(quotes)
+        .map(|(entry, quote)| {
+            let status = match quote {
+                Some(bbo) if bbo.is_fresh_at(now_ns) => Availability::Fresh,
+                Some(_) => Availability::Stale,
+                None => Availability::Unavailable,
+            };
+            let data = quote.map(|bbo| Bbo {
+                bid_price: bbo.bid_price,
+                bid_size: bbo.bid_size,
+                ask_price: bbo.ask_price,
+                ask_size: bbo.ask_size,
+                source_at_ns: bbo.source_at_ns,
+                source_sequence: bbo.source_sequence,
+                received_at_ns: bbo.received_at_ns,
+            });
+            MarketRow {
+                symbol: entry.identity(),
+                status,
+                data,
+            }
+        })
+        .collect();
+    Ok(Json(Batch { items }))
+}
+
+#[cfg(test)]
+#[path = "core_v0_tests.rs"]
+mod tests;

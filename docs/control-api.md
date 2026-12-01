@@ -1,5 +1,26 @@
 # 控制檯 API 接入契約
 
+## Core v0 只讀 REST
+
+所有端點使用 `/api/core/v0` 前綴及 `Authorization: Bearer <token>`。缺少有效令牌回傳 401，缺少端點所需 scope 回傳 403。
+
+| GET 路徑 | Scope | 資料 |
+|---|---|---|
+| `/catalog?venue=&market_type=&q=&cursor=&limit=` | `read:catalog` | 公開品種、資產、組鍵、`symbol` 和交易狀態 |
+| `/catalog/groups?q=&cursor=&limit=` | `read:catalog` | 按 `(underlying, name)` 分組的目錄成員 |
+| `/markets/specs?symbol=…` | `read:catalog` | 價格及數量步進、最小委託和現有公開產品規格 |
+| `/markets/funding?symbol=…` | `read:markets` | 最新費率、週期、下次結算和費率觀測時間 |
+| `/markets/snapshot?symbol=…` | `read:markets` | 最新完整 BBO、來源時間和序號、接收時間及新鮮度 |
+
+目錄回傳 `{version,total,items,cursor}`，預設每頁 50 筆並限制在 1–200 筆。下一頁沿用原查詢條件及回傳的 `cursor`，值為 `null` 時已達末頁。分組的 `total` 和頁大小按成員列計算，同組可跨頁。尚無產品元資料時，目錄的 `trading_status` 為 `null`。
+
+批次端點接受 1–64 個重複的 `symbol=venue:market_type:instrument` 參數，保留請求順序。原生品種可以包含冒號，品種身份須與目錄中的 `symbol` 完全一致。格式錯誤回傳 400，任何品種不在公開目錄時整批回傳 404。成功回傳 `{items:[{symbol,status,data}]}`。交易數值用十進制字串，時間單位為納秒。
+
+- 規格與資金費已有資料時為 `available`，冷啓動或缺少資料時為 `unavailable`。已知無資金費的現貨及槓桿現貨回傳 `not_applicable`。費率已到達而週期或下次結算未到達時，相應欄位為 `null`。
+- BBO 按接收時間和現有 2 秒窗口判定 `fresh` 或 `stale`，兩者均攜帶同幀的四個價格及數量欄位和來源時間。來源序號缺失時為 `null`。無有效完整 BBO 時為 `unavailable`；所有不可用狀態的 `data` 均為 `null`。
+
+查詢直接使用 Core 的公開目錄、參考資料和行情內存快照，訂閱集合在請求前後保持一致。未訂閱品種可出現在目錄中，其行情及規格是否可讀取決於 Store 目前是否已有資料。
+
 ## 全賬戶開發清理
 
 - `GET /api/v1/trading-reset`：返回 `phase`（`idle/running/failed/restarting/completed`）、`message` 和逐產品 `results[{account,market,message,succeeded}]`。不返回賬戶憑據。

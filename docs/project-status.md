@@ -1,6 +1,8 @@
 # 項目狀態
 
-P2a 已實作只讀訪問令牌簽發、列表和撤銷。Workbench 和既有設定面板支援選擇並顯示 `read:catalog` 和 `read:markets`；控制路由拒絕 Bearer，Core v0 鑑權待接入正式路由。SQLite 直接使用新建表定義。見[安全邊界](./security.md#只讀訪問令牌)。
+P2b 已接入 Core v0 的目錄、分組、規格、資金費與 BBO 快照五個只讀 REST 端點。端點按 P2a scope 鑑權，批次品種以公開目錄校驗，查詢只讀既有 Store。行情租約與 WebSocket 留待 P2c。見 [Core v0 REST 契約](./control-api.md#core-v0-只讀-rest)。
+
+P2a 已實作只讀訪問令牌簽發、列表和撤銷。Workbench 和既有設定面板支援選擇並顯示 `read:catalog` 和 `read:markets`；控制路由拒絕 Bearer。SQLite 直接使用新建表定義。見[安全邊界](./security.md#只讀訪問令牌)。
 
 進階機會 K 線移到右列（2026-11-24，dev）：按上游 Memory Gap Monitor 的三列佈局，單組頁改爲左列配對榜 + 相對組內強弱、中列偏離走勢 / 超閾值記錄 / 回歸時間 / 關係有效性（佔 2 份寬度）、右列兩腿 K 線；窄屏單列時偏離走勢排在 K 線前面。只調換位置與列寬，計算與交互未變。驗證：本地模擬後端下用 Playwright 在 1280×800 與 1680×950 檢查三列位置、頁面無滾動、無腳本錯誤。
 
