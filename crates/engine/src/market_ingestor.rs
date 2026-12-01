@@ -3,9 +3,11 @@
 //! 本模块接收 Adapter Consumer 已归一化的单帧行情，输出已提交的可选 `MarketUpdate`，并在提交后
 //! 发布普通合并通知及按需逐帧流；队列消费、协议解析、订阅管理、TTL 读取和策略求值不属于本模块。
 
+use crate::latency_metrics::{Counter, Metric, count, record_duration};
 use crate::{MarketChangeHub, MarketUpdate, TickStore};
 use arb_domain::MarketFrame;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Application service that commits a normalized frame before publishing its wake-up signal.
 ///
@@ -24,7 +26,35 @@ impl MarketIngestor {
 
     /// Applies one frame and publishes both notification forms only after the store write completes.
     pub async fn handle(&self, frame: MarketFrame) -> Option<MarketUpdate> {
-        let update = self.store.apply(frame).await?;
+        self.handle_dequeued(frame, Instant::now(), false).await
+    }
+
+    pub(crate) async fn handle_dequeued(
+        &self,
+        frame: MarketFrame,
+        dequeued_at: Instant,
+        derived: bool,
+    ) -> Option<MarketUpdate> {
+        let group = frame.pair_id.0;
+        let (attempt, inactive, metric) = if derived {
+            (
+                Counter::DerivedAttempts,
+                Counter::DerivedInactive,
+                Metric::DerivedDequeueToWrite,
+            )
+        } else {
+            (
+                Counter::NativeAttempts,
+                Counter::NativeInactive,
+                Metric::DequeueToWrite,
+            )
+        };
+        count(group, attempt);
+        let Some(update) = self.store.apply(frame).await else {
+            count(group, inactive);
+            return None;
+        };
+        record_duration(group, metric, dequeued_at.elapsed());
         let _registered = self.changes.publish_frame(update, frame).await;
         Some(update)
     }

@@ -26,6 +26,7 @@ mod futures_ratio;
 pub mod hedging_runtime;
 mod hedging_strategy;
 mod instrument_status_runtime;
+mod latency_metrics;
 mod ledger;
 mod market_change;
 mod market_frame_consumer;
@@ -123,6 +124,7 @@ pub use hedging_strategy::{
     spread_opening_capacity, spread_order_batch, spread_quantity_range, strategist_steps,
 };
 pub use instrument_status_runtime::InstrumentStatusRuntime;
+pub use latency_metrics::{LatencyDistribution, LatencySnapshot, latency_snapshot};
 pub use ledger::{BackfillReport, LedgerService, LedgerServiceError};
 pub use market_change::{CommittedMarketFrame, MarketChangeHub, MarketUpdate};
 pub use market_frame_consumer::consume_ticks;

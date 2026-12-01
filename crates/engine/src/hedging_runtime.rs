@@ -1350,7 +1350,13 @@ impl HedgingStrategyWorker {
     async fn run(self, shutdown: CancellationToken) -> Result<()> {
         let mut backoff = WorkerBackoff::default();
         loop {
-            let result = Box::pin(self.run_session(&shutdown, &mut backoff)).await;
+            let result = Box::pin(self.run_session(
+                &shutdown,
+                &mut backoff,
+                #[cfg(test)]
+                None,
+            ))
+            .await;
             if shutdown.is_cancelled() {
                 return Ok(());
             }
@@ -1367,10 +1373,37 @@ impl HedgingStrategyWorker {
         }
     }
 
+    #[allow(clippy::large_futures)] // run_session already boxes the whole evaluation.
+    async fn evaluate_measured_tick(
+        &self,
+        last_input_revision: &mut Option<HedgingInputRevision>,
+        tick_log: &mut TickLogState,
+        group: u64,
+        wake: Option<std::time::Instant>,
+    ) -> Result<()> {
+        use crate::latency_metrics::{Counter, ROUND, RoundSamples, count};
+        count(
+            group,
+            if wake.is_some() {
+                Counter::WakeRounds
+            } else {
+                Counter::StartupRounds
+            },
+        );
+        ROUND
+            .scope(RoundSamples::new(group, wake), async {
+                let result = self.evaluate_tick(last_input_revision, tick_log).await;
+                ROUND.with(RoundSamples::finish);
+                result
+            })
+            .await
+    }
+
     async fn run_session(
         &self,
         shutdown: &CancellationToken,
         backoff: &mut WorkerBackoff,
+        #[cfg(test)] ready: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<()> {
         let record = self.runtime_state.record.read().await.clone();
         let mut long_updates = self
@@ -1386,8 +1419,17 @@ impl HedgingStrategyWorker {
         let mut last_input_revision = None;
         let mut tick_log = TickLogState::default();
         // 启动后把当前最新行情视作第一份 Tick；后续只有两腿行情提交才会进入正常交易路径。
-        Box::pin(self.evaluate_tick(&mut last_input_revision, &mut tick_log)).await?;
+        let group = hedging_pair_id(&record.state.hedging.long).0
+            ^ hedging_pair_id(&record.state.hedging.short)
+                .0
+                .rotate_right(17);
+        Box::pin(self.evaluate_measured_tick(&mut last_input_revision, &mut tick_log, group, None))
+            .await?;
         backoff.reset();
+        #[cfg(test)]
+        if let Some(ready) = ready {
+            let _ = ready.send(());
+        }
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => return Ok(()),
@@ -1399,7 +1441,14 @@ impl HedgingStrategyWorker {
                 }
             }
             // 同一个 Worker 串行消费两腿 Tick；账户变化只由持锁补仓器消费，不能触发新开仓。
-            Box::pin(self.evaluate_tick(&mut last_input_revision, &mut tick_log)).await?;
+            let wake = std::time::Instant::now();
+            Box::pin(self.evaluate_measured_tick(
+                &mut last_input_revision,
+                &mut tick_log,
+                group,
+                Some(wake),
+            ))
+            .await?;
             backoff.reset();
         }
     }
@@ -1651,6 +1700,7 @@ impl HedgingStrategyWorker {
 impl HedgingStrategyWorker {
     #[allow(clippy::too_many_lines)] // Keep the final fact recheck adjacent to BBO and port resolution.
     async fn execute_target(&self, record: HedgingRecord) -> Result<HedgingTickObservation> {
+        let clock_sample = std::time::Instant::now();
         let now_ns = unix_timestamp_ns()?;
         {
             let mut card = self.runtime_state.card.lock().await;
@@ -1699,27 +1749,41 @@ impl HedgingStrategyWorker {
             }
         };
         {
+            let snapshot_ns = now_ns.saturating_add(
+                i64::try_from(clock_sample.elapsed().as_nanos()).unwrap_or(i64::MAX),
+            );
             let timestamps = [
                 quotes.first.source_at_ns / 1_000_000,
                 quotes.second.source_at_ns / 1_000_000,
             ];
             let mut card = self.runtime_state.card.lock().await;
             card.books.observe(timestamps);
-            let corrected_now = now_ns / 1_000_000
-                + self
-                    .runtime_hedgings
-                    .clock_offset_ms
-                    .load(Ordering::Relaxed);
+            let clock_offset_ms = self
+                .runtime_hedgings
+                .clock_offset_ms
+                .load(Ordering::Relaxed);
+            let corrected_now = now_ns / 1_000_000 + clock_offset_ms;
             let slow_venue = [
                 record.state.hedging.long.venue,
                 record.state.hedging.short.venue,
             ]
             .into_iter()
             .any(|venue| venue_execution_policy(venue).slow_book_freshness);
-            if !card
-                .books
-                .accepts(timestamps, corrected_now, record.execution.mode, slow_venue)
-            {
+            let accepted =
+                card.books
+                    .accepts(timestamps, corrected_now, record.execution.mode, slow_venue);
+            let source_now = snapshot_ns.saturating_add(clock_offset_ms.saturating_mul(1_000_000));
+            let age = |now: i64, at| {
+                now.checked_sub(at)
+                    .and_then(|value| u64::try_from(value).ok())
+            };
+            let books = [quotes.first, quotes.second];
+            crate::latency_metrics::save_freshness(crate::latency_metrics::Freshness {
+                receipt: books.map(|book| age(snapshot_ns, book.received_at_ns)),
+                source: books.map(|book| age(source_now, book.source_at_ns)),
+                rejected: !accepted,
+            });
+            if !accepted {
                 return Ok(HedgingTickObservation::BatchIdle {
                     reason: "card-book-freshness",
                 });
@@ -4442,7 +4506,10 @@ mod tests {
         state: &adapter_sqlite::SqlitePersistenceAdapter,
         id: &str,
     ) -> SharedRuntimeHedging {
-        let record = state.load_hedging(id).await.unwrap().unwrap();
+        paper_runtime_state(state.load_hedging(id).await.unwrap().unwrap())
+    }
+
+    fn paper_runtime_state(record: HedgingRecord) -> SharedRuntimeHedging {
         validate_runtime_strategy(&record).unwrap();
         Arc::new(RuntimeHedgingState {
             record: Arc::new(RwLock::new(record)),
@@ -4900,59 +4967,90 @@ mod tests {
         }
     }
 
+    mod latency_benchmark;
+
+    struct PaperMarket {
+        ticks: Arc<TickStore>,
+        changes: Arc<MarketChangeHub>,
+        sender: mpsc::Sender<MarketFrame>,
+        queue_full: AtomicU64,
+    }
+
+    impl PaperMarket {
+        async fn send(&self, frame: MarketFrame) {
+            match self.sender.try_send(frame) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(frame)) => {
+                    self.queue_full.fetch_add(1, Ordering::Relaxed);
+                    self.sender.send(frame).await.unwrap();
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => panic!("paper consumer closed"),
+            }
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     async fn run_tick_to_trade_paper_sample(
-        state: Arc<adapter_sqlite::SqlitePersistenceAdapter>,
+        state: Option<&adapter_sqlite::SqlitePersistenceAdapter>,
         sample: usize,
+        instruments: (&str, &str),
+        market: Option<&PaperMarket>,
     ) -> (Duration, Duration) {
-        let long = leg(Venue::Okx, MarketType::Swap, "BTC-USDT-SWAP", "paper-okx");
+        let long = leg(Venue::Okx, MarketType::Swap, instruments.0, "paper-okx");
         let short = leg(
             Venue::Binance,
             MarketType::UsdmFutures,
-            "BTCUSDT",
+            instruments.1,
             "paper-binance",
         );
         let hedging_id = format!("paper-tick-to-trade-{sample}");
-        state
-            .insert_hedging(HedgingRecord {
-                state: StoredHedging {
-                    hedging: arb_domain::Hedging {
-                        id: hedging_id.clone(),
-                        long: long.clone(),
-                        short: short.clone(),
-                        scale: Decimal::ONE,
-                        quantity: Decimal::ZERO,
-                        status: HedgingStatus::Running,
-                        strategy: SPREAD_THRESHOLD_POSITION_STRATEGY_ID.into(),
-                        params: vec![
-                            Some(Decimal::from(100_u32)),
-                            Some(Decimal::from(-1000)),
-                            Some(Decimal::from(-2000)),
-                        ],
-                        position_ladder: None,
-                        created_at_ns: i64::try_from(sample + 1).unwrap(),
-                    },
-                    display_name: hedging_id.clone(),
-                    keyword: hedging_id.clone(),
-                    written_notional: None,
+        let record = HedgingRecord {
+            state: StoredHedging {
+                hedging: arb_domain::Hedging {
+                    id: hedging_id.clone(),
+                    long: long.clone(),
+                    short: short.clone(),
+                    scale: Decimal::ONE,
+                    quantity: Decimal::ZERO,
+                    status: HedgingStatus::Running,
+                    strategy: SPREAD_THRESHOLD_POSITION_STRATEGY_ID.into(),
+                    params: vec![
+                        Some(Decimal::from(100_u32)),
+                        Some(Decimal::from(-1000)),
+                        Some(Decimal::from(-2000)),
+                    ],
+                    position_ladder: None,
+                    created_at_ns: i64::try_from(sample + 1).unwrap(),
                 },
-                execution: HedgingExecutionSettings {
-                    mode: arb_domain::TradingMode::Boost,
-                    notional: Some(arb_domain::HedgingNotionalExecutionSettings {
-                        max_position_notional: Decimal::from(100),
-                    }),
-                    ..HedgingExecutionSettings::default()
-                },
-            })
-            .await
-            .unwrap();
-        let runtime_state = test_runtime_state(state.as_ref(), &hedging_id).await;
+                display_name: hedging_id.clone(),
+                keyword: hedging_id.clone(),
+                written_notional: None,
+            },
+            execution: HedgingExecutionSettings {
+                mode: arb_domain::TradingMode::Boost,
+                notional: Some(arb_domain::HedgingNotionalExecutionSettings {
+                    max_position_notional: Decimal::from(100),
+                }),
+                ..HedgingExecutionSettings::default()
+            },
+        };
+        let runtime_state = if let Some(state) = state {
+            state.insert_hedging(record).await.unwrap();
+            test_runtime_state(state, &hedging_id).await
+        } else {
+            paper_runtime_state(record)
+        };
 
-        let pair_ids = HashSet::from([hedging_pair_id(&long), hedging_pair_id(&short)]);
-        let ticks = Arc::new(TickStore::new());
-        ticks.reset(pair_ids.clone()).await;
-        let changes = Arc::new(MarketChangeHub::new());
-        changes.reset(pair_ids).await;
+        let (ticks, changes) = if let Some(market) = market {
+            (market.ticks.clone(), market.changes.clone())
+        } else {
+            let pair_ids = HashSet::from([hedging_pair_id(&long), hedging_pair_id(&short)]);
+            let ticks = Arc::new(TickStore::new());
+            ticks.reset(pair_ids.clone()).await;
+            let changes = Arc::new(MarketChangeHub::new());
+            changes.reset(pair_ids).await;
+            (ticks, changes)
+        };
         let markets = Arc::new(MarketStore::new());
         markets
             .reset(HashSet::from([hedging_pair(&long), hedging_pair(&short)]))
@@ -4979,6 +5077,18 @@ mod tests {
             submissions: submission_sender,
         });
         let execution = Arc::new(AccountExecutionRegistry::default());
+        let measured = |port: Arc<dyn OrderExecutionPort>| {
+            let latest = Arc::default();
+            (
+                crate::account_execution_registry::MeasuredOrderExecution::wrap(
+                    port,
+                    Arc::clone(&latest),
+                ),
+                latest,
+            )
+        };
+        let (long_execution, long_latency) = measured(long_port.clone());
+        let (short_execution, short_latency) = measured(short_port.clone());
         execution
             .register(
                 AccountScope {
@@ -4987,9 +5097,9 @@ mod tests {
                 },
                 long.market_type,
                 AccountExecutionPorts {
-                    order_latency: Arc::default(),
-                    preparation: long_port.clone(),
-                    execution: long_port,
+                    order_latency: long_latency,
+                    preparation: long_port,
+                    execution: long_execution,
                     recovery: None,
                     supervisor: None,
                     history: None,
@@ -5007,9 +5117,9 @@ mod tests {
                 },
                 short.market_type,
                 AccountExecutionPorts {
-                    order_latency: Arc::default(),
-                    preparation: short_port.clone(),
-                    execution: short_port,
+                    order_latency: short_latency,
+                    preparation: short_port,
+                    execution: short_execution,
                     recovery: None,
                     supervisor: None,
                     history: None,
@@ -5038,22 +5148,59 @@ mod tests {
         };
         let ingestor = MarketIngestor::new(ticks, changes);
         let now_ns = unix_timestamp_ns().unwrap();
-        ingestor.handle(frame(&long, 100, now_ns)).await.unwrap();
-        ingestor
-            .handle(bbo_frame(&long, 100, now_ns))
-            .await
+        let prime = [
+            frame(&long, 100, now_ns),
+            bbo_frame(&long, 100, now_ns),
+            frame(&short, 100, now_ns),
+        ];
+        if let Some(market) = market {
+            let short_pair = hedging_pair_id(&short);
+            let mut primed = market.changes.subscribe(short_pair).await.unwrap();
+            let before = primed.borrow_and_update().frame_version();
+            for frame in prime {
+                market.send(frame).await;
+            }
+            // Invalidate last round's short BBO before startup evaluation by updating one field.
+            let incomplete = MarketFrame::new(
+                short_pair,
+                None,
+                now_ns,
+                0,
+                [(TickType::BidPrice, Decimal::from(100))],
+            )
             .unwrap();
-        ingestor.handle(frame(&short, 100, now_ns)).await.unwrap();
-        let task = tokio::spawn(worker.run(shutdown.clone()));
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
+            market.send(incomplete).await;
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                primed.wait_for(|update| update.frame_version() == before + 2),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        } else {
+            for frame in prime {
+                ingestor.handle(frame).await.unwrap();
+            }
         }
+        let (ready, watch_ready) = tokio::sync::oneshot::channel();
+        let worker_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            worker
+                .run_session(&worker_shutdown, &mut WorkerBackoff::default(), Some(ready))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), watch_ready)
+            .await
+            .unwrap()
+            .unwrap();
 
         let started_at = Instant::now();
-        ingestor
-            .handle(bbo_frame(&short, 100, now_ns))
-            .await
-            .unwrap();
+        let trigger = bbo_frame(&short, 100, now_ns);
+        if let Some(market) = market {
+            market.send(trigger).await;
+        } else {
+            ingestor.handle(trigger).await.unwrap();
+        }
         let first = tokio::time::timeout(Duration::from_secs(2), submission_receiver.recv())
             .await
             .unwrap()
@@ -5068,11 +5215,11 @@ mod tests {
         for submission in [&first, &second] {
             match submission.label {
                 "long" => {
-                    assert_eq!(submission.order.instrument, "BTC-USDT-SWAP");
+                    assert_eq!(submission.order.instrument, instruments.0);
                     assert_eq!(submission.order.side, OrderSide::Buy);
                 }
                 "short" => {
-                    assert_eq!(submission.order.instrument, "BTCUSDT");
+                    assert_eq!(submission.order.instrument, instruments.1);
                     assert_eq!(submission.order.side, OrderSide::Sell);
                 }
                 _ => unreachable!(),
@@ -5089,7 +5236,9 @@ mod tests {
 
         shutdown.cancel();
         task.await.unwrap().unwrap();
-        state.delete_hedging(&hedging_id).await.unwrap();
+        if let Some(state) = state {
+            state.delete_hedging(&hedging_id).await.unwrap();
+        }
         (first_trade, both_trades)
     }
 
@@ -5120,12 +5269,24 @@ mod tests {
 
         let state = test_state();
         for sample in 0..WARMUP_SAMPLES {
-            let _ = run_tick_to_trade_paper_sample(Arc::clone(&state), sample).await;
+            let _ = run_tick_to_trade_paper_sample(
+                Some(&state),
+                sample,
+                ("BTC-USDT-SWAP", "BTCUSDT"),
+                None,
+            )
+            .await;
         }
         let mut first_leg = Vec::with_capacity(MEASURED_SAMPLES);
         let mut both_legs = Vec::with_capacity(MEASURED_SAMPLES);
         for sample in WARMUP_SAMPLES..WARMUP_SAMPLES + MEASURED_SAMPLES {
-            let (first, both) = run_tick_to_trade_paper_sample(Arc::clone(&state), sample).await;
+            let (first, both) = run_tick_to_trade_paper_sample(
+                Some(&state),
+                sample,
+                ("BTC-USDT-SWAP", "BTCUSDT"),
+                None,
+            )
+            .await;
             first_leg.push(first.as_nanos());
             both_legs.push(both.as_nanos());
         }
