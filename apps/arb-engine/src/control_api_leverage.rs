@@ -103,7 +103,7 @@ pub(super) async fn leverage_limits(
                     ApiError::new(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "leverage_limits_unavailable",
-                        crate::account_runtime::account_runtime_error(&error.to_string()),
+                        arb_engine_core::account_runtime_error(&error.to_string()),
                     )
                 })?
                 .ok_or_else(unavailable)?
@@ -157,7 +157,7 @@ fn request_failed(leg: &HedgingLeg, error: OrderExecutionError) -> ApiError {
             ApiError::bad_request("leverage_unsupported", detail)
         }
         error => {
-            let reason = crate::account_runtime::account_runtime_error(&error.to_string());
+            let reason = arb_engine_core::account_runtime_error(&error.to_string());
             tracing::warn!(
                 venue = ?leg.venue,
                 market_type = ?leg.market_type,

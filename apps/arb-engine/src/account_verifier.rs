@@ -3,18 +3,17 @@
 //! 先从 `MarketStore` 采集产品范围，再构造端口并等待产品初始化。Supervisor 拥有长期任务、
 //! 取消和 join；恢复端口不进入实时执行 Registry，协议鉴权与账户诊断由 Adapter 负责。
 
-use crate::account_runtime::AccountExecutionPorts;
 use arb_domain::AccountWalletProfile;
 use arb_domain::{
     AccountInstrument, AccountInstrumentKey, AccountScope, AccountSnapshotRequest,
     InstrumentMetadata, MarketType, ReferenceData, Venue,
 };
-use arb_engine_core::MarketStore;
+use arb_engine_core::{AccountExecutionPorts, MarketStore};
 use arb_ports::account_repository::RuntimeAccount;
 pub(crate) use arb_ports::venue_module::AccountWalletEquityKind;
 use arb_ports::{
-    AccountDataError, AccountEventStreamPort, AccountSnapshotPort,
-    venue_module::{AccountFactoryContext, AccountPorts, ExecutionContext, ExecutionPurpose},
+    AccountDataError, AccountPipelineFactory, AccountRuntimePorts,
+    venue_module::{AccountFactoryContext, ExecutionContext, ExecutionPorts, ExecutionPurpose},
 };
 use rust_decimal::Decimal;
 use std::sync::Arc;
@@ -174,26 +173,6 @@ pub(crate) struct AccountVerifier {
     market_store: Arc<MarketStore>,
 }
 
-/// 一个产品运行时所需的快照请求，以及共享同一 Adapter 的两个出站端口。
-pub(crate) struct AccountRuntimePorts {
-    /// 仅覆盖当前产品的账户身份和 Instrument 请求。
-    pub(crate) request: AccountSnapshotRequest,
-    /// 初始快照与后续周期性 REST 对账端口。
-    pub(crate) snapshot_port: Arc<dyn AccountSnapshotPort>,
-    /// 私有账户事件流端口。
-    pub(crate) stream_port: Arc<dyn AccountEventStreamPort>,
-}
-
-impl AccountRuntimePorts {
-    fn from_ports(request: AccountSnapshotRequest, ports: AccountPorts) -> Self {
-        Self {
-            request,
-            snapshot_port: ports.snapshot,
-            stream_port: ports.stream,
-        }
-    }
-}
-
 impl AccountVerifier {
     /// 创建绑定 `MarketStore` 的验证器；后者提供产品级账户快照范围。
     pub(crate) const fn new(market_store: Arc<MarketStore>) -> Self {
@@ -225,62 +204,6 @@ impl AccountVerifier {
             .await
     }
 
-    pub(crate) async fn market_metadata_ready(&self, account: &RuntimeAccount) -> bool {
-        if crate::venue_registry::product_module(account.venue, account.market_type).is_some_and(
-            arb_ports::venue_module::ProductModule::account_startup_without_public_metadata,
-        ) {
-            return true;
-        }
-        self.market_store
-            .snapshot()
-            .await
-            .into_values()
-            .any(|event| {
-                matches!(
-                    event.as_ref(),
-                    ReferenceData::Instrument(metadata)
-                        if metadata.venue == account.venue
-                            && metadata.market_type == account.market_type
-                )
-            })
-    }
-
-    pub(crate) async fn build_runtime(
-        &self,
-        account: &RuntimeAccount,
-    ) -> Result<AccountRuntimePorts, AccountDataError> {
-        let Some(product) =
-            crate::venue_registry::product_module(account.venue, account.market_type)
-        else {
-            return unsupported(account);
-        };
-        let (request, metadata) = self.runtime_context(account).await;
-        let ports = product
-            .account(
-                &registered_credentials(account),
-                account_factory_context(account, &metadata),
-            )
-            .await?;
-        match ports {
-            Some(ports) => Ok(AccountRuntimePorts::from_ports(request, ports)),
-            None => unsupported(account),
-        }
-    }
-
-    /// 返回账户 Supervisor 用于检测动态范围变化的 Instrument 集合。
-    pub(crate) async fn runtime_instruments(
-        &self,
-        account: &RuntimeAccount,
-    ) -> Result<Vec<AccountInstrument>, AccountDataError> {
-        let (request, metadata) = self.runtime_context(account).await;
-        if let Some(product) =
-            crate::venue_registry::product_module(account.venue, account.market_type)
-        {
-            product.validate_account_metadata(&metadata)?;
-        }
-        Ok(request.instruments)
-    }
-
     /// Builds and initializes the account-bound order product for the supervisor's exact scope.
     /// Hedge-mode validation must finish before the caller can publish these execution ports;
     /// routes without an implementation return `None`, never a substitute product adapter.
@@ -289,7 +212,10 @@ impl AccountVerifier {
         account: &RuntimeAccount,
         instruments: &[String],
     ) -> Result<Option<AccountExecutionPorts>, AccountDataError> {
-        self.build_order_ports(account, instruments, false).await
+        Ok(self
+            .build_trading_execution(account, instruments)
+            .await?
+            .map(|ports| AccountExecutionPorts::for_account(ports, account)))
     }
 
     /// Recovery clients never enter the live execution registry. A flat account can query/cancel
@@ -299,27 +225,25 @@ impl AccountVerifier {
         account: &RuntimeAccount,
         instruments: &[String],
     ) -> Result<Option<AccountExecutionPorts>, AccountDataError> {
-        self.build_order_ports(account, instruments, true).await
+        Ok(self
+            .build_order_ports(account, instruments, ExecutionPurpose::Recovery)
+            .await?
+            .map(|ports| AccountExecutionPorts::for_account(ports, account)))
     }
 
     async fn build_order_ports(
         &self,
         account: &RuntimeAccount,
         instruments: &[String],
-        recovery_only: bool,
-    ) -> Result<Option<AccountExecutionPorts>, AccountDataError> {
+        purpose: ExecutionPurpose,
+    ) -> Result<Option<ExecutionPorts>, AccountDataError> {
         let Some(product) =
             crate::venue_registry::product_module(account.venue, account.market_type)
         else {
             return Ok(None);
         };
         let metadata = self.product_metadata(account).await;
-        let purpose = if recovery_only {
-            ExecutionPurpose::Recovery
-        } else {
-            ExecutionPurpose::Trading
-        };
-        Ok(product
+        product
             .execution(
                 &registered_credentials(account),
                 ExecutionContext {
@@ -328,17 +252,7 @@ impl AccountVerifier {
                     purpose,
                 },
             )
-            .await?
-            .map(|ports| {
-                let mut ports = AccountExecutionPorts::from_ports(ports);
-                ports.opening_balance_policy =
-                    crate::account_runtime::OpeningBalancePolicy::for_route(
-                        account.venue,
-                        account.market_type,
-                        account.wallet_profile,
-                    );
-                ports
-            }))
+            .await
     }
 
     async fn product_metadata(&self, account: &RuntimeAccount) -> Vec<InstrumentMetadata> {
@@ -384,6 +298,74 @@ impl AccountVerifier {
             },
             metadata,
         )
+    }
+}
+
+#[async_trait::async_trait]
+impl AccountPipelineFactory for AccountVerifier {
+    async fn market_metadata_ready(&self, account: &RuntimeAccount) -> bool {
+        if crate::venue_registry::product_module(account.venue, account.market_type).is_some_and(
+            arb_ports::venue_module::ProductModule::account_startup_without_public_metadata,
+        ) {
+            return true;
+        }
+        self.market_store
+            .snapshot()
+            .await
+            .into_values()
+            .any(|event| {
+                matches!(
+                    event.as_ref(),
+                    ReferenceData::Instrument(metadata)
+                        if metadata.venue == account.venue
+                            && metadata.market_type == account.market_type
+                )
+            })
+    }
+
+    async fn build_runtime(
+        &self,
+        account: &RuntimeAccount,
+    ) -> Result<AccountRuntimePorts, AccountDataError> {
+        let Some(product) =
+            crate::venue_registry::product_module(account.venue, account.market_type)
+        else {
+            return unsupported(account);
+        };
+        let (request, metadata) = self.runtime_context(account).await;
+        let ports = product
+            .account(
+                &registered_credentials(account),
+                account_factory_context(account, &metadata),
+            )
+            .await?;
+        match ports {
+            Some(ports) => Ok(AccountRuntimePorts { request, ports }),
+            None => unsupported(account),
+        }
+    }
+
+    /// 返回账户 Supervisor 用于检测动态范围变化的 Instrument 集合。
+    async fn runtime_instruments(
+        &self,
+        account: &RuntimeAccount,
+    ) -> Result<Vec<AccountInstrument>, AccountDataError> {
+        let (request, metadata) = self.runtime_context(account).await;
+        if let Some(product) =
+            crate::venue_registry::product_module(account.venue, account.market_type)
+        {
+            product.validate_account_metadata(&metadata)?;
+        }
+        Ok(request.instruments)
+    }
+
+    async fn build_trading_execution(
+        &self,
+        account: &RuntimeAccount,
+        instruments: &[String],
+    ) -> Result<Option<ExecutionPorts>, AccountDataError> {
+        self.build_order_ports(account, instruments, ExecutionPurpose::Trading)
+            .await
     }
 }
 
@@ -574,6 +556,16 @@ mod tests {
             },
         };
         assert!(!verifier.market_metadata_ready(&account).await);
+
+        account.venue = Venue::Bybit;
+        account.market_type = MarketType::Futures;
+        assert!(
+            verifier
+                .runtime_instruments(&account)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         account.venue = Venue::Binance;
         account.market_type = MarketType::UsdmFutures;

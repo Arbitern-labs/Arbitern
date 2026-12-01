@@ -16,7 +16,7 @@ Private WS/REST ─→ AccountSupervisor ─→ AccountMirror ─→ Ledger/Epis
                      RepairCoordinator (333ms query / forced-fill compensation / explicit reduce)
 ```
 
-Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴異步 I/O 或交易所。Ports 表達快照、私有流、歷史和執行能力。Engine 負責行情狀態、策略數學、數量和方向、訂單身份及純內存收斂。Adapters 只處理外部協議、認證、簽名、原生單位和產品生命週期。Apps 負責裝配、Supervisor、配置和停機 join。
+Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴異步 I/O 或交易所。Ports 表達快照、私有流、歷史和執行能力。Engine 負責行情狀態、賬戶監督、策略數學、數量和方向、訂單身份及純內存收斂。Adapters 只處理外部協議、認證、簽名、原生單位和連接生命週期。Apps 負責裝配、配置、進程級取消和停機 join。
 
 ## Venue 與產品構造
 
@@ -41,6 +41,11 @@ Engine 目錄 Worker 經 `SubscriptionCoordinator` 替換 watched 範圍，經 `
 控制面透過 `AuthPort` 讀寫 TOTP 與會話狀態，透過 `AccountRepositoryPort` 讀寫邏輯賬戶資料。
 啓動恢復也使用賬戶 Port 取得已保存的產品配置與憑據。Apps 裝配解析控制目錄，並使用既有
 `auth.json` 與加密 `accounts.json` 實作；HTTP 狀態碼、會話 Cookie 與錯誤文案由控制 API 處理。
+
+Apps 注入由 `AccountVerifier` 實作的 `AccountPipelineFactory`，提供產品元數據就緒判斷、
+已驗證的受管範圍及初始化完成的賬戶和執行端口。Engine 按啓用產品啓動 Supervisor，
+經注入的 `AccountEventStreamPort` 運行私有流並傳遞取消令牌。首份成功快照後才向內存執行
+Registry 註冊精確的賬戶與產品路由。範圍變更時先停止舊 Supervisor 並撤銷路由，再重建。
 
 ## 正常 Tick
 
@@ -67,7 +72,7 @@ Apps 注入共享 Store、既有 Ports 和取消訊號，持有任務句柄並�
 先啓動，Reconciler 在執行註冊表就緒後加入。價差歷史和匯率任務由控制面運行時持有，
 品種狀態巡檢及 Episode 由 Application 持有。
 
-賬戶和行情管線由 Apps 統一啓動、取消和 join；停止順序先停止正常 Worker、333ms 修復器和賬戶寫入者，再等待 Future 返回。顯式「全部平倉並重置」讀取所有已配置賬戶產品的完整掛單、倉位和餘額，使用一次性 reduce-only 用例；只有全量成功並且寫入者退出後才清除本地交易狀態重啓，配置保留、策略停用。普通交易不使用該維護例外。
+Apps 啓動賬戶系統與行情管線，並持有進程級取消訊號和退出句柄。停機時停止並等待正常 Worker 和 333ms 修復器退出；賬戶系統等待產品任務退出後取消事實消費者，讓它排空已入隊事實。顯式「全部平倉並重置」讀取所有已配置賬戶產品的完整掛單、倉位和餘額，使用一次性 reduce-only 用例；只有全量成功並且寫入者退出後才清除本地交易狀態重啓，配置保留、策略停用。普通交易不使用該維護例外。
 
 風險和止損配置通過控制面進入共享卡片狀態；Adapter 只提供統一風險事實，不決定訂單。
 

@@ -1,289 +1,41 @@
-//! 账户产品运行时、执行路由与账户事实队列的生命周期管理。
-//!
-//! 本模块把一个逻辑账户按启用的 `Venue + MarketType` 拆成独立 `AccountSupervisor`，
-//! 聚合运行状态，在受管 Instrument 范围变化时重建产品；先完成账户级校验及受管合约模式读取，
-//! 再启动 Supervisor，并在首次快照成功后注册执行 Port、记录最近一次真实下单调用耗时。
-//! 所有产品事实汇入共享 `AccountMirror`，再经有界队列持久化和投影。这里负责 fan-out、
-//! 执行路由注册/注销和优雅退出；交易所协议解析仍属于 Adapter，Episode 规则属于 Engine。
+//! 管理独立的账户产品 Supervisor、聚合状态和账户事实投影。
+//! 注册时等待元数据，经注入的工厂初始化产品，首份快照就绪后才注册执行路由。
+//! 停机先等待产品退出，再排空事实队列。产品选择和交易所协议由装配层和 Adapter 负责。
 
-use crate::account_verifier::{AccountRuntimePorts, AccountVerifier};
+use crate::{
+    AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, AccountRuntimeStatus,
+    AccountSupervisor, EpisodeProjector, ExchangeEventHub, LedgerService,
+};
 use anyhow::{Context, Result, ensure};
-use arb_domain::AccountWalletProfile;
-use arb_domain::{
-    AccountFact, AccountInstrument, AccountScope, MarketType, OrderAcknowledgement, SubmitOrder,
-    Venue,
-};
-use arb_engine_core::{
-    AccountMirror, AccountRuntimeStatus, AccountSupervisor, EpisodeProjector, ExchangeEventHub,
-    LedgerService,
-};
-use arb_ports::account_repository::{NewAccount, RuntimeAccount};
+use arb_domain::{AccountFact, AccountInstrument, AccountWalletProfile, MarketType, Venue};
 use arb_ports::{
-    ExecutionHistoryPort, ExecutionHistoryResolverPort, OrderExecutionError, OrderExecutionPort,
-    OrderPreparationPort, OrderRecoveryPort, PersistencePort,
+    AccountPipelineFactory, AccountRuntimePorts, PersistencePort,
+    account_repository::{NewAccount, RuntimeAccount},
 };
-use async_trait::async_trait;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Duration,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
-    sync::{RwLock, mpsc, watch},
+    sync::{RwLock, mpsc},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
 
 // 事实队列满时让生产方背压，避免账户事件在内存中无限堆积；退出时会先排空。
 const ACCOUNT_FACT_QUEUE_CAPACITY: usize = 1_024;
-// arbitern/arbitern 常规账户产品每 30 秒做一次 REST 全量对账；Hyperliquid 关键账户状态是 5 秒。
+// 常规账户产品每 30 秒做一次 REST 全量对账；Hyperliquid 关键账户状态是 5 秒。
 const DEFAULT_ACCOUNT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(30);
 const HYPERLIQUID_ACCOUNT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);
-const ACCOUNT_FRESHNESS_GRACE: Duration = Duration::from_secs(5);
 const ACCOUNT_PRODUCT_RETRY_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 // 衍生品账户必须等本产品的交易规则进入 MarketStore，避免用不完整的请求启动。
 const MARKET_METADATA_POLL_INTERVAL: Duration = Duration::from_millis(100);
 // MarketStore 的受管范围来自动态策略/监控；产品请求是静态快照，因此范围变化后重建。
 const ACCOUNT_SCOPE_POLL_INTERVAL: Duration = Duration::from_secs(1);
-
-#[derive(Debug, Clone, Hash, Eq, PartialEq)]
-struct ExecutionRoute {
-    account: AccountScope,
-    market_type: MarketType,
-}
-
-/// 一个账户产品 Adapter 暴露给 Engine 的下单准备、确认执行和历史能力。
-#[derive(Clone)]
-pub(crate) struct AccountExecutionPorts {
-    pub(crate) order_latency: Arc<Mutex<Option<OrderLatencySample>>>,
-    pub(crate) preparation: Arc<dyn OrderPreparationPort>,
-    pub(crate) execution: Arc<dyn OrderExecutionPort>,
-    pub(crate) recovery: Option<Arc<dyn OrderRecoveryPort>>,
-    pub(crate) supervisor: Option<Arc<AccountSupervisor>>,
-    pub(crate) history: Option<Arc<dyn ExecutionHistoryPort>>,
-    pub(crate) health: Option<AccountExecutionHealth>,
-    pub(crate) managed_instruments: Option<Arc<HashSet<String>>>,
-    pub(crate) opening_balance_policy: OpeningBalancePolicy,
-}
-
-/// 组合根声明资金校验语义，执行层不得根据余额缺失/为零临时改变策略。
-#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
-pub(crate) enum OpeningBalancePolicy {
-    /// 现货类产品按订单全额检查现金可用余额，并据此裁剪批次金额。
-    #[default]
-    CashAvailable,
-    /// 合约按「名义金额 ÷ 杠杆」检查后台维护的可用保证金，不把钱包现金当名义本金上限。
-    ExchangeMargin,
-}
-
-impl OpeningBalancePolicy {
-    /// 只在产品装配时使用已发现的账户模式；不增加热路径查询或推测虚拟余额。
-    /// 经典与统一账户的合约都走保证金检查：杠杆只降低保证金占用，不改变订单名义金额。
-    pub(crate) const fn for_route(
-        venue: Venue,
-        market: MarketType,
-        profile: AccountWalletProfile,
-    ) -> Self {
-        match (venue, market, profile) {
-            (Venue::Binance, MarketType::UsdmFutures, _)
-            | (Venue::Bitget | Venue::Gate | Venue::Aster | Venue::GateCrossEx, MarketType::Futures, _)
-            // These supported product adapters already use unified/cross-margin accounts.
-            | (Venue::Bybit | Venue::Hyperliquid | Venue::Kraken, MarketType::Futures, AccountWalletProfile::Standard)
-            | (Venue::Okx, MarketType::Swap, AccountWalletProfile::Standard) => Self::ExchangeMargin,
-            _ => Self::CashAvailable,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct AccountExecutionHealth {
-    status: watch::Receiver<AccountRuntimeStatus>,
-    maximum_age: Duration,
-}
-
-impl AccountExecutionPorts {
-    /// arbitern checks both exact account-product instances before reading positions, even for a
-    /// reduction. The managed scope is our equivalent of that product's initial position set;
-    /// freshness remains a separate opening-only check.
-    pub(crate) fn has_initial_positions(&self, instrument: &str) -> bool {
-        self.managed_instruments
-            .as_ref()
-            .is_none_or(|managed| managed.contains(instrument))
-            && self.health.as_ref().is_none_or(|health| {
-                let status = health.status.borrow();
-                status.running && status.snapshot_revision > 0
-            })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_adapter_with_history<T>(adapter: T) -> Self
-    where
-        T: OrderPreparationPort
-            + OrderExecutionPort
-            + OrderRecoveryPort
-            + ExecutionHistoryPort
-            + 'static,
-    {
-        Self::from_ports(arb_ports::venue_module::ExecutionPorts::from_adapter(
-            adapter,
-        ))
-    }
-
-    pub(crate) fn from_ports(ports: arb_ports::venue_module::ExecutionPorts) -> Self {
-        let order_latency = Arc::new(Mutex::new(None));
-        // Return the raw submit result; background recovery owns every query/cancel wait.
-        let execution: Arc<dyn OrderExecutionPort> = Arc::new(MeasuredOrderExecution {
-            inner: ports.submit,
-            latest: Arc::clone(&order_latency),
-        });
-        Self {
-            order_latency,
-            preparation: ports.prepare,
-            execution,
-            recovery: Some(ports.recovery),
-            supervisor: None,
-            history: Some(ports.history),
-            health: None,
-            managed_instruments: None,
-            opening_balance_policy: OpeningBalancePolicy::CashAvailable,
-        }
-    }
-
-    fn with_managed_instruments(mut self, instruments: HashSet<String>) -> Self {
-        self.managed_instruments = Some(Arc::new(instruments));
-        self
-    }
-
-    fn attach_supervisor(
-        mut self,
-        supervisor: Arc<AccountSupervisor>,
-        status: watch::Receiver<AccountRuntimeStatus>,
-        snapshot_interval: Duration,
-    ) -> Self {
-        self.supervisor = Some(Arc::clone(&supervisor));
-        self.execution = Arc::new(ReconcileAfterOrderFailure {
-            inner: Arc::clone(&self.execution),
-            supervisor,
-        });
-        self.health = Some(AccountExecutionHealth {
-            status,
-            maximum_age: snapshot_interval.saturating_add(ACCOUNT_FRESHNESS_GRACE),
-        });
-        self
-    }
-
-    /// Exposure-reducing orders remain allowed when account truth is stale. A new opening order is
-    /// admitted only after this exact account product has a fresh authoritative observation.
-    pub(crate) fn allows_opening(&self, now_ns: i64, instrument: &str) -> bool {
-        self.managed_instruments
-            .as_ref()
-            .is_none_or(|managed| managed.contains(instrument))
-            && self.health.as_ref().is_none_or(|health| {
-                let status = health.status.borrow();
-                status.running
-                    && status.snapshot_revision > 0
-                    && status.is_fresh(now_ns, health.maximum_age)
-            })
-    }
-}
-
-/// A diagnostic sample only; no account identifiers, payloads or execution state are retained.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct OrderLatencySample {
-    pub(crate) completed_at: Instant,
-    pub(crate) measured_at: OffsetDateTime,
-    pub(crate) rtt_ms: u64,
-    pub(crate) status: OrderLatencyStatus,
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum OrderLatencyStatus {
-    NoSample,
-    Acknowledged,
-    Rejected,
-    Indeterminate,
-    Failed,
-}
-
-struct MeasuredOrderExecution {
-    inner: Arc<dyn OrderExecutionPort>,
-    latest: Arc<Mutex<Option<OrderLatencySample>>>,
-}
-
-#[async_trait]
-impl OrderExecutionPort for MeasuredOrderExecution {
-    async fn submit_order(
-        &self,
-        order: SubmitOrder,
-    ) -> Result<OrderAcknowledgement, OrderExecutionError> {
-        let started = Instant::now();
-        let result = self.inner.submit_order(order).await;
-        let completed_at = Instant::now();
-        let status = match &result {
-            Ok(_) => OrderLatencyStatus::Acknowledged,
-            Err(
-                OrderExecutionError::Rejected { .. }
-                | OrderExecutionError::InsufficientFunds { .. }
-                | OrderExecutionError::OrderNotFound { .. },
-            ) => OrderLatencyStatus::Rejected,
-            Err(OrderExecutionError::Indeterminate { .. }) => OrderLatencyStatus::Indeterminate,
-            // Local validation/authentication failures do not establish an API latency sample.
-            Err(
-                OrderExecutionError::InvalidOrder(_)
-                | OrderExecutionError::UnsupportedMarket { .. }
-                | OrderExecutionError::Authentication(_),
-            ) => return result,
-            Err(OrderExecutionError::Transport(_) | OrderExecutionError::Protocol(_)) => {
-                OrderLatencyStatus::Failed
-            }
-        };
-        // Never wait for diagnostics, format logs, enqueue records or write SQLite in this path.
-        if let Ok(mut latest) = self.latest.try_lock()
-            && latest.is_none_or(|sample| sample.completed_at <= completed_at)
-        {
-            *latest = Some(OrderLatencySample {
-                completed_at,
-                measured_at: OffsetDateTime::now_utc(),
-                rtt_ms: u64::try_from(completed_at.duration_since(started).as_millis())
-                    .unwrap_or(u64::MAX),
-                status,
-            });
-        }
-        result
-    }
-}
-
-struct ReconcileAfterOrderFailure {
-    inner: Arc<dyn OrderExecutionPort>,
-    supervisor: Arc<AccountSupervisor>,
-}
-
-#[async_trait]
-impl OrderExecutionPort for ReconcileAfterOrderFailure {
-    async fn submit_order(
-        &self,
-        order: SubmitOrder,
-    ) -> Result<OrderAcknowledgement, OrderExecutionError> {
-        let result = self.inner.submit_order(order).await;
-        if order_result_requires_reconcile(&result) {
-            self.supervisor.request_reconcile();
-        }
-        result
-    }
-}
-
-fn order_result_requires_reconcile(
-    result: &Result<OrderAcknowledgement, OrderExecutionError>,
-) -> bool {
-    matches!(
-        result,
-        Err(OrderExecutionError::Rejected { .. } | OrderExecutionError::Indeterminate { .. })
-    )
-}
 
 fn account_snapshot_interval(venue: Venue, _market_type: MarketType) -> Duration {
     match venue {
@@ -292,113 +44,9 @@ fn account_snapshot_interval(venue: Venue, _market_type: MarketType) -> Duration
     }
 }
 
-/// 账户运行时拥有的产品执行路由表；产品停止时同时撤销对应路由。
-pub(crate) struct AccountExecutionRegistry {
-    routes: RwLock<HashMap<ExecutionRoute, AccountExecutionPorts>>,
-    updates: watch::Sender<u64>,
-}
-
-impl Default for AccountExecutionRegistry {
-    fn default() -> Self {
-        let (updates, _receiver) = watch::channel(0);
-        Self {
-            routes: RwLock::new(HashMap::new()),
-            updates,
-        }
-    }
-}
-
-impl AccountExecutionRegistry {
-    pub(crate) async fn register(
-        &self,
-        account: AccountScope,
-        market_type: MarketType,
-        ports: AccountExecutionPorts,
-    ) {
-        self.routes.write().await.insert(
-            ExecutionRoute {
-                account,
-                market_type,
-            },
-            ports,
-        );
-        self.publish_update();
-    }
-
-    /// Copies small in-memory samples; route removal also removes its diagnostic history.
-    pub(crate) async fn order_latencies(&self) -> HashMap<Venue, (MarketType, OrderLatencySample)> {
-        let mut latest = HashMap::<Venue, (MarketType, OrderLatencySample)>::new();
-        for (route, ports) in self.routes.read().await.iter() {
-            let sample = ports
-                .order_latency
-                .try_lock()
-                .ok()
-                .and_then(|sample| *sample);
-            if let Some(sample) = sample {
-                let entry = latest
-                    .entry(route.account.venue)
-                    .or_insert((route.market_type, sample));
-                if sample.completed_at > entry.1.completed_at {
-                    *entry = (route.market_type, sample);
-                }
-            }
-        }
-        latest
-    }
-
-    pub(crate) async fn resolve(
-        &self,
-        account: &AccountScope,
-        market_type: MarketType,
-    ) -> Option<AccountExecutionPorts> {
-        self.routes
-            .read()
-            .await
-            .get(&ExecutionRoute {
-                account: account.clone(),
-                market_type,
-            })
-            .cloned()
-    }
-
-    pub(crate) async fn unregister(&self, account: &AccountScope, market_type: MarketType) {
-        let removed = self.routes.write().await.remove(&ExecutionRoute {
-            account: account.clone(),
-            market_type,
-        });
-        if removed.is_some() {
-            self.publish_update();
-        }
-    }
-
-    pub(crate) fn revision(&self) -> u64 {
-        *self.updates.borrow()
-    }
-
-    fn publish_update(&self) {
-        let next = self.revision().wrapping_add(1);
-        self.updates.send_replace(next);
-    }
-
-    pub(crate) async fn route_count(&self) -> usize {
-        self.routes.read().await.len()
-    }
-}
-
-#[async_trait]
-impl ExecutionHistoryResolverPort for AccountExecutionRegistry {
-    async fn resolve_history(
-        &self,
-        account: &AccountScope,
-        market_type: MarketType,
-    ) -> Option<Arc<dyn ExecutionHistoryPort>> {
-        self.resolve(account, market_type).await?.history
-    }
-}
-
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum AccountRuntimePhase {
+pub enum AccountRuntimePhase {
     /// 该产品需要的交易规则尚未准备好，运行时暂不创建交易所 Adapter。
     WaitingForMarketMetadata,
     /// Adapter 已创建，正在等待初始账户快照；此时镜像尚未被完整校准。
@@ -410,37 +58,38 @@ pub(crate) enum AccountRuntimePhase {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
-pub(crate) struct AccountRuntimeView {
+pub struct AccountRuntimeView {
     /// 一个逻辑账户的聚合状态；内部错误字段只供状态文案使用，不暴露给 API。
-    pub(crate) phase: AccountRuntimePhase,
+    pub phase: AccountRuntimePhase,
     /// 该账户所有产品运行时中已完成快照的最高 revision。
-    pub(crate) snapshot_revision: u64,
+    pub snapshot_revision: u64,
     /// 各产品私有流尝试连接的累计次数。
-    pub(crate) stream_attempts: u64,
+    pub stream_attempts: u64,
     /// 各产品私有流接收并写入镜像的累计事件数。
-    pub(crate) stream_events: u64,
+    pub stream_events: u64,
     /// 最近一次成功快照的 RFC3339 时间。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) last_snapshot_at: Option<String>,
+    pub last_snapshot_at: Option<String>,
     /// 最近一次接收私有事件的 RFC3339 时间。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) last_event_received_at: Option<String>,
+    pub last_event_received_at: Option<String>,
     /// 各产品的展开状态，按产品类型排序后返回。
-    pub(crate) markets: Vec<AccountMarketRuntimeView>,
+    pub markets: Vec<AccountMarketRuntimeView>,
     /// 最近的产品 Adapter/执行能力初始化错误只留在内存中，用于生成脱敏状态文案。
     #[serde(skip_serializing)]
-    pub(crate) last_initialization_error: Option<String>,
+    pub last_initialization_error: Option<String>,
     /// 最近的快照错误只留在内存中，用于生成脱敏状态文案。
     #[serde(skip_serializing)]
-    pub(crate) last_snapshot_error: Option<String>,
+    pub last_snapshot_error: Option<String>,
     /// 最近的私有流错误只留在内存中，用于生成脱敏状态文案。
     #[serde(skip_serializing)]
-    pub(crate) last_stream_error: Option<String>,
+    pub last_stream_error: Option<String>,
 }
 
 impl AccountRuntimeView {
     /// 第一个同步降级产品的状态说明；全部产品正常时返回 `None`。
-    pub(crate) fn degraded_message(&self) -> Option<&str> {
+    #[must_use]
+    pub fn degraded_message(&self) -> Option<&str> {
         self.markets
             .iter()
             .find(|market| market.degraded)
@@ -481,34 +130,34 @@ impl AccountRuntimeView {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
-pub(crate) struct AccountMarketRuntimeView {
+pub struct AccountMarketRuntimeView {
     /// 单一 `Venue + MarketType` 管线的可观测状态，供逻辑账户聚合视图展开。
-    pub(crate) market_type: MarketType,
+    pub market_type: MarketType,
     /// 产品管线当前阶段；聚合账户可能同时处于另一个阶段。
-    pub(crate) phase: AccountRuntimePhase,
+    pub phase: AccountRuntimePhase,
     /// 面向控制面的稳定中文说明；不承诺暴露 Adapter 原始错误。
-    pub(crate) status_message: String,
+    pub status_message: String,
     /// 管线仍在重试但最近一次 REST 快照失败：账户镜像停在上次成功快照，不能当作“已同步”展示。
-    pub(crate) degraded: bool,
-    pub(crate) snapshot_revision: u64,
-    pub(crate) stream_attempts: u64,
-    pub(crate) stream_events: u64,
+    pub degraded: bool,
+    pub snapshot_revision: u64,
+    pub stream_attempts: u64,
+    pub stream_events: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) last_snapshot_at: Option<String>,
+    pub last_snapshot_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) last_event_received_at: Option<String>,
+    pub last_event_received_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
-pub(crate) struct AccountRuntimeSummary {
+pub struct AccountRuntimeSummary {
     /// 已登记的逻辑账户数。
-    pub(crate) total: usize,
+    pub total: usize,
     /// 至少一个产品管线已完成初始快照的账户数。
-    pub(crate) running: usize,
+    pub running: usize,
     /// 尚在等待元数据或初始快照的账户数。
-    pub(crate) waiting: usize,
+    pub waiting: usize,
     /// 没有可运行产品或已停止的账户数。
-    pub(crate) stopped: usize,
+    pub stopped: usize,
 }
 
 /// 一个逻辑账户对应的全部产品运行时；管理器本身只保存生命周期句柄。
@@ -524,26 +173,26 @@ struct MarketRuntimeEntry {
     task: Option<JoinHandle<()>>,
 }
 
-pub(crate) struct AccountRuntimeManager {
+pub struct AccountRuntimeManager {
     /// 管理账户级 fan-out，不持有交易所协议状态；协议状态由各产品 Adapter 自己拥有。
-    verifier: Arc<AccountVerifier>,
+    factory: Arc<dyn AccountPipelineFactory>,
     mirror: Arc<AccountMirror>,
     execution: Arc<AccountExecutionRegistry>,
     shutdown: CancellationToken,
     runtimes: RwLock<HashMap<String, RuntimeEntry>>,
-    /// 启动时 `arbitern` Venue `create()` 的脱敏失败原因；账户仍保留在库中但不启动产品。
+    /// 启动时 Venue 发现失败的脱敏原因；账户仍保留在库中。
     discovery_failures: RwLock<HashMap<String, String>>,
 }
 
 impl AccountRuntimeManager {
     /// 创建空管理器；真正的产品运行时只在 `register` 时按账户配置启动。
     fn new(
-        verifier: Arc<AccountVerifier>,
+        factory: Arc<dyn AccountPipelineFactory>,
         mirror: Arc<AccountMirror>,
         shutdown: CancellationToken,
     ) -> Self {
         Self {
-            verifier,
+            factory,
             mirror,
             execution: Arc::new(AccountExecutionRegistry::default()),
             shutdown,
@@ -552,7 +201,9 @@ impl AccountRuntimeManager {
         }
     }
 
-    pub(crate) async fn register(
+    /// # Errors
+    /// Returns an error when this account already has a registered runtime.
+    pub async fn register(
         &self,
         store_account_id: String,
         account: NewAccount,
@@ -581,7 +232,7 @@ impl AccountRuntimeManager {
             let task = tokio::spawn(run_account_runtime(
                 store_account_id.clone(),
                 account.route_with_profile(market_type, wallet_profile),
-                Arc::clone(&self.verifier),
+                Arc::clone(&self.factory),
                 Arc::clone(&self.mirror),
                 Arc::clone(&self.execution),
                 Arc::clone(&status),
@@ -603,14 +254,14 @@ impl AccountRuntimeManager {
         Ok(())
     }
 
-    pub(crate) async fn record_discovery_failure(&self, store_account_id: String, reason: String) {
+    pub async fn record_discovery_failure(&self, store_account_id: String, reason: String) {
         self.discovery_failures
             .write()
             .await
             .insert(store_account_id, reason);
     }
 
-    pub(crate) async fn discovery_failure(&self, store_account_id: &str) -> Option<String> {
+    pub async fn discovery_failure(&self, store_account_id: &str) -> Option<String> {
         self.discovery_failures
             .read()
             .await
@@ -618,7 +269,7 @@ impl AccountRuntimeManager {
             .cloned()
     }
 
-    pub(crate) async fn status(&self, store_account_id: &str) -> Option<AccountRuntimeView> {
+    pub async fn status(&self, store_account_id: &str) -> Option<AccountRuntimeView> {
         // 只在持有管理器读锁时复制轻量句柄；实际状态读取在锁外完成，避免等待某条管线阻塞注册。
         let statuses = self
             .runtimes
@@ -635,7 +286,9 @@ impl AccountRuntimeManager {
         Some(aggregate_status(statuses).await)
     }
 
-    pub(crate) async fn replace(
+    /// # Errors
+    /// Returns an error if the requested account lifecycle operation fails.
+    pub async fn replace(
         &self,
         store_account_id: String,
         account: NewAccount,
@@ -647,7 +300,9 @@ impl AccountRuntimeManager {
             .await
     }
 
-    pub(crate) async fn stop(&self, store_account_id: &str) -> Result<()> {
+    /// # Errors
+    /// Returns an error if a product task panicked.
+    pub async fn stop(&self, store_account_id: &str) -> Result<()> {
         self.discovery_failures
             .write()
             .await
@@ -669,7 +324,7 @@ impl AccountRuntimeManager {
         Ok(())
     }
 
-    pub(crate) async fn summary(&self) -> AccountRuntimeSummary {
+    pub async fn summary(&self) -> AccountRuntimeSummary {
         // 聚合阶段按逻辑账户计数，而不是按产品计数；一个账户只要有一条产品管线运行即为 running。
         let ids = self
             .runtimes
@@ -699,7 +354,8 @@ impl AccountRuntimeManager {
         summary
     }
 
-    pub(crate) fn execution_registry(&self) -> Arc<AccountExecutionRegistry> {
+    #[must_use]
+    pub fn execution_registry(&self) -> Arc<AccountExecutionRegistry> {
         Arc::clone(&self.execution)
     }
 
@@ -724,7 +380,7 @@ fn account_runtime_registration_needed(disabled: bool, enabled_markets: &[Market
     !disabled && !enabled_markets.is_empty()
 }
 
-pub(crate) struct AccountRuntimeSystem {
+pub struct AccountRuntimeSystem {
     /// 账户管线管理器与事实账本消费者的共同生命周期。
     manager: Arc<AccountRuntimeManager>,
     ledger_shutdown: CancellationToken,
@@ -732,8 +388,9 @@ pub(crate) struct AccountRuntimeSystem {
 }
 
 impl AccountRuntimeSystem {
-    pub(crate) fn start(
-        verifier: Arc<AccountVerifier>,
+    #[must_use]
+    pub fn start(
+        factory: Arc<dyn AccountPipelineFactory>,
         persistence: Arc<dyn PersistencePort>,
         episode_projector: Arc<EpisodeProjector>,
         exchange_events: Arc<ExchangeEventHub>,
@@ -747,7 +404,7 @@ impl AccountRuntimeSystem {
         );
         let projection_mirror = Arc::clone(&mirror);
         let manager = Arc::new(AccountRuntimeManager::new(
-            verifier,
+            factory,
             mirror,
             shutdown.clone(),
         ));
@@ -779,15 +436,19 @@ impl AccountRuntimeSystem {
         }
     }
 
-    pub(crate) fn manager(&self) -> Arc<AccountRuntimeManager> {
+    #[must_use]
+    pub fn manager(&self) -> Arc<AccountRuntimeManager> {
         Arc::clone(&self.manager)
     }
 
-    pub(crate) fn mirror(&self) -> Arc<AccountMirror> {
+    #[must_use]
+    pub fn mirror(&self) -> Arc<AccountMirror> {
         Arc::clone(&self.manager.mirror)
     }
 
-    pub(crate) async fn join(self) -> Result<()> {
+    /// # Errors
+    /// Returns an error if a product task panicked or the fact consumer failed.
+    pub async fn join(self) -> Result<()> {
         // 上层已触发全局取消后，这里先等待私有流退出，再取消消费者让其排空入队事实。
         self.manager.join().await?;
         self.ledger_shutdown.cancel();
@@ -932,7 +593,7 @@ async fn persist_and_project(
 async fn run_account_runtime(
     store_account_id: String,
     account: RuntimeAccount,
-    verifier: Arc<AccountVerifier>,
+    factory: Arc<dyn AccountPipelineFactory>,
     mirror: Arc<AccountMirror>,
     execution_registry: Arc<AccountExecutionRegistry>,
     status: Arc<RwLock<AccountRuntimeView>>,
@@ -944,7 +605,7 @@ async fn run_account_runtime(
     // 后者退出时注销路由；账户级校验/模式读取失败不发布路由，逐合约执行许可由 Port 保留。
     loop {
         status.write().await.phase = AccountRuntimePhase::WaitingForMarketMetadata;
-        if !wait_for_market_metadata(&verifier, &account, &shutdown).await {
+        if !wait_for_market_metadata(factory.as_ref(), &account, &shutdown).await {
             status.write().await.phase = AccountRuntimePhase::Stopped;
             return;
         }
@@ -956,7 +617,7 @@ async fn run_account_runtime(
             &status,
             &shutdown,
             &ACCOUNT_PRODUCT_RETRY_SECONDS.map(Duration::from_secs),
-            || verifier.build_runtime(&account),
+            || factory.build_runtime(&account),
         )
         .await
         else {
@@ -978,15 +639,18 @@ async fn run_account_runtime(
                 &status,
                 &shutdown,
                 &execution_retry_delays,
-                || verifier.build_execution(&account, &instrument_names),
+                || factory.build_trading_execution(&account, &instrument_names),
             ) => execution,
-            () = wait_for_instrument_scope_change(&store_account_id, &verifier, &account, &current_instruments) => continue,
+            () = wait_for_instrument_scope_change(&store_account_id, factory.as_ref(), &account, &current_instruments) => continue,
         };
         let Some(execution) = execution else {
             status.write().await.phase = AccountRuntimePhase::Stopped;
             return;
         };
-        let execution = execution.map(|ports| ports.with_managed_instruments(managed_instruments));
+        let execution = execution.map(|ports| {
+            AccountExecutionPorts::for_account(ports, &account)
+                .with_managed_instruments(managed_instruments)
+        });
         let supervisor_shutdown = shutdown.child_token();
         let supervisor = run_supervisor(SupervisorInput {
             store_account_id: store_account_id.clone(),
@@ -1002,7 +666,7 @@ async fn run_account_runtime(
         let restart = tokio::select! {
             () = shutdown.cancelled() => false,
             () = &mut supervisor => return,
-            () = wait_for_instrument_scope_change(&store_account_id, &verifier, &account, &current_instruments) => true,
+            () = wait_for_instrument_scope_change(&store_account_id, factory.as_ref(), &account, &current_instruments) => true,
         };
         supervisor_shutdown.cancel();
         supervisor.await;
@@ -1022,13 +686,13 @@ async fn run_account_runtime(
 // drops this future on shutdown or a phase change, so it cannot leave a background task behind.
 async fn wait_for_instrument_scope_change(
     store_account_id: &str,
-    verifier: &AccountVerifier,
+    factory: &dyn AccountPipelineFactory,
     account: &RuntimeAccount,
     current: &[AccountInstrument],
 ) {
     loop {
         tokio::time::sleep(ACCOUNT_SCOPE_POLL_INTERVAL).await;
-        match verifier.runtime_instruments(account).await {
+        match factory.runtime_instruments(account).await {
             Ok(instruments) if instruments != current => return,
             Ok(_) => {}
             Err(error) => tracing::warn!(
@@ -1042,13 +706,13 @@ async fn wait_for_instrument_scope_change(
 }
 
 async fn wait_for_market_metadata(
-    verifier: &AccountVerifier,
+    factory: &dyn AccountPipelineFactory,
     account: &RuntimeAccount,
     shutdown: &CancellationToken,
 ) -> bool {
     // 仅轮询本产品的就绪条件；取消优先于下一次轮询，避免停止时留下后台任务。
     loop {
-        if verifier.market_metadata_ready(account).await {
+        if factory.market_metadata_ready(account).await {
             return true;
         }
         tokio::select! {
@@ -1227,7 +891,8 @@ fn market_runtime_message(status: &AccountRuntimeView) -> String {
     }
 }
 
-pub(crate) fn account_runtime_error(error: &str) -> String {
+#[must_use]
+pub fn account_runtime_error(error: &str) -> String {
     // 交易所常见错误先映射为用户可执行的检查项，其余错误截断并清理控制字符。
     let lower = error.to_ascii_lowercase();
     if error.contains("10002") || lower.contains("recv_window") {
@@ -1300,8 +965,8 @@ async fn run_supervisor(input: SupervisorInput) {
     let snapshot_interval = account_snapshot_interval(account.venue, input.market_type);
     let supervisor = Arc::new(AccountSupervisor::new(
         input.runtime.request,
-        input.runtime.snapshot_port,
-        input.runtime.stream_port,
+        input.runtime.ports.snapshot,
+        input.runtime.ports.stream,
         Arc::clone(&input.mirror),
         snapshot_interval,
     ));
@@ -1388,258 +1053,39 @@ fn format_timestamp(timestamp_ns: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::{
-        AccountScope, ExecutionHistoryPage, ExecutionHistoryQuery, FundingPayment,
-        OrderAcknowledgement, OrderLocator, OrderState, PrepareOrder, SubmitOrder, TradeFill,
-        Venue,
-    };
+    use arb_domain::AccountScope;
     use arb_ports::{AccountDataError, OrderExecutionError};
-    use async_trait::async_trait;
-    use rust_decimal::Decimal;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct MockExecutionAdapter;
+    struct EmptyInstrumentScope;
 
-    #[test]
-    fn opening_balance_policy_is_explicit_per_account_product() {
-        use AccountWalletProfile as Profile;
-        use OpeningBalancePolicy::{CashAvailable, ExchangeMargin};
-        let margin_routes = [
-            (
-                Venue::Binance,
-                MarketType::UsdmFutures,
-                Profile::BinancePortfolio,
-            ),
-            (Venue::Bitget, MarketType::Futures, Profile::BitgetUnified),
-            (Venue::Gate, MarketType::Futures, Profile::GateUnified),
-            (
-                Venue::GateCrossEx,
-                MarketType::Futures,
-                Profile::GateClassic,
-            ),
-            (
-                Venue::GateCrossEx,
-                MarketType::Futures,
-                Profile::GateUnified,
-            ),
-            (Venue::Bybit, MarketType::Futures, Profile::Standard),
-            (Venue::Okx, MarketType::Swap, Profile::Standard),
-            (Venue::Hyperliquid, MarketType::Futures, Profile::Standard),
-            (Venue::Kraken, MarketType::Futures, Profile::Standard),
-            (
-                Venue::Binance,
-                MarketType::UsdmFutures,
-                Profile::BinanceClassic,
-            ),
-            (Venue::Binance, MarketType::UsdmFutures, Profile::Standard),
-            (Venue::Bitget, MarketType::Futures, Profile::BitgetClassic),
-            (Venue::Bitget, MarketType::Futures, Profile::Standard),
-            (Venue::Gate, MarketType::Futures, Profile::GateClassic),
-            (Venue::Gate, MarketType::Futures, Profile::Standard),
-            (Venue::Aster, MarketType::Futures, Profile::Standard),
-        ];
-        for (venue, market, profile) in margin_routes {
-            assert_eq!(
-                OpeningBalancePolicy::for_route(venue, market, profile),
-                ExchangeMargin,
-                "{venue:?}/{market:?}/{profile:?}"
-            );
-            assert_eq!(
-                OpeningBalancePolicy::for_route(venue, MarketType::Spot, profile),
-                CashAvailable,
-                "margin exemption must not leak into {venue:?} Spot"
-            );
-        }
-        for (venue, market, profile) in [
-            (Venue::Binance, MarketType::Stock, Profile::BinancePortfolio),
-            (
-                Venue::Binance,
-                MarketType::CrossMargin,
-                Profile::BinanceClassic,
-            ),
-            (Venue::Gate, MarketType::Stock, Profile::GateUnified),
-            (Venue::Aster, MarketType::Spot, Profile::Standard),
-            (Venue::GateCrossEx, MarketType::Spot, Profile::GateClassic),
-        ] {
-            assert_eq!(
-                OpeningBalancePolicy::for_route(venue, market, profile),
-                CashAvailable,
-                "{venue:?}/{market:?}/{profile:?}"
-            );
-        }
-    }
-
-    #[async_trait]
-    impl OrderPreparationPort for MockExecutionAdapter {
-        async fn prepare_order(
-            &self,
-            _preparation: &PrepareOrder,
-        ) -> Result<(), OrderExecutionError> {
-            Ok(())
-        }
-    }
-
-    #[async_trait]
-    impl OrderExecutionPort for MockExecutionAdapter {
-        async fn submit_order(
-            &self,
-            order: SubmitOrder,
-        ) -> Result<OrderAcknowledgement, OrderExecutionError> {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            match order.instrument.as_str() {
-                "invalid" => Err(OrderExecutionError::InvalidOrder("invalid".into())),
-                "rejected" => Err(OrderExecutionError::rejected(400, "rejected", "rejected")),
-                "indeterminate" => Err(OrderExecutionError::indeterminate(&order, "timeout")),
-                "failed" => Err(OrderExecutionError::Transport("offline".into())),
-                _ => Ok(OrderAcknowledgement {
-                    venue: order.venue,
-                    market_type: order.market_type,
-                    instrument: order.instrument,
-                    venue_order_id: "test-order".into(),
-                    client_order_id: order.client_order_id,
-                    immediately_filled: Decimal::ZERO,
-                }),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl OrderRecoveryPort for MockExecutionAdapter {
-        async fn query_order(
-            &self,
-            _locator: &OrderLocator,
-        ) -> Result<OrderState, OrderExecutionError> {
-            panic!("raw submit must not synchronously query confirmation")
-        }
-
-        async fn cancel_order(
-            &self,
-            _locator: &OrderLocator,
-        ) -> Result<OrderState, OrderExecutionError> {
+    #[async_trait::async_trait]
+    impl AccountPipelineFactory for EmptyInstrumentScope {
+        async fn market_metadata_ready(&self, _: &RuntimeAccount) -> bool {
             unreachable!()
         }
-    }
 
-    #[async_trait]
-    impl ExecutionHistoryPort for MockExecutionAdapter {
-        async fn fetch_fills(
+        async fn build_runtime(
             &self,
-            _query: &ExecutionHistoryQuery,
-        ) -> Result<ExecutionHistoryPage<TradeFill>, AccountDataError> {
-            Ok(ExecutionHistoryPage {
-                items: Vec::new(),
-                next_cursor: None,
-            })
+            _: &RuntimeAccount,
+        ) -> Result<AccountRuntimePorts, AccountDataError> {
+            unreachable!()
         }
 
-        async fn fetch_fundings(
+        async fn runtime_instruments(
             &self,
-            _query: &ExecutionHistoryQuery,
-        ) -> Result<ExecutionHistoryPage<FundingPayment>, AccountDataError> {
-            Ok(ExecutionHistoryPage {
-                items: Vec::new(),
-                next_cursor: None,
-            })
+            _: &RuntimeAccount,
+        ) -> Result<Vec<AccountInstrument>, AccountDataError> {
+            Ok(Vec::new())
         }
-    }
 
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)] // Deliberately contend diagnostics while submitting.
-    async fn order_latency_tracks_raw_results_excludes_confirmation_and_follows_routes() {
-        let ports = AccountExecutionPorts::from_adapter_with_history(MockExecutionAdapter);
-        let registry = AccountExecutionRegistry::default();
-        let account = AccountScope {
-            venue: Venue::Bybit,
-            account_id: "test".into(),
-        };
-        registry
-            .register(account.clone(), MarketType::Futures, ports.clone())
-            .await;
-        assert!(registry.order_latencies().await.is_empty());
-        let mut order = SubmitOrder {
-            order_type: arb_domain::OrderType::Limit,
-            quote_quantity: None,
-            venue: Venue::Bybit,
-            market_type: MarketType::Futures,
-            instrument: "BTCUSDT".into(),
-            side: arb_domain::OrderSide::Buy,
-            position_side: arb_domain::PositionSide::Long,
-            quantity: Decimal::ONE,
-            limit_price: Decimal::ONE,
-            time_in_force: arb_domain::TimeInForce::Ioc,
-            reduce_only: false,
-            client_order_id: arb_domain::ClientOrderId::new("latency-test").unwrap(),
-        };
-        assert!(ports.execution.submit_order(order.clone()).await.is_ok());
-        let samples = registry.order_latencies().await;
-        let (market, sample) = samples[&Venue::Bybit];
-        assert_eq!(market, MarketType::Futures);
-        assert_eq!(sample.status, OrderLatencyStatus::Acknowledged);
-        assert!(sample.rtt_ms >= 10);
-        for (instrument, status) in [
-            ("rejected", OrderLatencyStatus::Rejected),
-            ("indeterminate", OrderLatencyStatus::Indeterminate),
-            ("failed", OrderLatencyStatus::Failed),
-        ] {
-            order.instrument = instrument.into();
-            assert!(ports.execution.submit_order(order.clone()).await.is_err());
-            assert_eq!(
-                registry.order_latencies().await[&Venue::Bybit].1.status,
-                status
-            );
+        async fn build_trading_execution(
+            &self,
+            _: &RuntimeAccount,
+            _: &[String],
+        ) -> Result<Option<arb_ports::venue_module::ExecutionPorts>, AccountDataError> {
+            unreachable!()
         }
-        let previous = registry.order_latencies().await[&Venue::Bybit]
-            .1
-            .completed_at;
-        order.instrument = "invalid".into();
-        assert!(ports.execution.submit_order(order.clone()).await.is_err());
-        assert_eq!(
-            registry.order_latencies().await[&Venue::Bybit]
-                .1
-                .completed_at,
-            previous
-        );
-        // Contention drops telemetry, while the original order result still returns.
-        let guard = ports.order_latency.lock().unwrap();
-        order.instrument = "rejected".into();
-        assert!(matches!(
-            ports.execution.submit_order(order).await,
-            Err(OrderExecutionError::Rejected { .. })
-        ));
-        drop(guard);
-        assert_eq!(
-            registry.order_latencies().await[&Venue::Bybit]
-                .1
-                .completed_at,
-            previous
-        );
-        registry.unregister(&account, MarketType::Futures).await;
-        assert!(registry.order_latencies().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn execution_lifecycle_is_scoped_by_account_and_product() {
-        let registry = AccountExecutionRegistry::default();
-        let account = AccountScope {
-            venue: Venue::Binance,
-            account_id: "uid-1".into(),
-        };
-        registry
-            .register(
-                account.clone(),
-                MarketType::Spot,
-                AccountExecutionPorts::from_adapter_with_history(MockExecutionAdapter),
-            )
-            .await;
-        assert!(registry.resolve(&account, MarketType::Spot).await.is_some());
-        assert!(
-            registry
-                .resolve(&account, MarketType::UsdmFutures)
-                .await
-                .is_none()
-        );
-        registry.unregister(&account, MarketType::Spot).await;
-        assert_eq!(registry.route_count().await, 0);
     }
 
     #[tokio::test]
@@ -1711,77 +1157,6 @@ mod tests {
             account_snapshot_interval(Venue::Hyperliquid, MarketType::Futures),
             Duration::from_secs(5)
         );
-    }
-
-    #[test]
-    fn stale_account_truth_blocks_only_new_opening_admission() {
-        let account = AccountScope {
-            venue: Venue::Binance,
-            account_id: "main".into(),
-        };
-        let (sender, receiver) = watch::channel(AccountRuntimeStatus {
-            account,
-            running: true,
-            snapshot_revision: 1,
-            stream_attempts: 1,
-            stream_events: 0,
-            last_snapshot_at_ns: Some(1_000),
-            last_event_received_at_ns: None,
-            last_snapshot_error: None,
-            last_stream_error: None,
-        });
-        let mut ports = AccountExecutionPorts::from_adapter_with_history(MockExecutionAdapter);
-        ports.health = Some(AccountExecutionHealth {
-            status: receiver,
-            maximum_age: Duration::from_nanos(100),
-        });
-
-        assert!(ports.allows_opening(1_100, "DOGEUSDT"));
-        assert!(!ports.allows_opening(1_101, "DOGEUSDT"));
-        assert!(
-            ports.has_initial_positions("DOGEUSDT"),
-            "stale is not unsynchronized"
-        );
-        let mut unsynchronized = sender.borrow().clone();
-        unsynchronized.snapshot_revision = 0;
-        unsynchronized.stream_events = 5;
-        sender.send_replace(unsynchronized);
-        assert!(
-            !ports.has_initial_positions("DOGEUSDT"),
-            "a private heartbeat is not an initial position set"
-        );
-        let mut stopped = sender.borrow().clone();
-        stopped.running = false;
-        sender.send_replace(stopped);
-        assert!(!ports.allows_opening(1_000, "DOGEUSDT"));
-        assert!(!ports.has_initial_positions("DOGEUSDT"));
-    }
-
-    #[test]
-    fn opening_requires_the_instrument_to_be_in_the_supervisor_scope() {
-        let ports = AccountExecutionPorts::from_adapter_with_history(MockExecutionAdapter)
-            .with_managed_instruments(HashSet::from(["DOGEUSDT".into()]));
-
-        assert!(ports.allows_opening(0, "DOGEUSDT"));
-        assert!(!ports.allows_opening(0, "BTCUSDT"));
-        assert!(ports.has_initial_positions("DOGEUSDT"));
-        assert!(!ports.has_initial_positions("BTCUSDT"));
-    }
-
-    #[test]
-    fn only_definitive_rejection_and_indeterminate_result_request_reconcile() {
-        assert!(order_result_requires_reconcile(&Err(
-            OrderExecutionError::rejected(400, "10001", "rejected")
-        )));
-        assert!(order_result_requires_reconcile(&Err(
-            OrderExecutionError::Indeterminate {
-                client_order_id: "client-1".into(),
-                detail: "timeout".into(),
-            }
-        )));
-        assert!(!order_result_requires_reconcile(&Err(
-            OrderExecutionError::Transport("offline".into())
-        )));
     }
 
     #[tokio::test]
@@ -1902,7 +1277,6 @@ mod tests {
 
     #[tokio::test]
     async fn removed_instrument_wakes_the_scope_watcher_during_initialization() {
-        let verifier = AccountVerifier::new(Arc::new(arb_engine_core::MarketStore::new()));
         let account = RuntimeAccount {
             venue: Venue::Bybit,
             market_type: MarketType::Futures,
@@ -1927,7 +1301,7 @@ mod tests {
         }];
         tokio::time::timeout(
             Duration::from_secs(3),
-            wait_for_instrument_scope_change("test", &verifier, &account, &old_scope),
+            wait_for_instrument_scope_change("test", &EmptyInstrumentScope, &account, &old_scope),
         )
         .await
         .expect("removing an unsupported contract must cancel the obsolete mode check");
