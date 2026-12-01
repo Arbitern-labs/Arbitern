@@ -3,7 +3,7 @@
 //! 也集中判断「合约账户尚未激活」这一 Gate 拒绝语义，供发现、权益与快照共用。
 //! 本模块不决定产品路由、交易所响应 schema、账户快照、订单策略或私有 WebSocket 生命周期。
 
-use adapter_polling::broker::{GATE_CHANNEL_HEADER, GATE_CHANNEL_ID};
+use crate::shared::broker::{GATE_CHANNEL_HEADER, GATE_CHANNEL_ID};
 use arb_domain::{OrderLocator, OrderState, OrderStatus, SubmitOrder, Venue};
 use arb_ports::{AccountDataError, OrderExecutionError};
 use hmac::{Hmac, Mac};

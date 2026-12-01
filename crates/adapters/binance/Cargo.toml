@@ -26,8 +26,5 @@ tokio-util.workspace = true
 tracing.workspace = true
 url.workspace = true
 
-[dev-dependencies]
-arb-engine-core.workspace = true
-
 [lints]
 workspace = true

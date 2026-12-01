@@ -2,8 +2,7 @@
 //! 输入是产品包装层已校验的订单操作，输出统一确认或状态；合约订单必须为 Long/Short 并省略 `reduceOnly`，不支持旧单向合约订单，合约换算、杠杆准备和产品准入由外层负责。
 //! 所有产品在发送前校验原生客户端 ID，按官方错误码区分参数拒绝与未知结果；不负责重试或清理账本。
 
-use crate::shared::{auth::rest_timestamp, credentials::OkxCredentials};
-use adapter_polling::broker::OKX_BROKER_TAG;
+use crate::shared::{auth::rest_timestamp, broker::OKX_BROKER_TAG, credentials::OkxCredentials};
 use arb_domain::{
     MarketType, OrderAcknowledgement, OrderLocator, OrderSide, OrderState, OrderStatus, OrderType,
     PositionSide, SubmitOrder, TimeInForce, Venue,

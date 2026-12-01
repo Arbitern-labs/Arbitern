@@ -39,6 +39,6 @@
 ```bash
 cargo test -p adapter-binance bounded_queue_backpressures_without_overwriting_frames
 cargo test -p arb-engine every_realtime_pipeline_exposes_exactly_one_consumer
-cargo test -p adapter-binance benchmark_spot_market_frame_to_tick_store --release -- --ignored --nocapture
+cargo test -p arb-engine --test market_frame_tick_store benchmark_spot_market_frame_to_tick_store --release -- --ignored --nocapture
 scripts/check-architecture.sh
 ```

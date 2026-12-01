@@ -6,7 +6,7 @@
 //! 归一为确定的参数/认证错误，并把官方明确的余额/保证金拒绝码归一为资金拒单；其余错误保留
 //! 原始拒绝状态，避免把限流、超时和服务错误误判为参数或资金错误。
 
-use adapter_polling::broker::{BYBIT_BROKER_ID, BYBIT_REFERER_HEADER};
+use crate::shared::broker::{BYBIT_BROKER_ID, BYBIT_REFERER_HEADER};
 use arb_domain::{OrderLocator, SubmitOrder};
 use arb_ports::{AccountDataError, OrderExecutionError};
 use hmac::{Hmac, Mac};

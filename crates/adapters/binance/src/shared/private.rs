@@ -5,7 +5,7 @@
 //! 也不决定某个产品的端点或业务边界。下单与按 client ID 查单时在 wire 层加 broker 前缀，
 //! 读回时还原本地身份。
 
-use adapter_polling::broker::{BINANCE_FUTURES_BROKER_ID, BINANCE_SPOT_BROKER_ID};
+use crate::shared::broker::{BINANCE_FUTURES_BROKER_ID, BINANCE_SPOT_BROKER_ID};
 use arb_domain::{
     AccountBalance, AccountInstrument, AccountPosition, AccountSnapshotRequest, BalanceKey,
     MarketType, OrderLocator, OrderSide, OrderState, OrderStatus, OrderType, PositionKey,

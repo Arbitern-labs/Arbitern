@@ -94,7 +94,7 @@ Gate CrossEx Spot 的賬戶鏡像資產使用 `<EXCHANGE>:<ASSET>` 命名空間�
 
 ## 下單 Broker 歸因碼
 
-碼值統一維護在 `crates/adapters/polling/src/broker.rs`，各執行 Adapter 只引用該文件，不在別處重複碼值。
+碼值分別維護在各交易所 Adapter 的 `src/shared/broker.rs`，各執行 Adapter 只引用自身文件，不在別處重複碼值。
 
 | Venue | 承載位置 | 說明 |
 |---|---|---|
