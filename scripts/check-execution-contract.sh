@@ -33,16 +33,16 @@ forbid_literal() {
   fi
 }
 
-# Normal orders are awakened by the two market Watch streams, take the exact pair lock, and
-# release it before any follow-up observation or background work. The script checks structure only;
-# quantity and venue rules remain covered by the Engine and Adapter tests.
-require_literal apps/arb-engine/src/hedging_runtime.rs 'changed = long_updates.changed()'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'changed = short_updates.changed()'
-require_literal apps/arb-engine/src/hedging_runtime.rs '.try_acquire('
-require_literal apps/arb-engine/src/hedging_runtime.rs '.execute_pair('
-require_literal apps/arb-engine/src/hedging_runtime.rs 'let _ = self.locks.release(&lock).await;'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'self.trade_logs.emit_normal_result('
-require_literal apps/arb-engine/src/hedging_runtime.rs 'validate_runtime_strategy('
+# Normal orders wake on the two market Watch streams and take the exact pair lock. After the
+# execution futures return, the normal result batch is emitted inside the lock, then the lock is
+# released before follow-up observations. Engine and Adapter tests cover quantity and venue rules.
+require_literal crates/engine/src/hedging_runtime.rs 'changed = long_updates.changed()'
+require_literal crates/engine/src/hedging_runtime.rs 'changed = short_updates.changed()'
+require_literal crates/engine/src/hedging_runtime.rs '.try_acquire('
+require_literal crates/engine/src/hedging_runtime.rs '.execute_pair('
+require_literal crates/engine/src/hedging_runtime.rs 'let _ = self.locks.release(&lock).await;'
+require_literal crates/engine/src/hedging_runtime.rs 'self.trade_logs.emit_normal_result('
+require_literal crates/engine/src/hedging_runtime.rs 'validate_runtime_strategy('
 
 # The Tick-to-place slice must stay in memory. It must not call control state, SQLite, the log
 # queue, or a repair handoff while deciding or submitting a normal pair.
@@ -72,24 +72,24 @@ fi
 
 # Forced compensation is derived from private facts, and card persistence has an independent
 # owner. No storage failure may prevent original-order queries on the next scan.
-require_literal apps/arb-engine/src/repair_runtime.rs 'async fn run_card_persistence('
-require_literal apps/arb-engine/src/repair_runtime.rs 'async fn execute_forced_close('
+require_literal crates/engine/src/repair_runtime.rs 'async fn run_card_persistence('
+require_literal crates/engine/src/repair_runtime.rs 'async fn execute_forced_close('
 require_literal crates/engine/src/card_forced_close.rs 'ForcedFillAllocationFact'
-require_literal apps/arb-engine/src/hedging_runtime.rs '&& !single_leg'
+require_literal crates/engine/src/hedging_runtime.rs '&& !single_leg'
 
 # The independent scanner runs at 333ms, queries the original pending order after the shared
 # product confirmation delay (4.8 seconds, CrossEx 600ms), and is the only recurring owner of explicit reduce-only repair.
-require_literal apps/arb-engine/src/repair_runtime.rs 'REPAIR_INTERVAL: Duration = Duration::from_millis(333)'
-require_literal apps/arb-engine/src/repair_runtime.rs 'tokio::time::interval(REPAIR_INTERVAL)'
-require_literal apps/arb-engine/src/repair_runtime.rs 'recovery.query_order(&pending.locator)'
-require_literal apps/arb-engine/src/repair_runtime.rs 'close_only: true'
-require_literal apps/arb-engine/src/repair_runtime.rs '.execute_single('
+require_literal crates/engine/src/repair_runtime.rs 'REPAIR_INTERVAL: Duration = Duration::from_millis(333)'
+require_literal crates/engine/src/repair_runtime.rs 'tokio::time::interval(REPAIR_INTERVAL)'
+require_literal crates/engine/src/repair_runtime.rs 'recovery.query_order(&pending.locator)'
+require_literal crates/engine/src/repair_runtime.rs 'close_only: true'
+require_literal crates/engine/src/repair_runtime.rs '.execute_single('
 require_literal crates/engine/src/order_confirmation.rs 'CARD_ORDER_CHECK_DELAY: Duration = Duration::from_millis(4800)'
 require_literal crates/engine/src/card.rs 'pending_count >= 2 || attempts >= attempt_limit'
 require_literal crates/engine/src/card.rs '8_000_000_000'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'retry_card_order(original).await?'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'order.client_order_id = execution_client_order_id()?'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'if force_reduce { 12 } else { 2 }'
+require_literal crates/engine/src/hedging_runtime.rs 'retry_card_order(original).await?'
+require_literal crates/engine/src/hedging_runtime.rs 'order.client_order_id = execution_client_order_id()?'
+require_literal crates/engine/src/hedging_runtime.rs 'if force_reduce { 12 } else { 2 }'
 
 # Strategy card accounting reset is delayed bookkeeping only; Episode or account totals do not authorize a
 # normal order. The native strategy families and their pre-trade/ratio planners remain in the
@@ -97,11 +97,11 @@ require_literal apps/arb-engine/src/hedging_runtime.rs 'if force_reduce { 12 } e
 require_literal crates/engine/src/strategy_positions.rs 'pub async fn settle_cards('
 require_literal crates/engine/src/strategy_positions.rs 'closing_cards.contains(&id)'
 require_literal apps/arb-engine/src/control_api_card.rs '.close_hedging(&id)'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'reason: "explicit-close"'
+require_literal crates/engine/src/hedging_runtime.rs 'reason: "explicit-close"'
 require_literal crates/engine/src/position_convergence.rs 'check_opening_margin('
-require_literal apps/arb-engine/src/hedging_runtime/diagnostics.rs 'card.execution_error = Some(message)'
-require_literal apps/arb-engine/src/hedging_runtime.rs 'card_pretrade_rebalance('
-require_literal apps/arb-engine/src/hedging_runtime.rs 'is_ratio_strategy(&hedging.strategy)'
+require_literal crates/engine/src/execution_helpers.rs 'card.execution_error = Some(message)'
+require_literal crates/engine/src/hedging_runtime.rs 'card_pretrade_rebalance('
+require_literal crates/engine/src/hedging_runtime.rs 'is_ratio_strategy(&hedging.strategy)'
 require_literal crates/engine/src/position_convergence.rs 'pub async fn execute_pair('
 require_literal crates/engine/src/position_convergence.rs 'pub async fn execute_single('
 require_literal crates/engine/src/position_convergence.rs 'begin_order_intent('
@@ -119,24 +119,24 @@ require_literal apps/arb-engine/src/clock_runtime.rs 'shutdown.cancel()'
 forbid_literal "legacy batch execution marker is forbidden" 'begin_batch(' \
   apps/arb-engine/src crates/engine/src
 forbid_literal "single-round execution gate is forbidden" 'single_round' \
-  apps/arb-engine/src/hedging_runtime.rs apps/arb-engine/src/repair_runtime.rs \
+  crates/engine/src/hedging_runtime.rs crates/engine/src/repair_runtime.rs \
   crates/engine/src/position_convergence.rs crates/engine/src/pair_execution.rs
 forbid_literal "Episode must not gate normal Tick execution" 'episode_entry_ready(' \
-  apps/arb-engine/src/hedging_runtime.rs crates/engine/src/position_convergence.rs
+  crates/engine/src/hedging_runtime.rs crates/engine/src/position_convergence.rs
 forbid_literal "retired 150ms repair contract is forbidden" '150ms' \
-  apps/arb-engine/src/hedging_runtime.rs apps/arb-engine/src/repair_runtime.rs \
+  crates/engine/src/hedging_runtime.rs crates/engine/src/repair_runtime.rs \
   crates/engine/src/position_convergence.rs crates/engine/src/pair_execution.rs
 
 # Manual full close is background-owned and protects residual ownership from delayed reset.
 require_literal crates/domain/src/control.rs 'pub fn is_manual_close('
-require_literal apps/arb-engine/src/hedging_runtime.rs 'if record.state.hedging.status == HedgingStatus::ReduceOnly'
-require_literal apps/arb-engine/src/repair_runtime/manual_close.rs 'closing_pending |= !owner.opening;'
-require_literal apps/arb-engine/src/repair_runtime/manual_close.rs 'close_only: true'
-require_literal apps/arb-engine/src/repair_runtime/manual_close.rs 'self.query_pending_orders(record).await;'
+require_literal crates/engine/src/hedging_runtime.rs 'if record.state.hedging.status == HedgingStatus::ReduceOnly'
+require_literal crates/engine/src/repair_runtime/manual_close.rs 'closing_pending |= !owner.opening;'
+require_literal crates/engine/src/repair_runtime/manual_close.rs 'close_only: true'
+require_literal crates/engine/src/repair_runtime/manual_close.rs 'self.query_pending_orders(record).await;'
 require_literal crates/engine/src/strategy_positions.rs 'closing_cards.contains(&id)'
 
-require_literal apps/arb-engine/src/repair_runtime/manual_close.rs 'self.finish_manual_close(record).await?'
-require_literal apps/arb-engine/src/repair_runtime/manual_close.rs 'supervisor.reconcile_now().await?'
+require_literal crates/engine/src/repair_runtime/manual_close.rs 'self.finish_manual_close(record).await?'
+require_literal crates/engine/src/repair_runtime/manual_close.rs 'supervisor.reconcile_now().await?'
 require_literal crates/engine/src/strategy_positions.rs '!order_retired(&state, order)'
 
 if (( failed != 0 )); then

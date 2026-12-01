@@ -8,6 +8,8 @@
 
 use crate::runtime_support::unix_timestamp_ms;
 use arb_domain::{NewOperatorLogRecord, OperatorLogLevel};
+use arb_engine_core::LOG_BATCH_SIZE;
+pub(crate) use arb_engine_core::OperatorLogEmitter;
 use arb_ports::OperatorLogStatePort;
 use serde_json::{Map, Value};
 use std::{
@@ -27,7 +29,6 @@ const LOG_CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_hour
 const LOG_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
 /// 卡片执行诊断只在出现/消失时各记一条，量很小；单独保留 30 天供事后诊断。
 const DIAGNOSTIC_LOG_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
-const LOG_BATCH_SIZE: usize = 200;
 const LOG_QUEUE_CAPACITY: usize = 4_096;
 
 /// 安装到 `tracing_subscriber` 的非阻塞日志采集层。
@@ -39,16 +40,6 @@ pub(crate) struct OperatorLogCaptureLayer {
     emitter: OperatorLogEmitter,
 }
 
-/// 业务运行时使用的非阻塞批量日志入口。
-///
-/// `try_emit_batch` 只尝试把整批拥有化记录放入内存队列，不等待消费者或 SQLite；队列满时
-/// 整批丢弃并累计记录条数。因此交易路径可以在执行结束后只调用一次，不产生逐条写库等待。
-#[derive(Debug, Clone)]
-pub(crate) struct OperatorLogEmitter {
-    sender: mpsc::Sender<Vec<NewOperatorLogRecord>>,
-    dropped: Arc<AtomicU64>,
-}
-
 impl OperatorLogCaptureLayer {
     pub(crate) fn new() -> (
         Self,
@@ -58,10 +49,7 @@ impl OperatorLogCaptureLayer {
     ) {
         let (sender, receiver) = mpsc::channel(LOG_QUEUE_CAPACITY);
         let dropped = Arc::new(AtomicU64::new(0));
-        let emitter = OperatorLogEmitter {
-            sender,
-            dropped: Arc::clone(&dropped),
-        };
+        let emitter = OperatorLogEmitter::new(sender, Arc::clone(&dropped));
         (
             Self {
                 emitter: emitter.clone(),
@@ -70,41 +58,6 @@ impl OperatorLogCaptureLayer {
             receiver,
             dropped,
         )
-    }
-}
-
-impl OperatorLogEmitter {
-    #[must_use]
-    pub(crate) fn try_emit_batch(&self, records: Vec<NewOperatorLogRecord>) -> bool {
-        if records.is_empty() {
-            return true;
-        }
-        let count = u64::try_from(records.len()).unwrap_or(u64::MAX);
-        if records.len() > LOG_BATCH_SIZE || records.iter().any(|record| !record.is_valid()) {
-            self.dropped.fetch_add(count, Ordering::Relaxed);
-            return false;
-        }
-        if self.sender.try_send(records).is_err() {
-            self.dropped.fetch_add(count, Ordering::Relaxed);
-            false
-        } else {
-            true
-        }
-    }
-
-    #[must_use]
-    fn try_emit(&self, record: NewOperatorLogRecord) -> bool {
-        self.try_emit_batch(vec![record])
-    }
-
-    #[cfg(test)]
-    pub(crate) fn disconnected_for_test() -> Self {
-        let (sender, receiver) = mpsc::channel(1);
-        drop(receiver);
-        Self {
-            sender,
-            dropped: Arc::new(AtomicU64::new(0)),
-        }
     }
 }
 
@@ -130,14 +83,14 @@ where
             tracing::Level::DEBUG => OperatorLogLevel::Debug,
             tracing::Level::TRACE => OperatorLogLevel::Trace,
         };
-        let _ = self.emitter.try_emit(NewOperatorLogRecord {
+        let _ = self.emitter.try_emit_batch(vec![NewOperatorLogRecord {
             timestamp,
             level,
             event: fields.event.unwrap_or_else(|| "runtime.log".into()),
             trace: fields.trace,
             message,
             data: (!fields.data.is_empty()).then_some(Value::Object(fields.data)),
-        });
+        }]);
     }
 }
 

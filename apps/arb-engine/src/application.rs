@@ -26,7 +26,6 @@ use crate::{
     },
     diagnostic_journal::RunningDiagnosticJournal,
     dynamic_config::{MarketConfigSnapshot, RunningDynamicConfig, start_market_config_reloader},
-    hedging_runtime::HedgingRuntime,
     log_runtime,
     market_pipeline_runtime::MarketPipelineManager,
     runtime_status::{RunningPairStrategy, start_pair_strategy, wait_for_shutdown},
@@ -37,6 +36,7 @@ use adapter_gate::CrossExRouteTable;
 use adapter_notification::NotificationHttpAdapter;
 use adapter_sqlite::{SqlitePersistenceAdapter, SqliteSpreadHistoryAdapter};
 use anyhow::{Context, Result};
+use arb_engine_core::hedging_runtime::HedgingRuntime;
 use arb_engine_core::{
     AccessTokenService, AccountMirror, AccountRuntimeManager, AccountRuntimeSystem,
     CardFundingRuntime, EpisodeProjector, EpisodeReconciler, EpisodeRuntime, EpisodeSettler,

@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) struct TradingResetCleanup {
     pub(crate) trading_reset: Arc<TradingReset>,
-    pub(crate) hedging_runtime: Arc<crate::hedging_runtime::HedgingRuntime>,
+    pub(crate) hedging_runtime: Arc<arb_engine_core::hedging_runtime::HedgingRuntime>,
     pub(crate) control_state: Arc<dyn arb_ports::ControlStatePort>,
     pub(crate) accounts: Arc<dyn arb_ports::AccountRepositoryPort>,
     pub(crate) account_runtimes: Arc<arb_engine_core::AccountRuntimeManager>,

@@ -17,18 +17,13 @@ mod config;
 mod control_api;
 mod diagnostic_journal;
 mod dynamic_config;
-mod hedging_runtime;
 mod log_runtime;
 mod market_pipeline_runtime;
 mod market_stats;
 mod minute_candle_cache;
-mod repair_runtime;
 mod runtime_status;
 mod runtime_support;
 mod shutdown_signal;
-#[cfg(test)]
-mod test_support;
-mod trade_trace;
 mod trading_reset;
 mod trading_reset_cleanup;
 mod venue_registry;

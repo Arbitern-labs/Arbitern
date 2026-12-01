@@ -1,4 +1,4 @@
-//! 策略卡片的 Tick 执行与控制面 Worker 生命周期编排。
+//! 策略卡片的 Tick 执行、独立修复及价格提醒 Worker 编排。
 //!
 //! 启动时安装共享卡片状态并订阅两腿行情；Tick 从内存读取源时间 BBO、订单分账和账户状态，
 //! 依次处理行情新鲜度、pending 恢复、风险/止损、当前信号、独立腿数量与模式等待，再执行原生订单。
@@ -9,37 +9,35 @@
 //! 退出或全账户维护先取消并 join Worker、查询/只减仓扫描器及阈值任务。
 //! 价格提醒使用原始比值及回归基准，不消费历史显示倍率。
 //! 两腿为不同 USD 稳定币时，信号、止损与提醒把 B 腿价格乘以内存汇率快照；缺汇率只阻止开仓。
-//! 交易所协议、账本持久化、信号数学与一次性全账户清理分别由 Adapter、后台服务及 Engine 负责。
+//! 交易所协议、账本写入、HTTP 请求和进程生命周期由相邻模块与应用负责。
 
+use crate::execution_client_order_id;
+use crate::repair_runtime::RepairCoordinator;
+use crate::runtime_support::{WorkerBackoff, unix_timestamp_ns, wait_or_cancel};
+use crate::trade_trace::{TradeTraceLog, classify_operation};
 use crate::{
-    repair_runtime::RepairCoordinator,
-    runtime_support::{
-        WorkerBackoff, execution_client_order_id, unix_timestamp_ns, wait_or_cancel,
-    },
-    trade_trace::{TradeTraceLog, classify_operation},
+    AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, ExchangeEventHub, ExecutionLeg,
+    ExecutionQuote, FormulaLegInput, FormulaRuntimeInput, FreshPairBboSnapshot,
+    FuturesRatioBatchInput, HedgingLegRole, LegExecutionResult, LegPlanDecision, LegPlanningInput,
+    MarketChangeHub, MarketSnapshot, MarketStore, NotificationService, OpeningBalancePolicy,
+    PairBboSnapshotError, PairLockRegistry, PairNotionalBbo, PlanBlockReason, PositionBatchSignal,
+    PositionBatchSignalInput, PositionConvergenceExecutor, QuoteFx, RatioQuantityRange,
+    RuntimeHedgingStore, SharedRuntimeHedgingRecord, SpreadBatchInput, SpreadThresholdCyclePhase,
+    StableFxStore, StrategistMarketInput, TickStore, amount_order_size, common_lot_step,
+    futures_ratio_amount_input, futures_ratio_close_batch, futures_ratio_open_batch,
+    futures_ratio_quotes, hedging_account_scope, hedging_pair, hedging_pair_id, hedging_quote_fx,
+    pair_leg_lock_key, plan_leg, position_batch_signal_with_close_tier, spread_order_batch,
+    threshold_notification_messages,
 };
 use anyhow::{Context, Result, anyhow};
 use arb_domain::{
     AccountPosition, AccountScope, ExchangeAlertStage, FuturesRatioConfig, HedgingLeg,
     HedgingRecord, HedgingStatus, InstrumentMetadata, InstrumentTradingStatus, MarketType,
-    PairCatalogEntry, PairMarketKind, PositionSide, is_position_cycle_strategy, market_pair,
-    market_pair_id, product_execution_policy, venue_execution_policy,
+    PairCatalogEntry, PairMarketKind, PositionSide, is_position_cycle_strategy,
+    product_execution_policy, venue_execution_policy,
 };
 #[cfg(test)]
 use arb_domain::{FUTURES_RATIO_STRATEGY_ID, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, TickType};
-use arb_engine_core::{
-    AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, ExchangeEventHub, ExecutionLeg,
-    ExecutionQuote, FormulaLegInput, FormulaRuntimeInput, FreshPairBboSnapshot,
-    FuturesRatioBatchInput, HedgingLegRole, LegExecutionResult, LegPlanDecision, LegPlanningInput,
-    MarketChangeHub, MarketSnapshot, MarketStore, NotificationService, OpeningBalancePolicy,
-    PairBboSnapshotError, PairLegLockKey, PairLockRegistry, PairNotionalBbo, PlanBlockReason,
-    PositionBatchSignal, PositionBatchSignalInput, PositionConvergenceExecutor, QuoteFx,
-    RatioQuantityRange, RuntimeHedgingStore, SharedRuntimeHedgingRecord, SpreadBatchInput,
-    SpreadThresholdCyclePhase, StableFxStore, StrategistMarketInput, TickStore, amount_order_size,
-    common_lot_step, futures_ratio_amount_input, futures_ratio_close_batch,
-    futures_ratio_open_batch, futures_ratio_quotes, hedging_quote_fx, plan_leg,
-    position_batch_signal_with_close_tier, spread_order_batch, threshold_notification_messages,
-};
 use arb_ports::{ControlStatePort, SubscriptionCoordinator};
 use rust_decimal::Decimal;
 use std::{
@@ -54,11 +52,10 @@ use tokio_util::sync::CancellationToken;
 
 mod diagnostics;
 mod persistent_gate;
+use crate::record_execution_errors;
 use diagnostics::funds_paused_diagnostic;
-pub(crate) use diagnostics::record_execution_errors;
-pub(crate) use diagnostics::{
+pub use diagnostics::{
     HedgingExecutionDiagnostic, degraded_account_diagnostic, halted_instrument_diagnostic,
-    result_label as execution_result_label,
 };
 
 const THRESHOLD_MONITOR_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
@@ -80,14 +77,14 @@ struct RuntimeHedgingState {
     record: SharedRuntimeHedgingRecord,
     spread_cycle_phase: Mutex<Option<SpreadThresholdCyclePhase>>,
     ratio_ranges: Mutex<(Option<RatioQuantityRange>, Option<RatioQuantityRange>)>,
-    card: Arc<Mutex<arb_engine_core::CardState>>,
+    card: Arc<Mutex<crate::CardState>>,
     observation: Mutex<Option<HedgingTickObservation>>,
 }
 
 type SharedRuntimeHedging = Arc<RuntimeHedgingState>;
 
-/// 为每个 `arbitern` 风格 Hedging 管理一条逐 Tick 策略任务。
-pub(crate) struct HedgingRuntime {
+/// 为每个 Hedging 管理一条逐 Tick 策略任务，以及共享修复与提醒任务。
+pub struct HedgingRuntime {
     state: Arc<dyn ControlStatePort>,
     ticks: Arc<TickStore>,
     markets: Arc<MarketStore>,
@@ -112,7 +109,7 @@ pub(crate) struct HedgingRuntime {
 impl HedgingRuntime {
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub fn new(
         state: Arc<dyn ControlStatePort>,
         ticks: Arc<TickStore>,
         markets: Arc<MarketStore>,
@@ -124,7 +121,7 @@ impl HedgingRuntime {
         exchange_events: Arc<ExchangeEventHub>,
         runtime_hedgings: Arc<RuntimeHedgingStore>,
         fx: Arc<StableFxStore>,
-        operator_log_emitter: crate::log_runtime::OperatorLogEmitter,
+        operator_log_emitter: crate::OperatorLogEmitter,
         shutdown: CancellationToken,
     ) -> Self {
         let locks = Arc::new(PairLockRegistry::new());
@@ -166,21 +163,20 @@ impl HedgingRuntime {
     }
 
     /// 控制面展示与下单信号共用的两腿计价币换算。
-    pub(crate) async fn quote_fx(
-        &self,
-        long: &HedgingLeg,
-        short: &HedgingLeg,
-        now_ns: i64,
-    ) -> QuoteFx {
+    pub async fn quote_fx(&self, long: &HedgingLeg, short: &HedgingLeg, now_ns: i64) -> QuoteFx {
         hedging_quote_fx(&self.markets, &self.fx, long, short, now_ns).await
     }
 
     /// Called only after a stopped, flat configuration rebind has been persisted.
-    pub(crate) async fn clear_closing_ratio(&self, id: &str) {
+    pub async fn clear_closing_ratio(&self, id: &str) {
         self.runtime_hedgings.clear_closing_ratio(id).await;
     }
 
-    pub(crate) async fn restore(&self) -> Result<()> {
+    /// 恢复卡片及检查点，启动共享修复与提醒任务。
+    ///
+    /// # Errors
+    /// 返回卡片配置、检查点恢复或策略同步失败。
+    pub async fn restore(&self) -> Result<()> {
         // 独立补仓巡检器先取得生命周期所有权；它不接受 Tick 任务，只扫描随后安装的内存 Hedging。
         self.runtime_hedgings
             .set_global_settings(self.state.load_card_settings().await?)
@@ -201,6 +197,7 @@ impl HedgingRuntime {
                     .await
                     .map_err(|error| anyhow!(error.to_string()))?;
                 tracing::info!(
+                    target: "arb_engine::hedging_runtime",
                     hedging = %record.state.hedging.id,
                     "removed persisted hedging for temporarily unsupported Coin-M market"
                 );
@@ -231,7 +228,10 @@ impl HedgingRuntime {
     }
 
     /// 在非交易热路径中恢复普通/FR 定义并重建指定 Hedging 的内存策略任务。
-    pub(crate) async fn sync(&self, id: &str, source: &'static str) -> Result<()> {
+    ///
+    /// # Errors
+    /// 返回读取配置、校验策略或订阅行情失败。
+    pub async fn sync(&self, id: &str, source: &'static str) -> Result<()> {
         let _lifecycle = self.lifecycle.lock().await;
         if self.reset_paused.load(Ordering::Acquire) {
             return Ok(());
@@ -245,6 +245,7 @@ impl HedgingRuntime {
             .map_err(|error| anyhow!(error.to_string()))?
         else {
             tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.runtime.synced",
                 hedging = id,
                 source,
@@ -267,13 +268,14 @@ impl HedgingRuntime {
                 .execution_error = None;
             for leg in [&record.state.hedging.long, &record.state.hedging.short] {
                 if let Err(error) = self.ensure_leg(leg).await {
-                    tracing::warn!(hedging = id, %error, "explicit close is waiting for this leg's market data");
+                    tracing::warn!(target: "arb_engine::hedging_runtime", hedging = id, %error, "explicit close is waiting for this leg's market data");
                 }
             }
             return Ok(());
         }
         if let Err(error) = validate_runtime_strategy(&record) {
             tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.runtime.unsupported_strategy",
                 hedging = %record.state.hedging.id,
                 source,
@@ -284,6 +286,7 @@ impl HedgingRuntime {
         }
         if let Err(error) = self.ensure_leg(&record.state.hedging.long).await {
             tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.runtime.sync_failed",
                 hedging = %record.state.hedging.id,
                 source,
@@ -296,6 +299,7 @@ impl HedgingRuntime {
         }
         if let Err(error) = self.ensure_leg(&record.state.hedging.short).await {
             tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.runtime.sync_failed",
                 hedging = %record.state.hedging.id,
                 source,
@@ -350,7 +354,7 @@ impl HedgingRuntime {
         let task_id = id.to_owned();
         let task = tokio::spawn(async move {
             if let Err(error) = Box::pin(worker.run(task_cancel)).await {
-                tracing::warn!(hedging = %task_id, %error, "hedging strategist stopped");
+                tracing::warn!(target: "arb_engine::hedging_runtime", hedging = %task_id, %error, "hedging strategist stopped");
             }
         });
         self.tasks.lock().await.insert(
@@ -362,6 +366,7 @@ impl HedgingRuntime {
             },
         );
         tracing::info!(
+            target: "arb_engine::hedging_runtime",
             event = "hedging.runtime.synced",
             hedging = id,
             source,
@@ -373,7 +378,10 @@ impl HedgingRuntime {
     }
 
     /// 重新启动所有引用已变更 Strategy 的 Hedging，使控制面修改不必等待下一条行情。
-    pub(crate) async fn sync_strategy(&self, strategy_id: &str) -> Result<()> {
+    ///
+    /// # Errors
+    /// 返回读取或同步使用该策略的卡片时遇到的错误。
+    pub async fn sync_strategy(&self, strategy_id: &str) -> Result<()> {
         let mut ids = Vec::new();
         for record in self.runtime_hedgings.snapshot().await {
             if record.state.hedging.strategy == strategy_id {
@@ -386,7 +394,7 @@ impl HedgingRuntime {
         Ok(())
     }
 
-    pub(crate) async fn stop(&self, id: &str) {
+    pub async fn stop(&self, id: &str) {
         let _lifecycle = self.lifecycle.lock().await;
         self.stop_task(id).await;
     }
@@ -401,13 +409,13 @@ impl HedgingRuntime {
     }
 
     /// Stop and join every order producer before an explicit account reset can submit reductions.
-    pub(crate) async fn pause_for_reset(&self) {
+    pub async fn pause_for_reset(&self) {
         self.reset_paused.store(true, Ordering::Release);
         self.repairs.stop().await;
         self.join().await;
     }
 
-    pub(crate) async fn join(&self) {
+    pub async fn join(&self) {
         let _lifecycle = self.lifecycle.lock().await;
         // 先在锁内取走句柄，再在锁外等待，避免关闭慢任务阻塞并发 stop/sync。
         let tasks = self
@@ -423,7 +431,7 @@ impl HedgingRuntime {
         }
         self.repairs.join().await;
         if let Err(error) = self.repairs.persist_card_state().await {
-            tracing::warn!(%error, "card cache flush failed during shutdown");
+            tracing::warn!(target: "arb_engine::hedging_runtime", %error, "card cache flush failed during shutdown");
         }
         self.runtime_hedgings.clear().await;
         if let Some(running) = self.threshold_monitor.lock().await.take() {
@@ -466,7 +474,7 @@ impl HedgingRuntime {
     }
 
     /// Returns the current in-memory target for control-plane projection without touching `SQLite`.
-    pub(crate) async fn current_record(&self, id: &str) -> Option<HedgingRecord> {
+    pub async fn current_record(&self, id: &str) -> Option<HedgingRecord> {
         let mut record = self.runtime_hedgings.current(id).await?;
         record.execution = self
             .runtime_hedgings
@@ -482,7 +490,7 @@ impl HedgingRuntime {
         Some(record)
     }
 
-    pub(crate) async fn global_settings(&self) -> serde_json::Value {
+    pub async fn global_settings(&self) -> serde_json::Value {
         let settings = self.runtime_hedgings.global_settings().await;
         serde_json::json!({
             "settings": settings.unwrap_or_default(),
@@ -491,13 +499,13 @@ impl HedgingRuntime {
         })
     }
 
-    pub(crate) async fn set_global_settings(&self, settings: arb_domain::CardGlobalSettings) {
+    pub async fn set_global_settings(&self, settings: arb_domain::CardGlobalSettings) {
         self.runtime_hedgings
             .set_global_settings(Some(settings))
             .await;
     }
 
-    pub(crate) async fn runtime_state(&self, id: &str) -> serde_json::Value {
+    pub async fn runtime_state(&self, id: &str) -> serde_json::Value {
         let pending = self.accounts.active_strategy_orders(id).await;
         let worker_running = self
             .tasks
@@ -519,7 +527,11 @@ impl HedgingRuntime {
         })
     }
 
-    pub(crate) async fn request_rebalance(
+    /// 为卡片登记一次显式再平衡。
+    ///
+    /// # Errors
+    /// 卡片不可用、比值无效或差额不足时返回错误。
+    pub async fn request_rebalance(
         &self,
         id: &str,
         mode: arb_domain::CardRebalanceMode,
@@ -557,7 +569,10 @@ impl HedgingRuntime {
     }
 
     /// Records one manual open; the next two-leg Tick opens one minimum batch at its BBO.
-    pub(crate) async fn request_manual_open(&self, id: &str) -> Result<()> {
+    ///
+    /// # Errors
+    /// 卡片当前状态或策略不允许手动开仓，或读取时钟失败时返回错误。
+    pub async fn request_manual_open(&self, id: &str) -> Result<()> {
         let record = self
             .current_record(id)
             .await
@@ -585,7 +600,11 @@ impl HedgingRuntime {
         Ok(())
     }
 
-    pub(crate) async fn reset_card_position(
+    /// 重置内存卡片分账或执行强制利润结算。
+    ///
+    /// # Errors
+    /// 卡片不可用、执行锁被占用、结算条件不满足或持久化失败时返回错误。
+    pub async fn reset_card_position(
         &self,
         id: &str,
         values: Option<[(Decimal, Option<Decimal>); 2]>,
@@ -628,7 +647,7 @@ impl HedgingRuntime {
     }
 
     /// An explicit operator re-enable also ends an unfinished stop-loss close.
-    pub(crate) async fn clear_disable_open(&self, id: &str) {
+    pub async fn clear_disable_open(&self, id: &str) {
         let card = self.runtime_hedgings.card(id).await;
         let mut card = card.lock().await;
         card.disable_open = false;
@@ -636,7 +655,7 @@ impl HedgingRuntime {
     }
 
     /// 全部已安装卡片当前的执行诊断，供后台诊断日志采样；只读内存。
-    pub(crate) async fn execution_diagnostics(&self) -> Vec<(String, HedgingExecutionDiagnostic)> {
+    pub async fn execution_diagnostics(&self) -> Vec<(String, HedgingExecutionDiagnostic)> {
         let mut out = Vec::new();
         for id in self.runtime_hedgings.ids().await {
             if let Some(diagnostic) = self.execution_diagnostic(&id).await {
@@ -647,10 +666,7 @@ impl HedgingRuntime {
     }
 
     /// 投影原单待确认状态或 Worker 最近 Tick 结果；只读内存，不触发评估或交易。
-    pub(crate) async fn execution_diagnostic(
-        &self,
-        id: &str,
-    ) -> Option<HedgingExecutionDiagnostic> {
+    pub async fn execution_diagnostic(&self, id: &str) -> Option<HedgingExecutionDiagnostic> {
         let card = self.runtime_hedgings.card(id).await;
         let card = card.lock().await;
         if let Some(message) = &card.execution_error {
@@ -689,7 +705,7 @@ impl HedgingRuntime {
         let pending = self.accounts.active_strategy_orders(id).await;
         if pending
             .iter()
-            .any(|order| order.started_at.elapsed() >= arb_engine_core::CARD_ORDER_CHECK_DELAY)
+            .any(|order| order.started_at.elapsed() >= crate::CARD_ORDER_CHECK_DELAY)
         {
             return Some(HedgingExecutionDiagnostic {
                 code: "order-confirmation-pending",
@@ -1008,7 +1024,7 @@ struct PairCloseCheck<'a> {
 }
 
 /// 卡片与日志使用的停止交易原因；具体交易所状态由巡检通知和卡片腿信息给出。
-pub(crate) const INSTRUMENT_HALTED_REASON: &str =
+const INSTRUMENT_HALTED_REASON: &str =
     "合约已停止交易（下架、结算或暂停），不再按信号下单；请清仓或从自选移除该组合。";
 
 /// 每个 Tick 都可能短暂命中、随后自然放行的闸门。它们与真实等待状态逐 Tick 交替，
@@ -1059,6 +1075,7 @@ impl HedgingStrategyWorker {
             std::time::Instant::now(),
         ) {
             Some(persistent_gate::GateTransition::Started { outcome, elapsed }) => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.persistent_gate",
                 hedging = %self.id,
                 outcome,
@@ -1067,6 +1084,7 @@ impl HedgingStrategyWorker {
                 "卡片持续被瞬时闸门阻塞，期间不会下单"
             ),
             Some(persistent_gate::GateTransition::Ended { outcome, elapsed }) => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.persistent_gate",
                 hedging = %self.id,
                 outcome,
@@ -1113,12 +1131,14 @@ impl HedgingStrategyWorker {
     fn log_pair_gate_observation(&self, observation: HedgingTickObservation) {
         match observation {
             HedgingTickObservation::PairLockBusy => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "pair-lock-busy",
                 "Hedging Tick 评估被组合锁阻止"
             ),
             HedgingTickObservation::MissingMetadata { role } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "missing-market-metadata",
@@ -1126,6 +1146,7 @@ impl HedgingStrategyWorker {
                 "Hedging Tick 缺少交易规则"
             ),
             HedgingTickObservation::MissingAccountState { role } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "missing-account-state",
@@ -1137,6 +1158,7 @@ impl HedgingStrategyWorker {
                 short_actual,
                 scale,
             } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "invalid-pair-balance",
@@ -1146,12 +1168,14 @@ impl HedgingStrategyWorker {
                 "Hedging Tick 无法计算双腿平衡"
             ),
             HedgingTickObservation::PendingIntent => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "pending-intent",
                 "Hedging Tick 等待未决订单事实"
             ),
             HedgingTickObservation::MarketDataUnavailable { stage, error } => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = pair_bbo_error_name(error),
@@ -1166,12 +1190,14 @@ impl HedgingStrategyWorker {
     fn log_strategy_gate_observation(&self, observation: HedgingTickObservation) {
         match observation {
             HedgingTickObservation::StrategyParametersMissing => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "strategy-parameters-missing",
                 "Hedging Tick 缺少价差策略参数"
             ),
             HedgingTickObservation::NotionalSettingsMissing { stage } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "notional-settings-missing",
@@ -1183,6 +1209,7 @@ impl HedgingStrategyWorker {
                 long_step,
                 short_step,
             } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "common-lot-step-unavailable",
@@ -1192,6 +1219,7 @@ impl HedgingStrategyWorker {
                 "Hedging Tick 无法得到两腿共同数量步长"
             ),
             HedgingTickObservation::BatchIdle { reason } => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.waiting",
                 hedging = %self.id,
                 outcome = "batch-not-submitted",
@@ -1206,11 +1234,13 @@ impl HedgingStrategyWorker {
     fn log_execution_observation(&self, observation: HedgingTickObservation) {
         match observation {
             HedgingTickObservation::OpeningMinimumBlocked { role, reason } => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked", hedging = %self.id,
                 outcome = "opening-leg-below-minimum", role, %reason,
                 "开仓低于本腿交易所最低要求，未提交本批开仓"
             ),
             HedgingTickObservation::InstrumentNotReady { role, reason } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "instrument-not-ready",
@@ -1219,6 +1249,7 @@ impl HedgingStrategyWorker {
                 "Hedging 合约执行检查未通过"
             ),
             HedgingTickObservation::ExecutionPortUnavailable { role } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "execution-port-unavailable",
@@ -1226,6 +1257,7 @@ impl HedgingStrategyWorker {
                 "Hedging Tick 找不到精确账户产品执行端口"
             ),
             HedgingTickObservation::OpeningBalanceUnavailable { role } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "opening-balance-unavailable",
@@ -1237,6 +1269,7 @@ impl HedgingStrategyWorker {
                 available,
                 minimum_per_leg,
             } => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "opening-balance-below-minimum",
@@ -1246,6 +1279,7 @@ impl HedgingStrategyWorker {
                 "任意一腿可用余额不足本批最低要求，本轮不提交双腿订单"
             ),
             HedgingTickObservation::OrderSizeUnavailable => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "order-size-unavailable",
@@ -1257,6 +1291,7 @@ impl HedgingStrategyWorker {
                 capacity_notional,
                 position_limit,
             } => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "opening-block-above-capacity",
@@ -1271,6 +1306,7 @@ impl HedgingStrategyWorker {
                 common_step,
                 minimum_opening_notional,
             } => tracing::warn!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.blocked",
                 hedging = %self.id,
                 outcome = "order-quantity-rounded-to-zero",
@@ -1283,6 +1319,7 @@ impl HedgingStrategyWorker {
                 selected_notional,
                 minimum_pair_notional,
             } => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.execution_skipped",
                 hedging = %self.id,
                 outcome = "opening-amount-below-minimum",
@@ -1298,6 +1335,7 @@ impl HedgingStrategyWorker {
             }
             | HedgingTickObservation::ExecutionRecorded { .. } => {}
             HedgingTickObservation::ExecutionResult { first, second } => tracing::info!(
+                target: "arb_engine::hedging_runtime",
                 event = "hedging.tick.execution_skipped",
                 hedging = %self.id,
                 outcome = "pair-execution-without-submit",
@@ -1320,7 +1358,7 @@ impl HedgingStrategyWorker {
                 Ok(()) => return Ok(()),
                 Err(error) => {
                     let delay = backoff.failure_delay();
-                    tracing::warn!(hedging = %self.id, %error, retry_ms = delay.as_millis(), "hedging strategist failed; backing off before restart");
+                    tracing::warn!(target: "arb_engine::hedging_runtime", hedging = %self.id, %error, retry_ms = delay.as_millis(), "hedging strategist failed; backing off before restart");
                     if !wait_or_cancel(&shutdown, delay).await {
                         return Ok(());
                     }
@@ -1500,10 +1538,10 @@ impl HedgingStrategyWorker {
             .await
             .rate;
         let mut card = self.runtime_state.card.lock().await;
-        let evaluation = arb_engine_core::evaluate_card_price_alerts(
+        let evaluation = crate::evaluate_card_price_alerts(
             options,
             card.price_alert,
-            arb_engine_core::CardPriceAlertInput {
+            crate::CardPriceAlertInput {
                 is_ratio: config.is_some(),
                 open_point: if config.is_some() {
                     quotes
@@ -1511,7 +1549,7 @@ impl HedgingStrategyWorker {
                         .ask_price
                         .checked_div(quotes.second.bid_price * fx)
                 } else {
-                    arb_engine_core::symmetric_spread_bps(
+                    crate::symmetric_spread_bps(
                         quotes.second.bid_price * h.scale * fx,
                         quotes.first.ask_price,
                     )
@@ -1522,19 +1560,19 @@ impl HedgingStrategyWorker {
                         .bid_price
                         .checked_div(quotes.second.ask_price * fx)
                 } else {
-                    arb_engine_core::symmetric_spread_bps(
+                    crate::symmetric_spread_bps(
                         quotes.second.ask_price * h.scale * fx,
                         quotes.first.bid_price,
                     )
                 },
                 open_change_percent: a.entry_price.and_then(|price| {
-                    arb_engine_core::card_price_change_percent(
+                    crate::card_price_change_percent(
                         price,
                         (quotes.first.bid_price + quotes.first.ask_price) / Decimal::from(2),
                     )
                 }),
                 close_change_percent: b.entry_price.and_then(|price| {
-                    arb_engine_core::card_price_change_percent(
+                    crate::card_price_change_percent(
                         price,
                         (quotes.second.bid_price + quotes.second.ask_price) / Decimal::from(2),
                     )
@@ -1546,7 +1584,7 @@ impl HedgingStrategyWorker {
         card.price_alert = evaluation.next_state;
         drop(card);
         for event in evaluation.events {
-            use arb_engine_core::CardPriceAlertEvent;
+            use crate::CardPriceAlertEvent;
             let text = match event {
                 CardPriceAlertEvent::PriceChange {
                     open_change_percent,
@@ -1800,7 +1838,7 @@ impl HedgingStrategyWorker {
         mut context: TargetExecutionContext,
         mode: arb_domain::CardRebalanceMode,
     ) -> Result<HedgingTickObservation> {
-        use arb_engine_core::{CardRebalanceInput, CardRebalancePair};
+        use crate::{CardRebalanceInput, CardRebalancePair};
         {
             let mut card = self.runtime_state.card.lock().await;
             card.stopped = false;
@@ -1866,7 +1904,7 @@ impl HedgingStrategyWorker {
         let value_ratio = FuturesRatioConfig::from_params(&h.params)
             .filter(|_| ratio)
             .map_or(Decimal::ONE, |config| config.position_value_ratio);
-        let Some((leg, quantity)) = arb_engine_core::plan_card_rebalance(CardRebalanceInput {
+        let Some((leg, quantity)) = crate::plan_card_rebalance(CardRebalanceInput {
             pair,
             mode,
             a_kind,
@@ -1938,11 +1976,7 @@ impl HedgingStrategyWorker {
                 (reference, quantities[index] / scale, quantity / scale)
             };
             if amount
-                > arb_engine_core::card_opening_capacity(
-                    settings.max_position_notional,
-                    reference,
-                    held,
-                )
+                > crate::card_opening_capacity(settings.max_position_notional, reference, held)
             {
                 return Ok(HedgingTickObservation::BatchIdle {
                     reason: "rebalance-capacity",
@@ -2031,7 +2065,7 @@ impl HedgingStrategyWorker {
                 .account_risk(&position.key.account, position.key.market_type)
                 .await
             {
-                mmr[index] = arb_engine_core::card_maintenance_ratio(&risk.risk_metrics);
+                mmr[index] = crate::card_maintenance_ratio(&risk.risk_metrics);
             }
             if venue_execution_policy(position.key.account.venue).reads_liquidation_distance {
                 let positions = self.accounts.positions(&position.key.account).await;
@@ -2074,14 +2108,14 @@ impl HedgingStrategyWorker {
         let spot_spot = [hedging.long.market_type, hedging.short.market_type]
             .into_iter()
             .all(|m| PairMarketKind::from_market_type(m) == PairMarketKind::Spot);
-        arb_engine_core::card_risk_action(&context.record.execution, mmr, liq, spot_spot)
+        crate::card_risk_action(&context.record.execution, mmr, liq, spot_spot)
     }
 
     async fn handle_card_pending(
         &self,
         context: &TargetExecutionContext,
     ) -> Result<Option<HedgingTickObservation>> {
-        use arb_engine_core::CardPendingAction;
+        use crate::CardPendingAction;
         let pending = self.accounts.active_strategy_orders(&self.id).await;
         let (_, force_reduce) = self.card_risk(context).await;
         if self
@@ -2136,7 +2170,7 @@ impl HedgingStrategyWorker {
         }
     }
 
-    async fn retry_card_order(&self, pending: &arb_engine_core::PendingOrder) -> Result<()> {
+    async fn retry_card_order(&self, pending: &crate::PendingOrder) -> Result<()> {
         let Some(owner) = self
             .accounts
             .strategy_positions
@@ -2180,7 +2214,7 @@ impl HedgingStrategyWorker {
         } else {
             -order.quantity
         };
-        let plan = arb_engine_core::PlannedLeg {
+        let plan = crate::PlannedLeg {
             order,
             position_seed: position,
             account_seed: None,
@@ -2322,7 +2356,7 @@ impl HedgingStrategyWorker {
                 maximum_notional,
             ))
         } else {
-            arb_engine_core::spread_quantity_range(
+            crate::spread_quantity_range(
                 ranges.0,
                 market(
                     &context.long_metadata,
@@ -2369,11 +2403,11 @@ impl HedgingStrategyWorker {
             let Some((_, entry, exit)) = spread_threshold_parameters(hedging) else {
                 return Ok(HedgingTickObservation::StrategyParametersMissing);
             };
-            let open = arb_engine_core::symmetric_spread_bps(
+            let open = crate::symmetric_spread_bps(
                 context.quotes.second.bid_price * hedging.scale * context.fx.rate,
                 context.quotes.first.ask_price,
             );
-            let close = arb_engine_core::symmetric_spread_bps(
+            let close = crate::symmetric_spread_bps(
                 context.quotes.second.ask_price * hedging.scale * context.fx.rate,
                 context.quotes.first.bid_price,
             );
@@ -2457,11 +2491,7 @@ impl HedgingStrategyWorker {
                     pending.quantity / hedging.scale
                 };
                 if normalized
-                    > arb_engine_core::card_opening_capacity(
-                        settings.max_position_notional,
-                        reference,
-                        held,
-                    )
+                    > crate::card_opening_capacity(settings.max_position_notional, reference, held)
                 {
                     if full_latch_enabled(role) {
                         self.runtime_state.card.lock().await.disable_open = true;
@@ -2525,14 +2555,14 @@ impl HedgingStrategyWorker {
                 )
                 .await;
         }
-        let (held, reserve) = arb_engine_core::position_batch_amounts(
+        let (held, reserve) = crate::position_batch_amounts(
             ratio_mode,
             (context.long_actual.quantity, context.short_actual.quantity),
             (a_ref, b_ref),
             (a_range, b_range),
         );
         let closing_bbo = target_action_bbo(&context.quotes, false);
-        let (market_close_value, _) = arb_engine_core::spread_close_amounts(
+        let (market_close_value, _) = crate::spread_close_amounts(
             closing_bbo,
             (context.long_actual.quantity, context.short_actual.quantity),
             hedging.scale,
@@ -2638,7 +2668,7 @@ impl HedgingStrategyWorker {
             }
         };
         let native_close_minimum = |metadata: &InstrumentMetadata, price| {
-            arb_engine_core::minimum_order_quantity(target_order_market(metadata, price, false))
+            crate::minimum_order_quantity(target_order_market(metadata, price, false))
         };
         let close_minima =
             native_close_minimum(&context.long_metadata, closing_bbo.long_price).zip(
@@ -2747,7 +2777,7 @@ impl HedgingStrategyWorker {
             && record.execution.ab_first.is_none()
             && (opening || reduce.is_none_or(|amount| amount >= market_close_value))
             && pretrade_balance_has_cash_long(&hedging.long)
-            && let Some((leg, quantity)) = arb_engine_core::card_pretrade_rebalance(
+            && let Some((leg, quantity)) = crate::card_pretrade_rebalance(
                 [
                     context.long_actual.quantity,
                     context.short_actual.quantity / hedging.scale,
@@ -2804,8 +2834,7 @@ impl HedgingStrategyWorker {
                     context.short_actual.quantity / hedging.scale
                 };
                 if opening
-                    && quantity
-                        > arb_engine_core::card_opening_capacity(limit, position_reference, held)
+                    && quantity > crate::card_opening_capacity(limit, position_reference, held)
                 {
                     if full_latch_enabled(role) {
                         self.runtime_state.card.lock().await.disable_open = true;
@@ -2905,7 +2934,7 @@ impl HedgingStrategyWorker {
                     let account = hedging_account_scope(leg);
                     // Unpublished or stale margin leaves sizing unchanged; the executor applies
                     // the same unavailable/insufficient semantics before submission.
-                    let Some(metric) = arb_engine_core::opening_margin_metric(
+                    let Some(metric) = crate::opening_margin_metric(
                         &self.accounts,
                         &account,
                         leg.market_type,
@@ -2916,7 +2945,7 @@ impl HedgingStrategyWorker {
                         continue;
                     };
                     let Some((available, leverage)) =
-                        arb_engine_core::fresh_opening_margin(&metric, leverage, context.now_ns)
+                        crate::fresh_opening_margin(&metric, leverage, context.now_ns)
                     else {
                         continue;
                     };
@@ -3034,7 +3063,7 @@ impl HedgingStrategyWorker {
             .any(|(role, q, held, price)| {
                 selected(role)
                     && full_latch_enabled(role)
-                    && q > arb_engine_core::card_opening_capacity(limit, price, held)
+                    && q > crate::card_opening_capacity(limit, price, held)
             });
             if full {
                 self.runtime_state.card.lock().await.disable_open = true;
@@ -3088,7 +3117,7 @@ impl HedgingStrategyWorker {
                 && !ratio_mode
                 && context.long_actual.quantity.is_zero()
                 && context.short_actual.quantity.is_zero()
-                && let Some(capacity) = arb_engine_core::spread_opening_capacity(&spread_open_input)
+                && let Some(capacity) = crate::spread_opening_capacity(&spread_open_input)
                 && a_range.minimum > capacity
             {
                 return Ok(HedgingTickObservation::OpeningBlockAboveCapacity {
@@ -3269,7 +3298,7 @@ impl HedgingStrategyWorker {
             if matches!(selected, LegPlanDecision::Ready(_))
                 && let LegPlanDecision::Ready(plan) = peer
             {
-                next_ab = Some(arb_engine_core::CardAbPending {
+                next_ab = Some(crate::CardAbPending {
                     leg: peer_leg,
                     opening,
                     quantity: plan.order.quantity,
@@ -3857,10 +3886,10 @@ fn minimum_target_order_quantity(
     let scale = context.record.state.hedging.scale;
     let hedging = &context.record.state.hedging;
     if arb_domain::is_ratio_strategy(&hedging.strategy) {
-        arb_engine_core::minimum_futures_ratio_order_quantity(long, short, scale)
+        crate::minimum_futures_ratio_order_quantity(long, short, scale)
     } else {
         let step = common_lot_step(long.lot_size, short.lot_size, scale)?;
-        arb_engine_core::strategist_steps(long, short, scale, Decimal::ZERO, step)
+        crate::strategist_steps(long, short, scale, Decimal::ZERO, step)
             .map(|steps| steps.executable)
     }
 }
@@ -3885,7 +3914,7 @@ fn plan_target_legs(
                         .checked_div(scale)
                         .ok_or_else(|| anyhow!("invalid ratio scale"))?,
                 );
-            arb_engine_core::futures_ratio_order_quantities(
+            crate::futures_ratio_order_quantities(
                 available,
                 scale,
                 context.long_metadata.quantity_step.unwrap_or_default(),
@@ -3965,7 +3994,7 @@ fn plan_order_legs(
         &context.short_ports,
         context.now_ns,
     );
-    let market = |decision: LegPlanDecision, quote: arb_engine_core::FreshBboSnapshot, role| {
+    let market = |decision: LegPlanDecision, quote: crate::FreshBboSnapshot, role| {
         let price = if let LegPlanDecision::Ready(plan) = &decision {
             if plan.order.side == arb_domain::OrderSide::Buy {
                 quote.ask_price
@@ -4049,7 +4078,7 @@ impl ThresholdMonitor {
                 }
                 Err(error) => {
                     let delay = backoff.failure_delay();
-                    tracing::warn!(%error, retry_ms = delay.as_millis(), "threshold monitor iteration failed; backing off");
+                    tracing::warn!(target: "arb_engine::hedging_runtime", %error, retry_ms = delay.as_millis(), "threshold monitor iteration failed; backing off");
                     delay
                 }
             };
@@ -4071,7 +4100,7 @@ impl ThresholdMonitor {
                                 () = shutdown.cancelled() => return,
                                 result = self.notifications.send(messages) => result,
                             };
-                            if let Err(error) = result { tracing::warn!(%error, "card price notification failed"); }
+                            if let Err(error) = result { tracing::warn!(target: "arb_engine::hedging_runtime", %error, "card price notification failed"); }
                         }
                     }
                 }
@@ -4148,7 +4177,7 @@ impl ThresholdMonitor {
             );
             for message in messages {
                 if let Err(error) = self.notifications.send(message).await {
-                    tracing::warn!(hedging = %hedging.id, %error, "threshold notification failed");
+                    tracing::warn!(target: "arb_engine::hedging_runtime", hedging = %hedging.id, %error, "threshold notification failed");
                 }
             }
         }
@@ -4174,21 +4203,6 @@ async fn leg_account_risk(accounts: &AccountMirror, leg: &HedgingLeg) -> Option<
     accounts
         .account_liquidation_probability(&hedging_account_scope(leg), leg.market_type)
         .await
-}
-
-fn hedging_account_scope(leg: &HedgingLeg) -> AccountScope {
-    AccountScope {
-        venue: leg.venue,
-        account_id: leg.account_id.clone(),
-    }
-}
-
-fn pair_leg_lock_key(leg: &HedgingLeg) -> PairLegLockKey {
-    PairLegLockKey::new(
-        hedging_account_scope(leg),
-        leg.market_type,
-        leg.instrument.clone(),
-    )
 }
 
 /// A cycle is flat only when neither leg can produce a legal close-to-zero order under that
@@ -4229,8 +4243,8 @@ fn pair_close_is_noop(input: &PairCloseCheck<'_>) -> Result<bool> {
         close_only: true,
         now_ns: input.now_ns,
     });
-    Ok(matches!(long, arb_engine_core::LegPlanDecision::Noop)
-        && matches!(short, arb_engine_core::LegPlanDecision::Noop))
+    Ok(matches!(long, crate::LegPlanDecision::Noop)
+        && matches!(short, crate::LegPlanDecision::Noop))
 }
 
 fn spread_threshold_parameters(
@@ -4325,14 +4339,6 @@ async fn leg_position(
         .filter(|position| position.matches_direction(preferred_side))
 }
 
-fn hedging_pair(leg: &HedgingLeg) -> String {
-    market_pair(leg.venue, leg.market_type, &leg.instrument)
-}
-
-fn hedging_pair_id(leg: &HedgingLeg) -> arb_domain::PairId {
-    market_pair_id(leg.venue, leg.market_type, &leg.instrument)
-}
-
 fn notification_leg_label(leg: &HedgingLeg) -> String {
     format!(
         "{} · {} · {} · {}",
@@ -4348,12 +4354,12 @@ mod tests {
     use super::*;
     mod opening_funds;
     mod workflow;
+    use crate::MarketIngestor;
     use arb_domain::{
         AccountScope, HedgingExecutionSettings, HedgingNotionalExecutionSettings, HedgingRecord,
         InstrumentKind, InstrumentMetadata, MarketFrame, MarketType, OrderAcknowledgement,
         OrderSide, PositionKey, ReferenceData, RiskLimitSource, StoredHedging, SubmitOrder, Venue,
     };
-    use arb_engine_core::MarketIngestor;
     use arb_ports::{OrderExecutionError, OrderExecutionPort, OrderPreparationPort};
     use async_trait::async_trait;
 
@@ -4391,9 +4397,12 @@ mod tests {
     }
 
     fn test_trade_logs() -> Arc<TradeTraceLog> {
-        Arc::new(TradeTraceLog::new(
-            crate::log_runtime::OperatorLogEmitter::disconnected_for_test(),
-        ))
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        drop(receiver);
+        Arc::new(TradeTraceLog::new(crate::OperatorLogEmitter::new(
+            sender,
+            Arc::default(),
+        )))
     }
     use std::{
         collections::HashSet,
@@ -4591,7 +4600,7 @@ mod tests {
                     let mut order = intent_order(&seed, Decimal::ONE);
                     order.reduce_only = true;
                     let decision = if ready {
-                        LegPlanDecision::Ready(Box::new(arb_engine_core::PlannedLeg {
+                        LegPlanDecision::Ready(Box::new(crate::PlannedLeg {
                             ownership: None,
                             strategy_id: None,
                             order,

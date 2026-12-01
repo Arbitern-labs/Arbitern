@@ -386,15 +386,19 @@ dependencies = [
 name = "arb-engine-core"
 version = "0.1.0"
 dependencies = [
+ "adapter-gate",
+ "adapter-sqlite",
  "anyhow",
  "arb-domain",
  "arb-ports",
  "async-trait",
+ "base32",
  "base64",
  "futures-util",
  "getrandom 0.3.4",
  "hex",
  "rust_decimal",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

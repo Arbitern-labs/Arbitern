@@ -7,7 +7,8 @@
 1. 正常 Tick 從讀取內存快照、計算當前信號和生成計劃開始，到雙腿 prepare/place Future 返回之前，不格式化、發送或持久化交易日誌，不訪問日誌隊列或 SQLite。
 2. 333ms 修復掃描器在掃描、原單查詢和檢查失敗時可以使用普通非阻塞 `tracing`；選定顯式 reduce-only 腿後，從 prepare 到 place Future 返回之前同樣不訪問日誌隊列或 SQLite。
 3. 兩腿執行 Future 或單腿修復 Future 返回後，運行時在內存組裝一次結果並非阻塞提交；隊列滿、關閉或記錄無效可以丟棄整批並計數，不等待、不重試、不反向改變訂單、Intent、鎖或修復。
-4. `completed` 只表示執行 Future 返回。只有權威私有流或 REST 事實確認成交/殘量完成或合法 dust，才記錄 `converged`。卡片 2.5 秒 reset 只表示賬務投影更新，不代表交易所倉位已清零。
+4. 正常雙腿在組合鎖內投遞，評估結束後釋鎖。修復單腿在執行 Future 返回後按原路徑投遞，涵蓋掃描器保留組合鎖的情況。
+5. `completed` 只表示執行 Future 返回。只有權威私有流或 REST 事實確認成交/殘量完成或合法 dust，才記錄 `converged`。卡片 2.5 秒 reset 只表示賬務投影更新，不代表交易所倉位已清零。
 
 ## 最小信封
 
@@ -40,7 +41,7 @@ Episode 事件（settling、closed、funding）繼續用於賬務查詢和收益
 
 ## 存儲與驗證
 
-後臺消費者使用有界隊列和短事務批量寫入日誌表；日誌消費者退出、擁塞或 SQLite 臨時失敗不阻塞交易路徑。訂單、Fill、Funding、倉位和卡片 reset 事實由各自的賬本/內存投影保存。
+Engine 組裝交易 Trace，並通過 Apps 注入的發送端提交有界隊列。Apps 安裝 tracing 採集層，後臺消費者以短事務批量寫入日誌表；日誌消費者退出、擁塞或 SQLite 臨時失敗不阻塞交易路徑。訂單、Fill、Funding、倉位和卡片 reset 事實由各自的賬本/內存投影保存。
 
 合同檢查：
 

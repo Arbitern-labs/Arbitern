@@ -12,7 +12,6 @@ use crate::{
     auth::AuthService,
     config::{FixedPairStrategyDescriptor, RegisteredBboMarket, StrategyMarketDescriptor},
     dynamic_config::MarketConfigSnapshot,
-    hedging_runtime::HedgingRuntime,
     market_pipeline_runtime::MarketPipelineManager,
     runtime_support::{now_rfc3339, random_resource_id, timestamp_ns_rfc3339, unix_timestamp_ns},
     trading_reset_cleanup::TradingResetCleanup,
@@ -37,6 +36,7 @@ use arb_domain::{
     StrategyQuery as DomainStrategyQuery, StrategySource, ThresholdDefinition, TickType, TradeFill,
     Venue, builtin_metrics, builtin_strategies, builtin_thresholds,
 };
+use arb_engine_core::hedging_runtime::HedgingRuntime;
 use arb_engine_core::{
     AccessTokenService, AccessTokenServiceError, AccountExecutionRegistry, AccountMirror,
     AccountRuntimeManager, AccountRuntimeSummary, AccountRuntimeView, ExchangeEventHub,
