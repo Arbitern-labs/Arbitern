@@ -98,7 +98,7 @@ SQLite 連接啓用 WAL、5 秒 busy timeout 和 `NORMAL` synchronous；阻塞�
 
 ## 重啓恢復、窗口重放與審計
 
-- `recover_account` 返回賬本最高 sequence、尚無終態的訂單鏈和每個 PositionKey 的最新 Position Snapshot；這是不可變事實的重啓材料，不是 AccountMirror 的 live pending/補倉 claim 狀態。訂單無終態時仍必須按[訂單執行契約](./order-execution.md)通過 `OrderRecoveryPort` 查詢，禁止盲目重試；當前應用不會把 Astro pending 自動重新接管爲新的補倉任務。
+- `recover_account` 返回賬本最高 sequence、尚無終態的訂單鏈和每個 PositionKey 的最新 Position Snapshot；這是不可變事實的重啓材料，不是 AccountMirror 的 live pending/補倉 claim 狀態。訂單無終態時仍必須按[訂單執行契約](./order-execution.md)通過 `OrderRecoveryPort` 查詢，禁止盲目重試；當前應用不會把卡片 pending 自動重新接管爲新的補倉任務。
 - `recent(limit)` 按發生時間與 sequence 倒序返回最新事實，當前控制 API 固定讀取最多 200 條。
 - `replay` 強制 account、inclusive-exclusive 納秒窗口、最大 10,000 條 limit 和可選 kind/after-sequence，按插入 sequence 穩定返回；分頁調用使用上一頁最後 sequence。
 - `audit_order` 可按 venue order ID 或 client order ID 返回 Intent → Request → Acknowledgement → State → Fill → Fee 的實際已記錄鏈。
@@ -127,7 +127,7 @@ reference-tools 的交易所接口可把成交拆成 base/quote/fee 資產變化
 
 Tick→place 只安裝內存歸屬和事實；現有賬戶事實消費者在後臺 150ms 刷新與事實消費前寫入賬本。啓動先回放歸屬、ACK、訂單狀態、Fill、PositionSnapshot、FundingAllocation，再恢復原始未決 client ID 並補齊 Episode 投影。後臺歷史拉取覆蓋未決或缺少原始 Fill 的已知訂單。此實現不增加熱路徑持久預寫，因此發單後但歸屬尚未落庫即斷電的窗口仍不在恢復合同內，不能據賬戶總量自動認領舊倉位。
 
-資金費繼續使用交易所真實賬單，未採用 Astro 費率估算。按賬單時間前的賬戶數量檢查點與各卡片原始 Fill 份額分配，生成不可變 `FundingAllocationFact`：各卡片金額加未分配金額必須精確等於原始賬單；完整分配時尾項吸收十進制舍入餘量。賬戶有額外庫存時保留未分配份額；雙向混持、賬戶數量不足、缺少歷史檢查點或已知成交歷史尚未補齊時不猜測分配。每次分配修訂以同一原始賬單的完整份額和遞增 revision 追加到賬本（舊記錄默認爲 0），原始賬單和舊分攤不可修改。遲到歸屬補齊後重新按賬單時點計算；金額守恆且實際份額變化才追加 revision，相同賬單重複到達不增記。零份額保留在修訂中，以便撤回過期的歸屬。Episode 只能消費自身最新份額。
+資金費繼續使用交易所真實賬單，不採用整點費率估算。按賬單時間前的賬戶數量檢查點與各卡片原始 Fill 份額分配，生成不可變 `FundingAllocationFact`：各卡片金額加未分配金額必須精確等於原始賬單；完整分配時尾項吸收十進制舍入餘量。賬戶有額外庫存時保留未分配份額；雙向混持、賬戶數量不足、缺少歷史檢查點或已知成交歷史尚未補齊時不猜測分配。每次分配修訂以同一原始賬單的完整份額和遞增 revision 追加到賬本（舊記錄默認爲 0），原始賬單和舊分攤不可修改。遲到歸屬補齊後重新按賬單時點計算；金額守恆且實際份額變化才追加 revision，相同賬單重複到達不增記。零份額保留在修訂中，以便撤回過期的歸屬。Episode 只能消費自身最新份額。
 
 啓動先完整回放訂單、成交、倉位和分攤修訂，再重新覈對分攤並投影；60 秒資金費後臺也覈對已經保存的賬單，包含 Closed 輪次，不依賴重新下單或再次收到該賬單。EpisodeFunding 按原生賬單與輪次/腿的穩定身份保存最新 revision，替換舊投影並在同一事務重算資金費總額；舊版/重複通知不得覆蓋新版，狀態、成交和其他損益不變。分攤落賬成功但投影失敗時，後臺或重啓會冪等補投影。Settling 的最終重建若落後於庫中資金費 revision，放棄本輪寫入並重試，避免覆蓋剛修正的份額。
 

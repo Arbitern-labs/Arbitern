@@ -71,6 +71,6 @@
 
 1. 20/20 產品都實現 `OrderPreparationPort + OrderExecutionPort + OrderRecoveryPort + ExecutionHistoryPort`；arbitern 產品之外的兼容包裝不進入生產註冊表。
 2. `AccountExecutionRegistry` 只按精確 `AccountScope + MarketType` 註冊同一初始化產品實例；禁用或停止產品即註銷，不允許替換成另一賬戶的憑據。
-3. HedgingRuntime 在平衡 Tick 上要求兩腿均 Ready、開倉 prepare 全部通過後才併發 place；Tick 對任一訂單結果不做補倉移交。獨立單腿補倉器每 150ms 掃描全部活躍 Hedging，自主發現 pending/不平衡並取得組合鎖。逐腿滑點新建默認五 tick；訂單首次 submit 不同步 query，已發出訂單的 query、Binance Stock cancel/requery 與限次 Astro 救援均在該補倉掃描中按[訂單執行契約](./order-execution.md)推進。
+3. HedgingRuntime 在平衡 Tick 上要求兩腿均 Ready、開倉 prepare 全部通過後才併發 place；Tick 對任一訂單結果不做補倉移交。獨立單腿補倉器每 150ms 掃描全部活躍 Hedging，自主發現 pending/不平衡並取得組合鎖。逐腿滑點新建默認五 tick；訂單首次 submit 不同步 query，已發出訂單的 query、Binance Stock cancel/requery 與限次救援均在該補倉掃描中按[訂單執行契約](./order-execution.md)推進。
 4. EpisodeSettler 每 2 秒掃描，歸零/dust 連續 5 秒後進入 Settling；EpisodeReconciler 等 10 秒後全量拉兩腿權威歷史並原子重建 Closed，失敗 30 秒後重試。
 5. Open Episode funding 在啓動 10 秒後每 60 秒調度，Engine 以小時編號去重，每腿從 `max(openTime, latestFunding-2h)` 補拉。

@@ -2,7 +2,7 @@
 
 ## 行情資金費率
 
-Kraken Futures `/derivatives/api/v3/tickers` 同時返回兩套費率：`fundingRate` / `fundingRatePrediction` 是絕對值（每張合約的計價幣金額，約等於小數費率 × markPrice），`relativeFundingRate` / `relativeFundingRatePrediction` 是小時級小數費率。`FundingRateNext` 只取 `relativeFundingRate`：它是當前小時生效、在下一個整點結算的費率，與 `/derivatives/api/v4/historicalfundingrates` 最新一條的 `relativeFundingRate` 相同，和其他交易所“本期、下次結算”的小數費率語義一致；`SettleInterval` 固定 1 小時。預測值和絕對值不寫入 Tick。2026-10-19 實網 PF_XBTUSD：`fundingRate` 0.856、`relativeFundingRate` 0.0000103（markPrice 82767）。Kraken 公共 WS 只輸出 BBO，不含費率；`fetch_funding_quote` 不支持 Kraken，Astro 整點估算也跳過 Kraken。
+Kraken Futures `/derivatives/api/v3/tickers` 同時返回兩套費率：`fundingRate` / `fundingRatePrediction` 是絕對值（每張合約的計價幣金額，約等於小數費率 × markPrice），`relativeFundingRate` / `relativeFundingRatePrediction` 是小時級小數費率。`FundingRateNext` 只取 `relativeFundingRate`：它是當前小時生效、在下一個整點結算的費率，與 `/derivatives/api/v4/historicalfundingrates` 最新一條的 `relativeFundingRate` 相同，和其他交易所“本期、下次結算”的小數費率語義一致；`SettleInterval` 固定 1 小時。預測值和絕對值不寫入 Tick。2026-10-19 實網 PF_XBTUSD：`fundingRate` 0.856、`relativeFundingRate` 0.0000103（markPrice 82767）。Kraken 公共 WS 只輸出 BBO，不含費率；`fetch_funding_quote` 不支持 Kraken，整點資金費估算也跳過 Kraken。
 
 ## 賬戶風險
 

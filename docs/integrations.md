@@ -247,10 +247,10 @@ cargo run -p arb-engine
 - 是否需要代理、測試網或備用端點；這些都沒有當前倉庫配置證據。
 - 生產憑據/測試網矩陣、全局交易所限頻、完整風險政策與雙腿部分成交後的人工處置流程。
 
-## Astro 差距修正的外部協議（2026-09-23）
+## 卡片執行與整點估算外部協議（2026-09-23）
 
 Bybit Futures 已複用共享 WS RPC 的無狀態認證與 ACK 編解碼，下單使用 linear `order.create`，移除每單 REST pre-check；模式、槓桿、查詢/撤單和歷史仍使用相應 REST。Bybit Delivery 由公開 contractType 識別並貫穿 Engine 的單向能力，永續保留雙向模式許可。
 
-整點估算資金費通過獨立 `fetch_funding_quote` 一次性公共查詢，複用現有產品工廠與 HTTP 超時。Binance 取 fundingRate 記錄的 markPrice；Bybit/OKX/Bitget/Aster 取各自指定時間偏移的 mark K 線開盤價；Gate 取 mark_ 合約 K 線首行 o；Hyperliquid 取 fundingHistory 與當前 markPx/oraclePx。具體窗口和字段沿用[凍結歷史接口規格](./audits/2026-09-19-astro-v1.9.16/funding-history.md)，七家解析均有本地零費率、缺失/非法價格和時間匹配迴歸；本輪未聯網調用這些端點。Kraken 只保留實際資金費賬單，不模擬原包未支持的估算。LIQ/ADL 繼續消費已有八傢俬有協議歸一化的 cause，不增加私有訂閱。
+整點估算資金費通過獨立 `fetch_funding_quote` 一次性公共查詢，複用現有產品工廠與 HTTP 超時。Binance 取 fundingRate 記錄的 markPrice；Bybit/OKX/Bitget/Aster 取各自指定時間偏移的 mark K 線開盤價；Gate 取 mark_ 合約 K 線首行 o；Hyperliquid 取 fundingHistory 與當前 markPx/oraclePx。七家解析均有本地零費率、缺失/非法價格和時間匹配迴歸；本輪未聯網調用這些端點。Kraken 只保留實際資金費賬單，不做整點估算。LIQ/ADL 繼續消費已有八傢俬有協議歸一化的 cause，不增加私有訂閱。
 
 CrossEx 的估算查詢只在當前目錄路由能唯一反查原生訂閱時轉發至底層公共 Adapter，保留目標時間；無匹配返回缺失，不解析或猜測新的 CrossEx 歷史端點。

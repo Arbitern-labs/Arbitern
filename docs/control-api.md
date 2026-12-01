@@ -66,7 +66,7 @@ React/API 運行日誌 ─→ GET /log-levels + /logs + /logs/export ─→ filt
 
 `kind` 僅支持 `spot` / `contract`。創建時按所選 Venue/類型覈對完整原生 instrument，忽略輸入大小寫並恢復目錄原樣；缺失或歧義返回 `400`。統一名去首尾空白並轉大寫，限 1–64 個 ASCII 字母、數字、`_`、`:`、`.`，不能包含兩腿分隔符。同 Venue/類型的原始名與統一名各自大小寫不敏感唯一，衝突返回 `409`。例如請求 `{"venue":"hyperliquid","kind":"contract","original_name":"xyz:SKHX","unified_name":"SKHYNIX"}`。
 
-配置經 `ControlStatePort` 保存到 SQLite，默認空；沿用控制 API 訪問與 CSRF 邊界，不含賬戶或祕密。前端選幣與 Astro 導入讀取映射，將統一名還原爲原生品種；實際 Hedging API 仍只接受既有精確產品身份。增刪映射不修改已保存策略、不新增行情訂閱，也不改變價格/數量或執行熱路徑。
+配置經 `ControlStatePort` 保存到 SQLite，默認空；沿用控制 API 訪問與 CSRF 邊界，不含賬戶或祕密。前端選幣讀取映射，將統一名還原爲原生品種；實際 Hedging API 仍只接受既有精確產品身份。增刪映射不修改已保存策略、不新增行情訂閱，也不改變價格/數量或執行熱路徑。
 
 ## Store 調試快照
 
@@ -155,7 +155,7 @@ Adapter 路由）分組：通過現有分頁 `/catalog` API 讀取每條路由�
 
 返回八個物理交易所最近一次真實下單調用耗時；Gate 包含 CrossEx 產品，按已註冊賬戶/產品樣本的單調完成時間選最新。`source=order_request`，頂層 `generated_at` 只是本次讀取時間；每項返回 `venue/label/market_type/status/rtt_ms/measured_at`，其中 `measured_at` 纔是樣本時間。尚未下單的交易所返回 `no_sample` 和空耗時/樣本時間/產品，不用公共時間接口代替。`acknowledged` 表示原始 Adapter 接受結果；`rejected/indeterminate/failed` 保留本次失敗調用耗時，不能據此判斷成交。本地參數/認證/市場不支持錯誤不生成網絡樣本。
 
-統一在 `AccountExecutionPorts::from_adapter_with_history` 裝配原始 `submit_order` 的計時包裝。計時包含 Adapter 組包、簽名、內部處理和請求/響應讀取，部分產品可能包含內部規則讀取；不含外層槓桿 prepare、後臺 query/cancel/requery、Astro 限次救援或私有流成交等待，因此是實際調用耗時，並非純 HTTP 網絡 RTT。正常雙腿與獨立補倉複用同一個包裝。計時後僅嘗試更新產品內存槽，競爭時丟棄診斷，不等待、不格式化日誌、不訪問隊列/SQLite、不改變原執行結果。產品停止/重建或進程重啓後樣本清空。
+統一在 `AccountExecutionPorts::from_adapter_with_history` 裝配原始 `submit_order` 的計時包裝。計時包含 Adapter 組包、簽名、內部處理和請求/響應讀取，部分產品可能包含內部規則讀取；不含外層槓桿 prepare、後臺 query/cancel/requery、限次救援或私有流成交等待，因此是實際調用耗時，並非純 HTTP 網絡 RTT。正常雙腿與獨立補倉複用同一個包裝。計時後僅嘗試更新產品內存槽，競爭時丟棄診斷，不等待、不格式化日誌、不訪問隊列/SQLite、不改變原執行結果。產品停止/重建或進程重啓後樣本清空。
 
 PWA 每 5 秒只讀本機樣本，標題僅爲“延遲”，列表只顯示有樣本交易所的名稱和毫秒數；不做加權平均，無樣本交易所隱藏。樣本時間、產品和請求結果保留在懸浮提示中；舊後端的 `https_request` 數據顯示等待後端更新。此版本移除公共探測任務，不會爲測速創建訂單。公共接口只能估算連接表現，不能據此精確推導下單鑑權、業務校驗或撮合耗時。
 
@@ -198,7 +198,7 @@ PWA 每 5 秒只讀本機樣本，標題僅爲“延遲”，列表只顯示有�
 - 畫線輕量查詢（2026-10-13）：同一接口加 `view=line` 時只返回 `buckets`（`price_points`、`key_points` 爲空數組），不解碼任何 BBO 快照；1h 及整小時倍數週期（4h、12h、1d）從小時彙總表讀取，其餘週期讀 1 分鐘桶。`view` 省略或爲 `full` 時行爲不變；其他值返回 400。新工作臺價差圖每個週期只請求最近 160 根（起點對齊週期邊界，窗口不超過 30 天保留期）並使用 `view=line`；起點對齊時結果與完整查詢的桶一致。
 - `DELETE /api/v1/spread-history` 是設置頁的顯式全量清理入口，只刪除聚合與關鍵點；監控、Hedging、owner 映射和其他賬本事實不受影響。刪除單個監控/Hedging 不刪除其歷史。
 
-歷史 BBO 原樣保存交易所事件時間與本機接收時間。兩者來自獨立時鐘，允許事件時間略晚於接收時間（負 `timeliness`）；歷史校驗只要求兩個時間分別非負，不以跨時鐘先後關係拒絕整批樣本。監控視圖仍保留接收 TTL；正常策略使用 Astro source-time 自適應新鮮度。
+歷史 BBO 原樣保存交易所事件時間與本機接收時間。兩者來自獨立時鐘，允許事件時間略晚於接收時間（負 `timeliness`）；歷史校驗只要求兩個時間分別非負，不以跨時鐘先後關係拒絕整批樣本。監控視圖仍保留接收 TTL；正常策略使用 source-time 自適應新鮮度。
 
 PWA 運行中歷史圖顯式傳 `from/to`，默認最近 6 小時；用戶可選 24 小時、7 天或 30 天，大窗口自動提高聚合週期，預計超過 1500 個週期的細粒度按鈕禁用並提示縮小範圍。查詢範圍與聚合週期是兩個獨立控件，服務端的默認 30 天及原始歷史保留語義不變。每個標籤頁只緩存最近使用的至多 6 個窗口，且桶、價格點和圖表越線標記合計不超過 24000 條；key 包含 source、ID、A/B 產品身份、週期和時間範圍。完整窗口讀取後 5 分鐘過期，增量更新不延長該有效期；過期重新讀取當前窗口。有效期內按 60 秒節拍從上次結束時間所在週期的前一週期起補讀，按時間戳及方向替換重疊數據（不累加 sample_count），保留缺口、裁去窗口外數據。瀏覽器緩存僅保留圖表使用的越線標記，服務端完整關鍵點不受影響。詳情關閉/換組合/切週期時取消請求和計時器，清理歷史成功後同步失效瀏覽器緩存；圖例是歷史週期末值，不冒充實時價。停用策略仍遵循下文獨立分鐘歷史生命週期。
 
@@ -236,7 +236,7 @@ Handler 校驗 PairCatalog 身份後，複用 `MarketPipelineManager` 工廠與 
 
 新建/編輯共用 `OpeningAmountFields`：每次打開已選好兩腿的表單，或選擇/更換兩腿時調用一次雙腿接口，顯示逐腿或較大腿市場最小開倉預估；它與可編輯的逐腿 `min_order_notional/max_order_notional` 參考塊分開。修改金額、實時行情和靜置不重新查詢；換腿/關閉取消舊請求，遲到結果不覆蓋新組合。
 
-創建與更新請求增加頂層 `min_order_notional/max_order_notional`，響應在 `execution` 中返回。創建缺省使用 12/30；編輯缺省保留當前值，舊存儲缺字段恢復默認。服務端 Decimal 校驗 `0 < min <= max`、最大倉位爲正；參考塊按每腿產品步長和最小要求量化，FR/SR 成本修正或平倉尾量可超出參考最大塊。金額用十進制字符串傳輸，實際執行不自動抬高最大倉位。FR 接受 `[0.1,10]` 的價值比例，SR 固定爲 `1`；編輯和導入不得重置。舊範圍外原配置可保持參數停用和明確只減倉，正常運行須顯式修正比例。
+創建與更新請求增加頂層 `min_order_notional/max_order_notional`，響應在 `execution` 中返回。創建缺省使用 12/30；編輯缺省保留當前值，舊存儲缺字段恢復默認。服務端 Decimal 校驗 `0 < min <= max`、最大倉位爲正；參考塊按每腿產品步長和最小要求量化，FR/SR 成本修正或平倉尾量可超出參考最大塊。金額用十進制字符串傳輸，實際執行不自動抬高最大倉位。FR 接受 `[0.1,10]` 的價值比例，SR 固定爲 `1`；編輯不得重置。舊範圍外原配置可保持參數停用和明確只減倉，正常運行須顯式修正比例。
 
 這是打開表單時的 REST 快照限制；正常交易仍按實時 BBO/TTL、產品規則、餘額與剩餘倉位額度檢查和裁剪，不自動加預算。
 
@@ -275,7 +275,7 @@ Handler 校驗 PairCatalog 身份後，複用 `MarketPipelineManager` 工廠與 
 
 ### 7. Hedging 與 Episode 查詢
 
-PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目錄基礎幣，缺少目錄時回退到兩腿原生 `pair`；不展示頂層 `name`，也不提供自定義名稱輸入。策略幣種表單僅接受單幣或以 ` - ` 分隔的兩幣，拒絕 `/`；新建、編輯、複製及導入均按最終原生兩腿自動生成兼容字段 `name`，不附加類型或“副本”。保存仍提交精確的原生兩腿；API 繼續兼容舊名稱字段，瀏覽頁面及單獨啓停不遷移存量配置。
+PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目錄基礎幣，缺少目錄時回退到兩腿原生 `pair`；不展示頂層 `name`，也不提供自定義名稱輸入。策略幣種表單僅接受單幣或以 ` - ` 分隔的兩幣，拒絕 `/`；新建、編輯及複製均按最終原生兩腿自動生成兼容字段 `name`，不附加類型或“副本”。保存仍提交精確的原生兩腿；API 繼續兼容舊名稱字段，瀏覽頁面及單獨啓停不遷移存量配置。
 
 - Hedging 列表及詳情返回 `episode_count`：按精確 Hedging ID 統計全部存留 Episode（Open/Settling/Closed 均計入），不受列表分頁、當前策略狀態或換腿後最近輪次匹配限制；無輪次爲 `0`。從 SQLite 現有索引執行 `COUNT(*)`，不掃描歷史分頁、不增加交易所請求，也不參與交易決策。
 - PWA 卡片只讀補充：Hedging 項返回 `latest_episode: {id,status,open_spread_bps,close_spread_bps} | null`，僅使用與當前精確兩腿匹配的最新 Episode。價差按兩腿成交均價對稱歸一化爲 bps；短腿使用歷史 scale 歸一化數量，缺歷史 scale/成交數量或價格時爲 null。`long/short.position` 提供 `entryPrice`、`valuationPrice`、`valuationSource`（`bid` / `ask` / `last` / `mark` / `entry` / null；按平倉可成交價估值：多頭用新鮮買一、空頭用新鮮賣一，盤口缺失時依次退回新鮮 LastPrice、新鮮 MarkPrice（如 Hyperliquid 合約）和開倉均價）、`priceChangeRate`（比例）、`unrealizedPnl`（計價幣價差估算）；過期 LastPrice 只允許成本估值回退，不生成實時價格變化或浮盈。這些字段來自已有鏡像、TickStore 和本地賬本，不查詢交易所、不改變執行。列表 metrics 上限爲 24（工作臺需要兩腿雙側盤口），時間 Tick 原值爲納秒，卡片表達式顯式除以 `1000000` 輸出毫秒。風險接入與手動開倉邊界見[卡片能力](./strategy-card-capabilities.md)。
@@ -347,7 +347,7 @@ PWA 的策略卡片和詳情通過“交易輪次”複用 `/episodes?hedging=�
 
 修改沿用 `PUT /hedgings/{id}` 的 strategy/params 和 `max_position_notional` 字段；期匯保留服務端當前 scale。改變價值比例、模式或腿綁定複用停止舊 Worker、覈對新舊腿權威歸零且無未決訂單的原子更新流程。詳情的實時 `futures_ratio` 爲 `{open_ratio,close_ratio,open_spread_bps,close_spread_bps}`，來自 2 秒 TTL 內的原始 BBO；缺行情爲 null，未配迴歸時 bps 爲 null。`latest_episode` 補充原始成交均價計算的 `open_ratio/close_ratio`，不以當前 scale 改寫歷史成交。
 
-`v0.3.0+16` 的 FR 表單使用「迴歸值（歸零點）」「開倉匯率」「清倉匯率」。迴歸值留空時輸入和顯示 A/B 比值，開倉閾值小於清倉閾值；填寫後換算爲迴歸百分比，開倉百分比大於清倉百分比。表單、卡片和詳情采用相同口徑。獨立顯示倍率已移除；比值和迴歸值統一使用原始 A/B 單位，填寫/清空迴歸值不重寫原始開清閾值。FR 主表單隱藏持倉價值比例，新建默認 1，編輯、複製及導入保留已有合法值；非 1 的既有比例在高級設置中只讀顯示。FR 表單使用單一開清閾值，不展示梯度選項。
+`v0.3.0+16` 的 FR 表單使用「迴歸值（歸零點）」「開倉匯率」「清倉匯率」。迴歸值留空時輸入和顯示 A/B 比值，開倉閾值小於清倉閾值；填寫後換算爲迴歸百分比，開倉百分比大於清倉百分比。表單、卡片和詳情采用相同口徑。獨立顯示倍率已移除；比值和迴歸值統一使用原始 A/B 單位，填寫/清空迴歸值不重寫原始開清閾值。FR 主表單隱藏持倉價值比例，新建默認 1，編輯及複製保留已有合法值；非 1 的既有比例在高級設置中只讀顯示。FR 表單使用單一開清閾值，不展示梯度選項。
 
 最小金額查詢可攜帶 `futures_ratio=<A/B價值比例>`：返回 FR/SR 較大腿金額；不帶參數返回普通逐腿限額。表單打開、換腿、類型或價值比例變化時查詢，閾值、倉位限額和槓桿變化不重查。
 
@@ -365,15 +365,15 @@ Hedging 兩腿 `position` 返回該卡片訂單歸屬的數量與成本均價；
 
 活躍 Hedging 允許複用單條同側腿，完整有序兩腿與策略類型重複仍返回 Conflict；停用組合沿用既有保存規則。
 
-### Astro 控制與 pending 狀態
+### 卡片控制與 pending 狀態
 
 風險閾值爲 0 時禁用；普通止損使用 bps，FR/SR 使用 A/B 比值；`runtime_state.stop_loss_closing` 表示止損已觸發、仍在只減倉平倉到持平，`runtime_state.stop_loss_at_ms` 爲最近一次有倉位時止損觸發的毫秒時間（價差圖標“止損”）；更新省略保留，止損或 AB 顯式 `null` 清除。AB 僅 SF/SS；滿倉禁開僅普通策略。SR 使用 A 現貨/B 合約和固定價值比例 1，FR 使用兩條合約腿。
 
 333ms 掃描器按原身份查詢，發送年齡和重查間隔爲 4.8 秒，Gate CrossEx 爲 600ms。Tick 發現 pending 超過 8 秒時，普通最多總計 2 次調用、風險減倉最多 12 次，重調保留原數量並使用新 ID；兩個 pending 或次數耗盡停止卡片。舊 ID 仍可查詢；active/update 不清除 stopTrade，風險一次恢復可清除。啓動從賬本恢復未決原身份供確認，卡片 stop/AB/重調次數不持久化。
 
-## Astro 卡片操作接口（2026-09-23）
+## 卡片操作接口（2026-09-23）
 
-創建/更新卡片均接受 `card_options`，讀取時位於 `execution.card_options`。更新省略時保留，傳入時替換整組；前端編輯草稿保存整組。字段爲 `start_time_ms`（Unix 毫秒，默認 0）、`adjustment`（`at_ms/done/entry/exit/min_order_notional/max_order_notional`）、`transfer`（null/`short-a-to-b`/`long-b-to-a`，僅 FF）、`disable_hl_reverse_close`、`price_alert`、`price_alert_only_rise`、`greater_price_alert`、`less_price_alert`、`rate_multiply`（歷史 JSON 兼容字段，默認 1，不參與校驗、顯示、提醒或交易計算；新建、編輯、複製及導入統一提交 1）。Decimal 字段傳十進制字符串；普通閾值使用 bps，比值策略使用原始 A/B 比值。迴歸值複用原有 futures_ratio.regression_ratio，不新增第二份配置。
+創建/更新卡片均接受 `card_options`，讀取時位於 `execution.card_options`。更新省略時保留，傳入時替換整組；前端編輯草稿保存整組。字段爲 `start_time_ms`（Unix 毫秒，默認 0）、`adjustment`（`at_ms/done/entry/exit/min_order_notional/max_order_notional`）、`transfer`（null/`short-a-to-b`/`long-b-to-a`，僅 FF）、`disable_hl_reverse_close`、`price_alert`、`price_alert_only_rise`、`greater_price_alert`、`less_price_alert`、`rate_multiply`（歷史 JSON 兼容字段，默認 1，不參與校驗、顯示、提醒或交易計算；新建、編輯及複製統一提交 1）。Decimal 字段傳十進制字符串；普通閾值使用 bps，比值策略使用原始 A/B 比值。迴歸值複用原有 futures_ratio.regression_ratio，不新增第二份配置。
 
 | 方法與路徑（共同前綴 `/api/v1/hedgings/{id}`） | 請求 | 效果 |
 |---|---|---|
@@ -390,13 +390,11 @@ Hedging 兩腿 `position` 返回該卡片訂單歸屬的數量與成本均價；
 
 最大參考塊缺省 100、合約槓桿缺省 1；普通止損可爲零或負數。FR 的請求價值比例不在 [0.1,10] 時規範化爲 1，存量讀取和編輯也使用同一回退。
 
-Astro FR QUICK-COPY 導入同步接受 `startTime/adjustParams/priceAlert/priceAlertOnlyRise/greaterPriceAlert/lessPriceAlert/rateMultiply`。原版 priceAlert 小數比例乘 100 轉爲 API 百分比；比值上下閾值保留原始值，僅在解析外部 Astro 格式時按其舊 rateMultiply 將 regressionValue 還原爲原始比值；導入結果不保留顯示倍率設置。導入缺省最大金額 100、槓桿 1；FR 導入拒絕 FF 移倉參數，其餘未映射的啓用字段繼續明確報錯。
+## 全局卡片風險與收益摘要
 
-## 全局 Astro 風險與收益摘要
-
-- `GET /api/v1/astro/settings` 返回 `{settings,configured,held_cost}`；金額爲 Decimal 字符串。`PUT` 保存 `max_hold`、`mmr_forbid_open`、`mmr_force_reduce`、`liq_forbid_open`、`liq_force_reduce` 和 `adl_liq_clean`。上限非負、風險閾值沿用 0–100 校驗；默認 MAX_HOLD=0、ADL/LIQ 清理啓用。全局配置存在時四項閾值覆蓋所有卡片。
+- `GET /api/v1/card/settings` 返回 `{settings,configured,held_cost}`；金額爲 Decimal 字符串。`PUT` 保存 `max_hold`、`mmr_forbid_open`、`mmr_force_reduce`、`liq_forbid_open`、`liq_force_reduce` 和 `adl_liq_clean`。上限非負、風險閾值沿用 0–100 校驗；默認 MAX_HOLD=0、ADL/LIQ 清理啓用。全局配置存在時四項閾值覆蓋所有卡片。
 - `GET /api/v1/hedgings/{id}/profit-summary` 返回四個累計成交均價、兩腿累計開倉訂單量（含 pending）和 `realized_profit`，未知均價/利潤爲 null。已有 profits 響應增加數值 `type` 與可空 `start_ts_ms`（已成交開倉訂單的最早原始時間）：0–5 爲策略結算、102/103/104 爲整點估算、200 爲手工利潤。
-- Astro 導入支持 SF/FF/FS/SS/SR/FR，通過原生目錄、賬戶和已有別名匹配解析兩腿；保留啓停、禁開禁平、滿倉禁開、止損、AB、scale/ratio、階梯和卡片配置。普通 stopLoss 仍遵循 Astro 管理 API 的 ±10% 限制；借幣及未支持市場繼續拒絕。
+- 普通 stopLoss 限制在 ±10% 範圍內；借幣及未支持市場繼續拒絕。
 
 ### FR 輸入與顯示單位（2026-10-10）
 

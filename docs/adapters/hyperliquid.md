@@ -8,8 +8,8 @@ Limit 訂單繼續使用現有 Hyperliquid wire：`order_type.limit.tif` 分別�
 
 ## Market
 
-Hyperliquid 沒有獨立的 native market wire。依據 Astro v1.9.16 的固定審計證據，Market 訂單編碼爲 `order_type: {limit: {tif: "Ioc"}}`，並在每次實際提交前通過 Info `allMids` 讀取最新 mid，再構造 10% adverse limit：買入爲 `mid × 1.1`，賣出爲 `mid × 0.9`。因此重試會重新讀取 mid，不會繼續使用上一次訂單保存的 BBO 參考價。結果繼續經過同一 Hyperliquid 價格網格，分別按買入向上和賣出向下取整，然後寫入 wire `p`；數量寫入 `s`。讀取不到當前 mid 時不提交訂單。
+Hyperliquid 沒有獨立的 native market wire。Market 訂單編碼爲 `order_type: {limit: {tif: "Ioc"}}`，並在每次實際提交前通過 Info `allMids` 讀取最新 mid，再構造 10% adverse limit：買入爲 `mid × 1.1`，賣出爲 `mid × 0.9`。因此重試會重新讀取 mid，不會繼續使用上一次訂單保存的 BBO 參考價。結果繼續經過同一 Hyperliquid 價格網格，分別按買入向上和賣出向下取整，然後寫入 wire `p`；數量寫入 `s`。讀取不到當前 mid 時不提交訂單。
 
 服務端接受條件仍是 `status=ok`、`response.type=order`、`statuses` 數組存在且沒有失敗項，並取得 `oid`。接受只代表訂單已被交易所確認，`immediately_filled` 可以爲零；後續成交由賬戶事實和訂單查詢收斂。
 
-依據：[Astro v1.9.16 Hyperliquid 審計](../audits/2026-09-19-astro-v1.9.16/venues-dex-stock.md)、[Hyperliquid Exchange API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint)、[Hyperliquid Rust SDK](https://github.com/hyperliquid-dex/hyperliquid-rust-sdk)。本項目不在 Adapter 中借幣或改變賬戶保證金語義。
+依據：[Hyperliquid Exchange API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint)、[Hyperliquid Rust SDK](https://github.com/hyperliquid-dex/hyperliquid-rust-sdk)。本項目不在 Adapter 中借幣或改變賬戶保證金語義。

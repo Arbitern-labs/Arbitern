@@ -22,7 +22,7 @@
 
 PM UM 快照通過 `covered_positions` 聲明合約產品範圍，`covered_balance_markets` 保持爲空。AccountMirror 接受倉位或餘額覆蓋範圍內的賬戶風險；不會爲了接收 `uniMMR` 擴大錢包覆蓋或清零 Spot 餘額。
 
-Portfolio Margin 的 `/papi/v1/account` 同時提供賬戶級 `uniMMR`。它按原生權益/維持保證金方向寫入 `AccountEquityToMaintenance`，Engine 在 Astro 風控計算時取倒數；私有流 `riskLevelChange.u` 使用同一解析器和同一原生單位。`accountEquity` 仍只用於獨立錢包權益查詢，不進入 USDⓈ-M 產品餘額鏡像。普通 USDⓈ-M 不用 `totalMaintMargin` 等字段推算賬戶風險比例。PM 私有流繼續使用 PAPI ListenKey，並按 `fs=UM/CM` 在 Adapter 邊界只接收當前產品的事件；UM 的賬戶更新只產生倉位、訂單、成交和資金費事實，不把統一錢包餘額當作合約產品餘額。
+Portfolio Margin 的 `/papi/v1/account` 同時提供賬戶級 `uniMMR`。它按原生權益/維持保證金方向寫入 `AccountEquityToMaintenance`，Engine 在卡片風控計算時取倒數；私有流 `riskLevelChange.u` 使用同一解析器和同一原生單位。`accountEquity` 仍只用於獨立錢包權益查詢，不進入 USDⓈ-M 產品餘額鏡像。普通 USDⓈ-M 不用 `totalMaintMargin` 等字段推算賬戶風險比例。PM 私有流繼續使用 PAPI ListenKey，並按 `fs=UM/CM` 在 Adapter 邊界只接收當前產品的事件；UM 的賬戶更新只產生倉位、訂單、成交和資金費事實，不把統一錢包餘額當作合約產品餘額。
 
 USDⓈ-M 執行 Adapter 在初始化時讀取並緩存對應賬戶的持倉模式，檢查通過前不註冊執行端口或發佈產品就緒。prepare/submit 只讀取緩存，未初始化即拒絕，不在首筆交易補做模式探測。當前合約執行強制 Hedge Mode，只接受 `positionSide=LONG/SHORT`；One-way Mode 或 `BOTH` 訂單在下單前返回 `InvalidOrder`，提示用戶在交易所切換後停用再啓用賬戶產品；程序不修改持倉模式。Hedge Mode 的平倉仍不發送 Binance 禁止的原生 `reduceOnly` 字段，而由方向與 `positionSide` 表達。
 
