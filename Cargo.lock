@@ -407,6 +407,7 @@ dependencies = [
 name = "arb-ports"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "arb-domain",
  "async-trait",
  "rust_decimal",

@@ -3,15 +3,14 @@
 //! 先从 `MarketStore` 采集产品范围，再构造端口并等待产品初始化。Supervisor 拥有长期任务、
 //! 取消和 join；恢复端口不进入实时执行 Registry，协议鉴权与账户诊断由 Adapter 负责。
 
-use crate::{
-    account_runtime::AccountExecutionPorts,
-    account_store::{AccountWalletProfile, RuntimeAccount},
-};
+use crate::account_runtime::AccountExecutionPorts;
+use arb_domain::AccountWalletProfile;
 use arb_domain::{
     AccountInstrument, AccountInstrumentKey, AccountScope, AccountSnapshotRequest,
     InstrumentMetadata, MarketType, ReferenceData, Venue,
 };
 use arb_engine_core::MarketStore;
+use arb_ports::account_repository::RuntimeAccount;
 pub(crate) use arb_ports::venue_module::AccountWalletEquityKind;
 use arb_ports::{
     AccountDataError, AccountEventStreamPort, AccountSnapshotPort,
@@ -419,8 +418,8 @@ fn unsupported<T>(account: &RuntimeAccount) -> Result<T, AccountDataError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account_store::{AccountSecrets, RuntimeAccount};
     use arb_domain::{InstrumentKind, RiskLimitSource};
+    use arb_ports::account_repository::{AccountSecrets, RuntimeAccount};
     use std::collections::HashSet;
 
     #[tokio::test]

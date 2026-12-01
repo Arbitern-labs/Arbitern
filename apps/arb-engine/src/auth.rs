@@ -6,6 +6,7 @@
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use anyhow::{Context, Result, anyhow, bail};
+use arb_ports::{AuthFailure, AuthPort, AuthenticatedSession, LoginSession};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -30,7 +31,7 @@ const SESSION_BYTES: usize = 32;
 const TOTP_SECRET_BYTES: usize = 20;
 const SESSION_TTL_SECONDS: u64 = 12 * 60 * 60;
 const TOTP_STEP_SECONDS: u64 = 30;
-const SESSION_ACTOR: &str = "cloudflare-access";
+pub(crate) const SESSION_ACTOR: &str = "cloudflare-access";
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -88,59 +89,6 @@ pub(crate) struct AuthService {
     state: Arc<Mutex<AuthFile>>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct LoginSession {
-    pub(crate) session_token: String,
-    pub(crate) csrf_token: String,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct AuthenticatedSession {
-    pub(crate) actor: &'static str,
-}
-
-impl AuthenticatedSession {
-    pub(crate) const fn cloudflare_access() -> Self {
-        Self {
-            actor: SESSION_ACTOR,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AuthFailure {
-    SetupRequired,
-    AlreadyInitialized,
-    InvalidTotpCode,
-    InvalidSession,
-    InvalidCsrf,
-    NoPendingTotp,
-}
-
-impl AuthFailure {
-    pub(crate) const fn code(self) -> &'static str {
-        match self {
-            Self::SetupRequired => "setup_required",
-            Self::AlreadyInitialized => "already_initialized",
-            Self::InvalidTotpCode => "invalid_totp_code",
-            Self::InvalidSession => "invalid_session",
-            Self::InvalidCsrf => "invalid_csrf",
-            Self::NoPendingTotp => "no_pending_totp",
-        }
-    }
-
-    pub(crate) const fn message(self) -> &'static str {
-        match self {
-            Self::SetupRequired => "尚未绑定 TOTP 验证器。",
-            Self::AlreadyInitialized => "TOTP 验证器已经完成绑定。",
-            Self::InvalidTotpCode => "验证器验证码无效。",
-            Self::InvalidSession => "验证会话已失效，请重新验证。",
-            Self::InvalidCsrf => "请求安全校验失败，请刷新页面后重试。",
-            Self::NoPendingTotp => "没有待确认的 TOTP 绑定。",
-        }
-    }
-}
-
 impl AuthService {
     pub(crate) fn load(directory: &Path) -> Result<Self> {
         fs::create_dir_all(directory)
@@ -158,14 +106,15 @@ impl AuthService {
             state: Arc::new(Mutex::new(state)),
         })
     }
+}
 
-    pub(crate) async fn totp_enabled(&self) -> bool {
+#[async_trait::async_trait]
+impl AuthPort for AuthService {
+    async fn totp_enabled(&self) -> bool {
         self.state.lock().await.totp_secret.is_some()
     }
 
-    pub(crate) async fn begin_totp_setup(
-        &self,
-    ) -> std::result::Result<(String, String), AuthFailure> {
+    async fn begin_totp_setup(&self) -> std::result::Result<(String, String), AuthFailure> {
         let mut state = self.state.lock().await;
         if state.totp_secret.is_some() {
             return Err(AuthFailure::AlreadyInitialized);
@@ -182,7 +131,7 @@ impl AuthService {
         Ok((secret_text, uri))
     }
 
-    pub(crate) async fn confirm_totp_setup(
+    async fn confirm_totp_setup(
         &self,
         code: &str,
     ) -> std::result::Result<LoginSession, AuthFailure> {
@@ -207,7 +156,7 @@ impl AuthService {
         Ok(session)
     }
 
-    pub(crate) async fn login(&self, code: &str) -> std::result::Result<LoginSession, AuthFailure> {
+    async fn login(&self, code: &str) -> std::result::Result<LoginSession, AuthFailure> {
         let mut state = self.state.lock().await;
         let Some(encrypted) = state.totp_secret.as_ref() else {
             return Err(AuthFailure::SetupRequired);
@@ -226,14 +175,14 @@ impl AuthService {
         Ok(session)
     }
 
-    pub(crate) async fn logout(&self, token: &str) -> Result<()> {
+    async fn logout(&self, token: &str) -> Result<()> {
         let mut state = self.state.lock().await;
         let token_hash = hash_token(token);
         state.sessions.retain(|item| item.token_hash != token_hash);
         persist_locked(&self.path, &state)
     }
 
-    pub(crate) async fn disable_totp(&self) -> Result<bool> {
+    async fn disable_totp(&self) -> Result<bool> {
         let mut state = self.state.lock().await;
         if state.totp_secret.is_none() {
             return Ok(false);
@@ -245,7 +194,7 @@ impl AuthService {
         Ok(true)
     }
 
-    pub(crate) async fn authenticate(
+    async fn authenticate(
         &self,
         token: &str,
         csrf: Option<&str>,
@@ -267,7 +216,9 @@ impl AuthService {
         {
             return Err(AuthFailure::InvalidCsrf);
         }
-        Ok(AuthenticatedSession::cloudflare_access())
+        Ok(AuthenticatedSession {
+            actor: SESSION_ACTOR,
+        })
     }
 }
 

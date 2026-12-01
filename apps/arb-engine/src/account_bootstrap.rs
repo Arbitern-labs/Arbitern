@@ -7,14 +7,14 @@
 use crate::{
     account_discovery::{discover_account_routes, rediscovered_account_markets},
     account_runtime::AccountRuntimeManager,
-    account_store::AccountStore,
     runtime_support::now_rfc3339,
 };
 use anyhow::Result;
+use arb_ports::AccountRepositoryPort;
 use std::sync::Arc;
 
 pub(crate) async fn restore_persisted_accounts(
-    accounts: &AccountStore,
+    accounts: &dyn AccountRepositoryPort,
     runtimes: &Arc<AccountRuntimeManager>,
 ) -> Result<()> {
     for mut stored in accounts.runtime_accounts().await? {

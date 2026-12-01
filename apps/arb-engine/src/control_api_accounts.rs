@@ -188,7 +188,7 @@ pub(super) async fn create_account_inner(
     }
     state
         .projection
-        .set_account_count(state.accounts.len().await)
+        .set_account_count(state.accounts.account_count().await)
         .await;
     let runtime = state.account_runtimes.status(&view.id).await;
     Ok(AccountCreateOutcome {
@@ -234,7 +234,7 @@ async fn save_unverified_account(
         .await;
     state
         .projection
-        .set_account_count(state.accounts.len().await)
+        .set_account_count(state.accounts.account_count().await)
         .await;
     Ok(AccountCreateOutcome {
         resource_id: view.resource_id().to_owned(),
@@ -643,7 +643,7 @@ pub(super) async fn delete_account_inner(
         .map_err(ApiError::internal)?;
     state
         .projection
-        .set_account_count(state.accounts.len().await)
+        .set_account_count(state.accounts.account_count().await)
         .await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -944,7 +944,7 @@ pub(super) struct ArbiternAccountEquityResponse {
 
 pub(super) async fn arbitern_wallet_equities_for_create(
     verifier: &AccountVerifier,
-    account: &crate::account_store::RuntimeAccount,
+    account: &arb_ports::account_repository::RuntimeAccount,
     wallet_profile: AccountWalletProfile,
     wallets: Vec<ArbiternAccountWallet>,
 ) -> Vec<ArbiternAccountWalletWithEquity> {
@@ -968,7 +968,7 @@ pub(super) async fn arbitern_wallet_equities_for_create(
 
 pub(super) async fn arbitern_wallet_equities_strict(
     verifier: &AccountVerifier,
-    account: &crate::account_store::RuntimeAccount,
+    account: &arb_ports::account_repository::RuntimeAccount,
     wallet_profile: AccountWalletProfile,
     wallets: Vec<ArbiternAccountWallet>,
 ) -> Result<Vec<ArbiternAccountWalletWithEquity>, AccountDataError> {

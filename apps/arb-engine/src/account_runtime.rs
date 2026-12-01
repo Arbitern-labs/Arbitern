@@ -6,11 +6,9 @@
 //! 所有产品事实汇入共享 `AccountMirror`，再经有界队列持久化和投影。这里负责 fan-out、
 //! 执行路由注册/注销和优雅退出；交易所协议解析仍属于 Adapter，Episode 规则属于 Engine。
 
-use crate::{
-    account_store::{AccountWalletProfile, NewAccount, RuntimeAccount},
-    account_verifier::{AccountRuntimePorts, AccountVerifier},
-};
+use crate::account_verifier::{AccountRuntimePorts, AccountVerifier};
 use anyhow::{Context, Result, ensure};
+use arb_domain::AccountWalletProfile;
 use arb_domain::{
     AccountFact, AccountInstrument, AccountScope, MarketType, OrderAcknowledgement, SubmitOrder,
     Venue,
@@ -19,6 +17,7 @@ use arb_engine_core::{
     AccountMirror, AccountRuntimeStatus, AccountSupervisor, EpisodeProjector, ExchangeEventHub,
     LedgerService,
 };
+use arb_ports::account_repository::{NewAccount, RuntimeAccount};
 use arb_ports::{
     ExecutionHistoryPort, ExecutionHistoryResolverPort, OrderExecutionError, OrderExecutionPort,
     OrderPreparationPort, OrderRecoveryPort, PersistencePort,
@@ -1909,7 +1908,7 @@ mod tests {
             market_type: MarketType::Futures,
             account_id: "test".into(),
             wallet_profile: AccountWalletProfile::Standard,
-            secrets: crate::account_store::AccountSecrets {
+            secrets: arb_ports::account_repository::AccountSecrets {
                 api_key: "test".into(),
                 api_secret: "test".into(),
                 passphrase: None,

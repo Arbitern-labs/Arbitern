@@ -61,9 +61,9 @@ pub(super) async fn require_auth(
     if !session_required {
         if state.auth_required && path.starts_with("/api/") && !public {
             let mut request = request;
-            request
-                .extensions_mut()
-                .insert(AuthenticatedSession::cloudflare_access());
+            request.extensions_mut().insert(AuthenticatedSession {
+                actor: crate::auth::SESSION_ACTOR,
+            });
             return next.run(request).await;
         }
         return next.run(request).await;
@@ -251,14 +251,39 @@ fn auth_failure_response(error: AuthFailure) -> Response {
 }
 
 fn map_auth_failure(error: AuthFailure) -> ApiError {
-    let status = match error {
-        AuthFailure::AlreadyInitialized | AuthFailure::NoPendingTotp => StatusCode::CONFLICT,
-        AuthFailure::SetupRequired => StatusCode::PRECONDITION_REQUIRED,
-        AuthFailure::InvalidTotpCode | AuthFailure::InvalidSession | AuthFailure::InvalidCsrf => {
-            StatusCode::UNAUTHORIZED
-        }
+    let (status, code, message) = match error {
+        AuthFailure::SetupRequired => (
+            StatusCode::PRECONDITION_REQUIRED,
+            "setup_required",
+            "尚未绑定 TOTP 验证器。",
+        ),
+        AuthFailure::AlreadyInitialized => (
+            StatusCode::CONFLICT,
+            "already_initialized",
+            "TOTP 验证器已经完成绑定。",
+        ),
+        AuthFailure::InvalidTotpCode => (
+            StatusCode::UNAUTHORIZED,
+            "invalid_totp_code",
+            "验证器验证码无效。",
+        ),
+        AuthFailure::InvalidSession => (
+            StatusCode::UNAUTHORIZED,
+            "invalid_session",
+            "验证会话已失效，请重新验证。",
+        ),
+        AuthFailure::InvalidCsrf => (
+            StatusCode::UNAUTHORIZED,
+            "invalid_csrf",
+            "请求安全校验失败，请刷新页面后重试。",
+        ),
+        AuthFailure::NoPendingTotp => (
+            StatusCode::CONFLICT,
+            "no_pending_totp",
+            "没有待确认的 TOTP 绑定。",
+        ),
     };
-    ApiError::new(status, error.code(), error.message())
+    ApiError::new(status, code, message)
 }
 
 pub(super) fn control_host() -> Result<IpAddr> {

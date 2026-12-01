@@ -14,7 +14,7 @@ use arb_ports::{
     },
 };
 
-use crate::account_store::NewAccount;
+use arb_ports::account_repository::NewAccount;
 
 const ACCOUNT_VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
 // 两次退避计入同一个发现超时。
