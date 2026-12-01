@@ -175,7 +175,7 @@ pub enum PlanBlockReason {
     OpeningQuantityBelowMinimum { quantity: Decimal, minimum: Decimal },
     #[error("opening notional {notional} is below the executable minimum {minimum}")]
     OpeningNotionalBelowMinimum { notional: Decimal, minimum: Decimal },
-    #[error("market is not one of arbitern 0.0.80's supported products")]
+    #[error("market is not supported")]
     UnsupportedMarket,
     #[error("account position quantity must be non-negative")]
     NegativePositionQuantity,

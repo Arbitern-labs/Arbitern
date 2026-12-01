@@ -80,7 +80,7 @@ fn parse_query_api(value: &Value) -> Result<BybitConnectionDiagnostics, AccountD
         contract_trade: !read_only && permission_group_non_empty(permissions, "ContractTrade")?,
         derivatives_trade: !read_only && permission_group_non_empty(permissions, "Derivatives")?,
         spot_trade: !read_only && permission_group_non_empty(permissions, "Spot")?,
-        // arbitern 0.0.80 的 query-api schema 不要求 Wallet；资金权限仅作提示，缺失时不能
+        // query-api 响应 不要求 Wallet；资金权限仅作提示，缺失时不能
         // 反过来阻断账户发现。
         withdraw_enabled: contains_optional_permission(permissions, "Wallet", "Withdraw"),
     })

@@ -511,7 +511,7 @@ async fn run_bybit_permissions() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = required_env("BYBIT_API_KEY")?;
     let api_secret = required_env("BYBIT_API_SECRET")?;
 
-    // arbitern 0.0.80 直接读取 query-api 的原始权限数组；这里保留同一判断，同时不输出 UID、
+    // 直接读取 query-api 的原始权限数组，同时不输出 UID、
     // Key、签名、请求头或完整私有响应。
     let query_api = fetch_bybit_query_api(&api_key, &api_secret).await?;
     let arbitern = parse_bybit_permissions(&query_api)?;

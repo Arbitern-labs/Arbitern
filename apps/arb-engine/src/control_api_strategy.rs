@@ -306,7 +306,7 @@ pub(super) async fn create_threshold(
         .insert_threshold(threshold)
         .await
         .map_err(map_control_state_error)?;
-    // arbitern 0.0.80 的底层 insert 会生成 id，但公开 handler 明确以 asVoid 隐藏该值。
+    // 写入会生成 ID，公开接口返回空响应。
     Ok(StatusCode::NO_CONTENT)
 }
 

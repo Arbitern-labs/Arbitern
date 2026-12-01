@@ -2579,7 +2579,7 @@ pub(super) fn validate_hedging_leg(leg: &HedgingLeg) -> Result<(), ApiError> {
     if arb_domain::arbitern_market_capabilities(leg.venue, leg.market_type).is_none() {
         return Err(ApiError::bad_request(
             "unknown_market",
-            format!("{} 不是 arbitern 0.0.80 支持的交易市场。", leg.instrument),
+            format!("{} 不是本项目支持的交易市场。", leg.instrument),
         ));
     }
     Ok(())

@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::sync::{Mutex, mpsc};
 
-/// `arbitern` 0.0.80 suppresses repeated alerts for the same leg and stage for five seconds.
+/// Repeated alerts for the same leg and stage are suppressed for five seconds.
 pub const EXCHANGE_ALERT_COOLDOWN_MS: i64 = 5_000;
 
 /// Process-local live exchange streams. These are deliberately not durable history: `arbitern` exposes

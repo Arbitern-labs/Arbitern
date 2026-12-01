@@ -15,7 +15,7 @@
 
 [控制檯](/web/control-ui) 已按“交易 / 監控 / 利潤 / 交易所 / 事件 / 設置 / 日誌”七個全寬 Tab 實現，設置使用頁面內分組與詳情，後臺基礎控件使用 Ant Design 緊湊主題，倉位/訂單與成交事實/Episode/診斷長表使用 AG Grid，服務端歷史的兩腿價格及策略方向價差使用 shadcn Chart / Recharts 週期末值折線，普通事實統計使用 ECharts；底層繼續保持 arbitern 的 Opportunity/Hedging 業務語義。`arb-engine` 固定在端口 `8787` 提供同源靜態 PWA、health/bootstrap/WebSocket、動態機會與賬戶/資源 API；Vite 開發/預覽 PWA 固定監聽 `127.0.0.1:5173` 並代理到 `127.0.0.1:8787`，端口占用時不自動換號。控制服務位於 Cloudflare Access 後方：Access 是默認身份邊界，應用 HTTP 層不再保存本地用戶名、密碼或初始化 Token；TOTP 可以跳過，只有綁定後纔要求短期 Session 和寫請求 CSRF。這些狀態不進入交易 Engine 或逐 Tick 熱路徑。默認僅允許 loopback，Docker 在顯式開啓認證功能時允許容器監聽非 loopback 地址。`ARBITERN_PUBLIC_URL` 只用於通知深鏈，不能擴大控制面的監聽範圍。
 
-當前寫操作包括保存並啓動純監控 PairStrategyWorker、新增/更新/刪除 arbitern Formula Strategy/Metric/Threshold/Hedging 資源和邏輯賬戶、管理通知與訪問令牌資源。運行期監控定義和 tombstone 寫入控制狀態並在重啓時恢復；監控只計算毛價差，不生成目標。舊 `kind=strategy`、entry/exit threshold、target quantity 與 slippage 字段僅作爲兼容輸入讀取並立即 tombstone，不進入生產交易路徑。HedgingRuntime 只由兩腿行情 `Watch` 喚醒，讀取進程內快照並取得精確組合鎖；每條已批准的腿獨立經過本產品的 pre-trade/prepare，允許一條腿沒有可執行計劃，不再使用雙腿 `Ready` 總門禁。獨立 `RepairCoordinator` 每 333ms 掃描未決訂單和顯式只減倉工作：只按原 client ID 查詢原單，或執行明確的 reduce-only 命令，不爲普通/FR/SR 倉位差創建自動補倉。一個邏輯賬戶綁定一個 Venue、一份憑據和多個啓用產品市場；新增賬戶先按 arbitern `create()` 語義發現交易所身份、賬戶模式與產品能力；成功時探測錢包權益、加密保存並啓動各產品 Supervisor，失敗時仍加密保存爲未驗證記錄並返回脫敏診斷。產品只讀快照屬於保存後的運行時健康，不再是賬戶落盤硬門禁。API 不返回已保存的交易所 API Secret、通知密鑰或令牌摘要。
+當前寫操作包括保存並啓動純監控 PairStrategyWorker、新增/更新/刪除 arbitern Formula Strategy/Metric/Threshold/Hedging 資源和邏輯賬戶、管理通知與訪問令牌資源。運行期監控定義和 tombstone 寫入控制狀態並在重啓時恢復；監控只計算毛價差，不生成目標。舊 `kind=strategy`、entry/exit threshold、target quantity 與 slippage 字段僅作爲兼容輸入讀取並立即 tombstone，不進入生產交易路徑。HedgingRuntime 只由兩腿行情 `Watch` 喚醒，讀取進程內快照並取得精確組合鎖；每條已批准的腿獨立經過本產品的 pre-trade/prepare，允許一條腿沒有可執行計劃，不再使用雙腿 `Ready` 總門禁。獨立 `RepairCoordinator` 每 333ms 掃描未決訂單和顯式只減倉工作：只按原 client ID 查詢原單，或執行明確的 reduce-only 命令，不爲普通/FR/SR 倉位差創建自動補倉。一個邏輯賬戶綁定一個 Venue、一份憑據和多個啓用產品市場；新增賬戶先按各 Venue 的規則發現交易所身份、賬戶模式與產品能力；成功時探測錢包權益、加密保存並啓動各產品 Supervisor，失敗時仍加密保存爲未驗證記錄並返回脫敏診斷。產品只讀快照屬於保存後的運行時健康，不再是賬戶落盤硬門禁。API 不返回已保存的交易所 API Secret、通知密鑰或令牌摘要。
 
 ## 數據路徑
 
@@ -141,7 +141,7 @@ Adapter 路由）分組：通過現有分頁 `/catalog` API 讀取每條路由�
 
 ### 2.1 arbitern Exchange 實時流
 
-- `GET /api/v1/exchange/fills` 升級爲 WebSocket，並把每筆賬戶私有實時 Fill 直接輸出爲 `{fill,leg,pairName?}`。`fill` 使用 arbitern 的 `{id,order,pair,quantity,price,fee,feeAsset,reason,timestamp}`，`leg` 使用 `{market,pair,account}`，時間爲整數毫秒。發佈發生在永久賬本與 Episode 歸屬之前，因此沒有活躍 Hedging、重複 Fill 或後續投影失敗都不會抹掉該實時事件。
+- `GET /api/v1/exchange/fills` 升級爲 WebSocket，並把每筆賬戶私有實時 Fill 直接輸出爲 `{fill,leg,pairName?}`。`fill` 使用 `{id,order,pair,quantity,price,fee,feeAsset,reason,timestamp}`，`leg` 使用 `{market,pair,account}`，時間爲整數毫秒。發佈發生在永久賬本與 Episode 歸屬之前，因此沒有活躍 Hedging、重複 Fill 或後續投影失敗都不會抹掉該實時事件。
 - `GET /api/v1/exchange/alerts` 升級爲 WebSocket，輸出 `{leg,stage,reason,timestamp,pairName?}`；`stage` 只允許 `strategy|book|prepare|place`。服務端按 arbitern 對同一 `(leg,stage)` 執行 5 秒冷卻。
 - 兩個 Hub 都是進程內無界實時發佈/訂閱，不保存歷史、沒有 `after` 遊標，也不承諾斷線回放。持久歷史仍通過 `/records`、`/episodes/{id}/fills` 和 `/fundings` 查詢。
 
@@ -168,7 +168,7 @@ PWA 每 5 秒只讀本機樣本，標題僅爲“延遲”，列表只顯示有�
 - `GET /api/v1/account-routes` 返回 arbitern 八個邏輯 Venue 的 20 條產品路由及其憑據類型；Gate CrossEx Futures/Spot 歸屬 Gate 賬戶，Aster 暴露 Futures/Spot，所有 Venue 均不返回幣本位產品。
 - `GET /api/v1/egress-ip` 返回本服務訪問交易所的公網出口 IP（`{"ip": "…"|null}`）。進程啓動時即在後臺經公共回顯服務探測並緩存，失敗每 30 秒重試，探測成功前返回 `null`；添加賬戶頁據此提示用戶把該 IP 加入交易所 API Key 白名單；頁面取到非空 IP 後在本標籤頁內緩存，再次打開添加賬戶頁不再請求。
 - `GET /api/v1/accounts` 對齊 arbitern 列表 wire，返回 `{items:[...]}`；每個 Venue/賬戶只返回一行公開賬戶字段。運行診斷使用獨立的 `GET /api/v1/account-diagnostics`，其中按市場返回階段、成功時間、計數和脫敏 `status_message`。schema v3 已按 arbitern 把交易所 UID 與用戶別名分離持久化，併爲 v1/v2/早期 v3 提供確定性遷移。
-- `POST /api/v1/accounts` 請求包含 Venue、全局唯一賬戶別名和產品憑據；OKX/Bitget 需要 Passphrase，Hyperliquid 使用 API Wallet 私鑰並僅在需要時填寫可選子賬戶地址，主賬戶 owner 由服務端按 arbitern 通過 `userRole` 自動解析，Aster 只接收 EVM 私鑰並派生賬戶地址，Kraken 使用獨立的 Spot/Futures 兩組 API Key/Secret。發現返回的交易所 UID 寫入 `exchange_account_id`，用戶別名只用於展示。除 Hyperliquid 外，空 `enabled_markets` 會以發現產品作爲初始啓用集合；Hyperliquid 創建只把發現結果寫入 `available_markets`，初始不啓用產品，必須在賬戶設置中明確啓用後才啓動同步。發現成功後，服務端按 arbitern 的 Venue 錢包拓撲併發查詢權益；每個錢包獨立 5 秒超時，單錢包失敗在創建響應中返回 `equity:null`，不阻止保存。成功響應爲 `{id,created,wallets:[{name,markets,equity}]}`。保存前若已存在相同 `(Venue, exchange_account_id)`，返回包含既有 alias 的衝突；重複 alias 單獨拒絕。只有兩個併發創建在 insert 時競爭同一主鍵，後到請求才返回既有賬戶及 `created:false`。已啓用產品的運行時隨後獨立取得快照、連接私有流/輪詢並報告狀態。
+- `POST /api/v1/accounts` 請求包含 Venue、全局唯一賬戶別名和產品憑據；OKX/Bitget 需要 Passphrase，Hyperliquid 使用 API Wallet 私鑰並僅在需要時填寫可選子賬戶地址，主賬戶 owner 由服務端通過 `userRole` 自動解析，Aster 只接收 EVM 私鑰並派生賬戶地址，Kraken 使用獨立的 Spot/Futures 兩組 API Key/Secret。發現返回的交易所 UID 寫入 `exchange_account_id`，用戶別名只用於展示。除 Hyperliquid 外，空 `enabled_markets` 會以發現產品作爲初始啓用集合；Hyperliquid 創建只把發現結果寫入 `available_markets`，初始不啓用產品，必須在賬戶設置中明確啓用後才啓動同步。發現成功後，服務端按各 Venue 的錢包拓撲併發查詢權益；每個錢包獨立 5 秒超時，單錢包失敗在創建響應中返回 `equity:null`，不阻止保存。成功響應爲 `{id,created,wallets:[{name,markets,equity}]}`。保存前若已存在相同 `(Venue, exchange_account_id)`，返回包含既有 alias 的衝突；重複 alias 單獨拒絕。只有兩個併發創建在 insert 時競爭同一主鍵，後到請求才返回既有賬戶及 `created:false`。已啓用產品的運行時隨後獨立取得快照、連接私有流/輪詢並報告狀態。
 - `POST /api/v1/accounts/equity` 接受 `{id,venue}`，只允許已保存、未停用、發現無失敗且運行時 Ready 的賬戶。它併發查詢該 Venue 的全部 arbitern 錢包，任一錢包失敗則整個請求失敗；成功返回 `{items:[{name,markets,equity}]}`，其中 `equity` 是 JSON number，不執行 5 秒降級，也不把失敗改成 `null`。
 - `PUT /api/v1/accounts/{id}` 只更新當前系統支持的 `enabled_markets` 與 `disabled`，更新成功後原子替換該邏輯賬戶的產品運行時集合。它不重新解釋交易所權限，也不以一次產品快照成敗阻止用戶停用或收縮賬戶；實際可用性繼續由各產品運行時報告。
 - `POST /api/v1/accounts/{id}/credential?venue=...` 更換 API 密鑰，請求體 `{credential}` 與新建賬戶相同。服務端先用新憑據重新發現身份與產品，確認仍是同一個交易所賬戶 ID 後才替換密文、更新密鑰提示與產品能力並按刷新流程重建運行時；新憑據驗證失敗返回發現錯誤，屬於另一個賬戶返回 `account_identity_changed`，兩種情況原憑據與運行時都不變。未驗證賬戶換新憑據後按首次驗證規則啓用產品。
@@ -176,7 +176,7 @@ PWA 每 5 秒只讀本機樣本，標題僅爲“延遲”，列表只顯示有�
 - `DELETE /api/v1/accounts/{id}` 停止該邏輯賬戶的全部產品 Supervisor，並刪除加密賬戶記錄；不存在返回 404。
 - Binance 先簽名讀取 `/api/v3/account` 取得賬戶身份，再讀取 `/sapi/v1/account/info`。Portfolio Margin 統一賬戶按 arbitern 不再請求 `apiRestrictions`，直接發現 USDⓈ-M、Spot、Stock；Classic 才請求 restrictions，由 `enableFutures` 發現 USDⓈ-M、`enableSpotAndMarginTrading` 發現 Spot，並始終發現 Stock。不要求 arbitern schema 外的 `enableReading/enableWithdrawals`，`enableMargin` 不映射獨立產品。Binance `-2015` 本身仍無法區分錯誤 Key/Secret、IP 不在白名單或接口權限不足。
 - Bybit 調用 `v5/user/query-api`：`readOnly=0` 且 ContractTrade/Derivatives 任一數組非空時發現 linear Futures，Spot 數組非空時發現 Spot；不再要求數組中出現指定字符串。arbitern schema 外的可選 `Wallet.Withdraw` 只記錄爲非阻斷提示。不額外發現 Cross Margin，`inverse`/Coin-M 不進入候選、快照或私有流。錯誤碼 10002 單獨解釋爲本機時間戳超出接收窗口。
-- OKX 按 `account/config` 的 `uid`、`perm`、`acctLv` 判斷：用與 arbitern 相同的不裁剪逗號 token 精確要求 `trade`，其中 `acctLv=1` 只發現 Spot，2/3/4 再發現 Swap。Bitget Classic 由 `coow`/`stow` 分別發現 Futures/Spot，UTA 只由 `uta_trade` 同時發現兩者；`cpow`、`permType` 與 `uta_mgt` 僅診斷。Gate 不再請求 `account/main_keys`，只按各賬戶端點成功、Stock `user_exists` 與 CrossEx account mode 發現產品（Futures 賬戶未激活返回 `USER_NOT_FOUND` 時仍發現 Futures，餘額按 0），不因寫權限或白名單誤拒絕。Hyperliquid 驗證 signer/owner/sub-account，並在未填賬戶地址時檢查 Spot 和所有 Perp DEX；誤填 API Wallet signer 仍按留空防呆。Aster 只以 Futures `balance` 成功發現 Futures/Spot。Kraken 只以 Spot `Balance` 與 Futures `accounts` 成功發現 Futures/Spot。身份和產品發現規則沿用 arbitern 0.0.80 `create()`；失敗阻止運行時啓動，不阻止憑據保存；響應中額外可讀的資金權限只作提示，不參與產品發現。
+- OKX 按 `account/config` 的 `uid`、`perm`、`acctLv` 判斷：按逗號拆分權限且不裁剪空白，精確要求 `trade`，其中 `acctLv=1` 只發現 Spot，2/3/4 再發現 Swap。Bitget Classic 由 `coow`/`stow` 分別發現 Futures/Spot，UTA 只由 `uta_trade` 同時發現兩者；`cpow`、`permType` 與 `uta_mgt` 僅診斷。Gate 不再請求 `account/main_keys`，只按各賬戶端點成功、Stock `user_exists` 與 CrossEx account mode 發現產品（Futures 賬戶未激活返回 `USER_NOT_FOUND` 時仍發現 Futures，餘額按 0），不因寫權限或白名單誤拒絕。Hyperliquid 驗證 signer/owner/sub-account，並在未填賬戶地址時檢查 Spot 和所有 Perp DEX；誤填 API Wallet signer 仍按留空防呆。Aster 只以 Futures `balance` 成功發現 Futures/Spot。Kraken 只以 Spot `Balance` 與 Futures `accounts` 成功發現 Futures/Spot。賬戶發現失敗阻止運行時啓動，不阻止憑據保存；響應中額外可讀的資金權限只作提示，不參與產品發現。
 - 服務端對 Venue 級賬戶發現設置 15 秒總超時；僅當 Adapter 返回瞬時網絡 `Transport` 錯誤時，在同一總超時內等待 250/750 毫秒後最多重試兩次。交易所明確拒絕、簽名/輸入錯誤不會重試，最終網絡錯誤只返回脫敏分類（超時、連接重置、響應截斷、DNS/Fake-IP 或 TLS），不會暴露簽名 URL。保存後的 `AccountSupervisor` 再按產品取得初始快照；失敗保留賬戶並寫入產品運行狀態，隨後按 1–30 秒退避重試。
 - 賬戶請求若攜帶舊 `coinm_futures` 值，服務端返回 `coinm_temporarily_unsupported`。啓動升級會從混合賬戶中移除該舊產品；只剩幣本位的邏輯賬戶會被移除，避免繼續顯示虛假的同步狀態。
 - 保存的祕密均使用 AES-256-GCM 和 schema v3 邏輯賬戶身份 AAD 加密；Unix 目錄權限爲 `0700`，主密鑰與賬戶文件爲 `0600`。同一記錄持久化 `available_markets`、`wallet_profile`、`funds_permission_enabled` 與 `verified_at`，前端賬戶 API 只投影這些穩定字段，不從運行時內存推導權限。v1/v2 記錄原子升級，短暫寫出的缺少 `identity_verified` 的 v3 記錄按 `false` 兼容讀取並規範化補寫；舊 Gate CrossEx 同憑據記錄併入 Gate，遷移記錄和未驗證新記錄會在啓動時執行一次 discovery，成功取得真實 UID 後重新加密；驗證通過的賬戶才註冊運行時。運行時按 `enabled_markets` fan-out。Spot/Stock 與 Hyperliquid Spot/Futures 的賬戶餘額/風險同步不依賴受管幣對元數據；其他衍生品仍等待本產品至少一個受管 Instrument 後執行初始快照、REST 對賬和私有流重連。賬戶狀態 API 只返回已啓用產品的非零餘額，並攜帶 `market_type`；賬戶詳情頁即使沒有 running 市場也加載賬戶狀態，餘額與倉位分開顯示，賬戶同步狀態不再稱爲市場同步狀態。
@@ -256,7 +256,7 @@ Handler 校驗 PairCatalog 身份後，複用 `MarketPipelineManager` 工廠與 
 
 ## arbitern 界面能力映射
 
-[arbitern 0.0.80 界面功能映射](./arbitern-ui-feature-map.md)記錄了參考實現的配對/會話證據，以及本項目明確刪除該能力後的差異；其餘覆蓋市場機會、賬戶/持倉、Hedging、Episode、策略/指標/閾值、通知和日誌能力。PWA 對真實 API 提供可操作頁面；尚未接入的能力只展示明確的等待狀態，不顯示會誤導操作者的保存、刪除或交易按鈕。
+控制檯覆蓋市場機會、賬戶/持倉、Hedging、Episode、策略/指標/閾值、通知和日誌能力。PWA 對真實 API 提供可操作頁面；尚未接入的能力只展示明確的等待狀態，不顯示會誤導操作者的保存、刪除或交易按鈕。
 
 ## 工作區與後端來源的映射
 
@@ -281,7 +281,7 @@ PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目
 - PWA 卡片只讀補充：Hedging 項返回 `latest_episode: {id,status,open_spread_bps,close_spread_bps} | null`，僅使用與當前精確兩腿匹配的最新 Episode。價差按兩腿成交均價對稱歸一化爲 bps；短腿使用歷史 scale 歸一化數量，缺歷史 scale/成交數量或價格時爲 null。`long/short.position` 提供 `entryPrice`、`valuationPrice`、`valuationSource`（`bid` / `ask` / `last` / `mark` / `entry` / null；按平倉可成交價估值：多頭用新鮮買一、空頭用新鮮賣一，盤口缺失時依次退回新鮮 LastPrice、新鮮 MarkPrice（如 Hyperliquid 合約）和開倉均價）、`priceChangeRate`（比例）、`unrealizedPnl`（計價幣價差估算）；過期 LastPrice 只允許成本估值回退，不生成實時價格變化或浮盈。這些字段來自已有鏡像、TickStore 和本地賬本，不查詢交易所、不改變執行。列表 metrics 上限爲 24（工作臺需要兩腿雙側盤口），時間 Tick 原值爲納秒，卡片表達式顯式除以 `1000000` 輸出毫秒。風險接入與手動開倉邊界見[卡片能力](./strategy-card-capabilities.md)。
 - 實際倉位只讀補充（2026-09-11）：每腿 `observedPositions: [{position,risk}]` 返回精確賬戶、產品和 instrument 的全部權威持倉記錄（含已確認零記錄）；`position.direction` 爲 `buy/sell/null`，數量仍非負。OneWay 方向來自 `net_side`，不是策略計劃方向。舊 `position/risk` 與 metrics 保持兼容，不將實際倉位展示選擇用於 Formula、配置校驗或下單。卡片與詳情的選擇、雙向提示及空數組語義見[查詢與單位](./strategy-card-capabilities.md#查詢與單位)。
 
-- `GET /api/v1/hedgings?search=btc&strategy=spread-grid&statuses=running,reduce-only&limit=<非負整數>&cursor_created_at_ns=...&cursor_id=...` 返回 `{items,cursor}`。每項頂層 `name` 保留爲兼容名稱字段，PWA 按實際兩腿自動命名且不提供編輯入口；`hedging.id` 是服務端生成且不可變的內部標識。同幣對策略可以同名，身份與操作始終使用 ID。篩選由 SQLite Adapter 執行，搜索名稱與兩腿市場 identity；搜索值按 arbitern 0.0.80 先 `trim + lowercase`，並把 `%`、`_`、`\` 當普通字符轉義；順序嚴格爲 `created_at_ns DESC,id ASC`。升級前曾把名稱用作 ID 的記錄會保留原 ID，並把它回填爲初始兼容名稱。
+- `GET /api/v1/hedgings?search=btc&strategy=spread-grid&statuses=running,reduce-only&limit=<非負整數>&cursor_created_at_ns=...&cursor_id=...` 返回 `{items,cursor}`。每項頂層 `name` 保留爲兼容名稱字段，PWA 按實際兩腿自動命名且不提供編輯入口；`hedging.id` 是服務端生成且不可變的內部標識。同幣對策略可以同名，身份與操作始終使用 ID。篩選由 SQLite Adapter 執行，搜索名稱與兩腿市場 identity；搜索值先 `trim + lowercase`，並把 `%`、`_`、`\` 當普通字符轉義；順序嚴格爲 `created_at_ns DESC,id ASC`。升級前曾把名稱用作 ID 的記錄會保留原 ID，並把它回填爲初始兼容名稱。
 - `GET /api/v1/hedgings/{id}` 返回單個對沖或 `null`；`GET /api/v1/hedgings/{id}/episodes/latest` 返回該對沖按 `open_time_ns DESC,id ASC` 選出的最新 Episode 或 `null`。生產運行時仍通過 Port 的內部全量讀取恢復所有 Hedging，不把 HTTP 分頁誤用於裝配。
 - `PUT /api/v1/hedgings/{id}` 可修改 `name`、`quantity`、`scale`、`status`、策略參數、`max_position_notional`、`execution_mode` 和 `slippage_ticks`；可選 `swap_legs=true` 會在同一次更新中互換 long/short 的賬戶、市場和 instrument 綁定，並把舊動態目標重置爲 0。`name` 缺省時保留當前展示名稱，路徑中的 `id` 永不被重命名。只有名稱變化時，服務端只更新名稱與搜索關鍵字，不清空目標檢查點或重啓 HedgingRuntime；同時修改交易配置時則原子保存全部字段後同步運行時。普通更新保留兩條腿；換腿更新會先停止並 join 舊 Worker，再確認兩腿賬戶狀態已就緒、權威倉位均爲 0 且沒有 pending Intent，檢查或寫入失敗會恢復舊 Worker。PWA 的“互換 A/B”只改變編輯草稿，取消不會寫入；“保存修改”才連同名稱、狀態、閾值、倉位限額、交易模式和滑點發出這一個更新請求。普通狀態和配置更新仍執行完整開倉參數校驗。
 
@@ -289,9 +289,9 @@ PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目
 - 同一 `PUT /api/v1/hedgings/{id}` 也接受最終的 `long`、`short` `{market,pair,account}`，用於編輯幣種、市場類型、賬戶或交易所；顯式兩腿必須同時提供，且不能與 `swap_legs=true` 混用，分別返回 `hedging_legs_incomplete` 或 `hedging_legs_ambiguous`。候選會複用原生 wire 轉換、已支持市場、目錄存在、相同 quote/settlement asset 和非重複交易面的檢查；精確交易面變化會把目標置零，保留穩定 `id`/`created_at`，停止並 join 舊 Worker 後檢查舊、新兩對的賬戶就緒、零倉位和無 pending Intent，失敗恢復舊 Worker。合約新腿默認槓桿 1×，現貨爲 `None`，未變化的精確腿保留原值，顯式 `long_leverage`/`short_leverage` 作用於最終兩腿。
 - `POST /api/v1/hedgings/{id}/swap-legs` 保留爲兼容端點，直接執行相同的停機、空倉、賬戶就緒與 pending Intent 門禁，並在一個 SQLite 事務中改寫兩腿；當前 PWA 不調用它。
 
-- `GET /api/v1/episodes?search=btc&statuses=open,closed&hedging=...&limit=<非負整數>&cursor_open_time_ns=...&cursor_id=...` 返回 `{items,cursor}`。順序嚴格爲 `open_time_ns DESC, id ASC`；兩個遊標字段必須同時提供。兼容參數 `status=open|settling|closed` 仍可表達單狀態，但不能與 `statuses` 同時提供。與 arbitern 0.0.80 的通用分頁 schema 一致，`limit=0` 返回空頁且不返回下一遊標。
+- `GET /api/v1/episodes?search=btc&statuses=open,closed&hedging=...&limit=<非負整數>&cursor_open_time_ns=...&cursor_id=...` 返回 `{items,cursor}`。順序嚴格爲 `open_time_ns DESC, id ASC`；兩個遊標字段必須同時提供。兼容參數 `status=open|settling|closed` 仍可表達單狀態，但不能與 `statuses` 同時提供。`limit=0` 返回空頁且不返回下一遊標。
 - `GET /api/v1/episodes/{id}` 返回單個 Episode。
-- `GET /api/v1/episodes/{id}/fills` 與 `/fundings` 返回 `{items,cursor}`，按 `timestamp_ns DESC, leg ASC, id ASC` 排序；下一頁用 `cursor_timestamp_ns`、`cursor_leg_venue`、`cursor_leg_market_type`、`cursor_leg_instrument`、`cursor_leg_account_id`、`cursor_id` 還原 arbitern 的完整 Leg 遊標，不返回其他 Episode 的記錄。
+- `GET /api/v1/episodes/{id}/fills` 與 `/fundings` 返回 `{items,cursor}`，按 `timestamp_ns DESC, leg ASC, id ASC` 排序；下一頁用 `cursor_timestamp_ns`、`cursor_leg_venue`、`cursor_leg_market_type`、`cursor_leg_instrument`、`cursor_leg_account_id`、`cursor_id` 還原完整 Leg 遊標，不返回其他 Episode 的記錄。
 - `GET /api/v1/adjustments?hedging=...` 與 `?episode=...` 必須二選一，按 `timestamp_ns DESC,id ASC` 返回 `{items,cursor}`；Episode 範圍按“上一輪 close 之後、當前輪 close 之前（含）”裁剪，Open 輪次以當前時間爲上界。遊標字段爲 `cursor_timestamp_ns` 與 `cursor_id`。
 
 - Episode 列表、詳情及 Hedging 最新輪次共用投影，新增 `quoteAsset: string | null`：兩條精確腿的持久幣對目錄有相同、非空 `quote_asset` 時返回共同計價幣；不同 USD 穩定幣組合返回獨立的 `USD 穩定幣（名義）`，表示各腿原生金額直接相加而非換匯後的淨值，不併入單一幣種彙總。該字段獨立於 `longPair`/`shortPair` 的實時交易元數據，歷史品種停止訂閱仍可統計利潤；目錄確實缺失或其他跨幣種組合則返回 null，禁止從 symbol 後綴猜幣種。前端彙總與輪次詳情統一使用此字段；舊服務未提供字段時才兼容嵌套 Pair 的 quote。
@@ -303,16 +303,16 @@ PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目
 ### 8. arbitern 資源、通知與訪問令牌
 
 - `/api/v1/strategies`、`/metrics`、`/thresholds` 提供列表、新增、更新、刪除；內置資源還提供 `POST /{id}/restore`。Strategy 列表接受 `source=any|builtin|custom`、字符串 `cursor` 和非負 `limit`，按 `id ASC` 返回 `{items:[{strategy,attached}],cursor}`；`attached` 是引用該策略的 Hedging 數量。閾值的 `notify` 由獨立 Threshold Monitor 每 5 秒對所有 Hedging 評估，不改變行情監控值或 Strategy 目標。
-- Formula Strategy、Metric、Threshold 的新增/更新/刪除公開寫響應全部爲 void；底層生成的資源 ID 和 Strategy 參數清理布爾值不暴露給瀏覽器，PWA 成功後重新讀取列表。內置 Strategy 的名稱、說明、表達式、參數數量/標籤/維度由服務端和 UI 同時鎖定，僅參數 min/max/step/default 數值可調；啓動遷移會恢復結構並保留這些數值。這與 arbitern 0.0.80 handlers 的 `asVoid` 與內置資源編輯邊界一致。
+- Formula Strategy、Metric、Threshold 的新增/更新/刪除公開寫響應全部爲 void；底層生成的資源 ID 和 Strategy 參數清理布爾值不暴露給瀏覽器，PWA 成功後重新讀取列表。內置 Strategy 的名稱、說明、表達式、參數數量/標籤/維度由服務端和 UI 同時鎖定，僅參數 min/max/step/default 數值可調；啓動遷移會恢復結構並保留這些數值。
 - `/api/v1/notifications` 提供列表、新增、僅更新 alias/disabled/cooldown、刪除；`POST /notifications/test` 可測試未保存配置或已保存 ID。列表和 bootstrap 不返回 webhook、設備密鑰、bot token 或 chat id。
 - `/api/v1/tokens` 提供列表/簽發，`PUT` 改名、`DELETE` 撤銷；明文只在簽發響應出現一次。
 - 界面語言：`GET /api/v1/ui-preferences` 公開返回 `{"language": "zh-TW" | "en" | null}`，`null` 表示全新部署尚未選擇，PWA 會先顯示語言選擇頁。`PUT /api/v1/ui-preferences` 接收 `{"language": ...}` 並寫入控制數據目錄的 `ui-preferences.json`；尚未選擇前允許在 TOTP 登錄前寫入，選定後修改需要正常會話與 CSRF。語言隻影響 PWA 文案，後端錯誤、日誌和交易所返回文本仍爲原文。
 - 控制 API 的 `GET /api/v1/setup/status` 返回 `totp_enabled` 與部署開關；未綁定時業務 API 直接沿用 Cloudflare Access 身份。`POST /api/v1/setup` 生成 TOTP 綁定信息，`POST /api/v1/setup/confirm` 校驗首次動態碼並建立會話；綁定後 `POST /api/v1/auth/login` 只接收 `totp_code`，`GET /api/v1/auth/session` 與 `POST /api/v1/auth/logout` 管理短期瀏覽器會話。`DELETE /api/v1/auth/totp` 需要已驗證會話和 CSRF，移除 TOTP 後恢復爲僅使用 Zero Trust。首次引導可跳過，設置頁可後續綁定或移除。
-- 當前通用事實賬本 `/records` 仍沒有條件分頁。`markets.json` 已按 1 秒 last-known-good 語義熱重載，控制 API 的註冊市場讀取同一份當前快照；`strategy.json` 仍只在啓動時讀取。arbitern 0.0.80 的 RPC schema/handler 沒有獨立統計資源；本項目統計頁因此只彙總明確已加載的數據，不把“統計 read model”臆造爲 arbitern 對等要求。真實交易只由運行中的 Hedging 倉位收斂閉環觸發，不提供繞過策略/賬戶風險邊界的“立即開倉”或直接透傳交易所訂單 HTTP 端點。尚未從 arbitern 0.0.80 的 operator handler 證據確認全量導入/導出 RPC，因此不把它列爲已確定的 arbitern 對等要求。
+- 當前通用事實賬本 `/records` 仍沒有條件分頁。`markets.json` 已按 1 秒 last-known-good 語義熱重載，控制 API 的註冊市場讀取同一份當前快照；`strategy.json` 仍只在啓動時讀取。統計頁只彙總明確已加載的數據。真實交易只由運行中的 Hedging 倉位收斂閉環觸發，不提供繞過策略/賬戶風險邊界的“立即開倉”或直接透傳交易所訂單 HTTP 端點。
 
 ### 9. 運行日誌
 
-- `GET /api/v1/log-levels` 返回 arbitern 0.0.80 的六個篩選級別：`fatal/error/warn/info/debug/trace`。
+- `GET /api/v1/log-levels` 返回六個篩選級別：`fatal/error/warn/info/debug/trace`。
 - `GET /api/v1/logs?levels=error&levels=warn&event=order.submit.failed&trace=t...&limit=200&cursor=...` 按 `timestamp DESC, id DESC` 返回 `{items,cursor}`。`event` 與 `trace` 都是可選精確篩選；`cursor` 是不透明遊標；`limit` 爲 `1..=200`；省略 `levels` 時選擇全部級別。
 - `GET /api/v1/logs/export?levels=error&levels=warn&event=trade.pair.completed&trace=t...` 使用同一組級別/Event/Trace 精確篩選，以 `application/x-ndjson` 附件流式導出當前仍在 3 天保留窗口內的全部匹配記錄。每行是一條完整 `OperatorLogRecord` JSON，順序爲 `timestamp DESC, id DESC`；接口內部按 200 條遊標分頁並遵循下載背壓，不接受列表 API 的 `limit` 或 `cursor` 參數。
 - 每條記錄固定輸出 `{id,timestamp,level,event,trace,message,data}`；`trace` 與 `data` 可爲 `null`。舊庫的 `cause` 在升級時遷入 `data.error`，舊記錄的 `event` 爲 `runtime.log`。
@@ -323,7 +323,7 @@ PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目
 
 ## Wire 規則
 
-- arbitern 資源、Episode、Fill/Funding 與公式求值的公開 Decimal 按固定 0.0.80 wire 輸出有限 JSON number；Rust 內部及交易所協議邊界仍使用 Decimal，不以二進制浮點參與業務計算。PWA 自有監控投影的顯示型十進制字符串保持其批准差異。
+- arbitern 資源、Episode、Fill/Funding 與公式求值的公開 Decimal 輸出有限 JSON number；Rust 內部及交易所協議邊界仍使用 Decimal，不以二進制浮點參與業務計算。PWA 自有監控投影以字符串輸出用於顯示的十進制值。
 - arbitern 公開時間字段按固定 handler 的整數毫秒輸出；內部納秒值只在投影邊界換算，不把 ns 泄漏進 arbitern DTO。PWA 自有 bootstrap 的 `generated_at` 繼續使用 UTC RFC 3339。
 - 枚舉使用穩定的 `snake_case`；未知枚舉由服務端升級協議版本處理，不能靜默映射成已有語義。
 - arbitern 分頁對外只返回不透明 URL-safe Base64 cursor；內部 `(time,id)`、`(time,leg,id)` 等複合鍵不得拆分暴露。PairCatalog 使用自身不透明 cursor。
@@ -353,7 +353,7 @@ PWA 的策略卡片和詳情通過“交易輪次”複用 `/episodes?hedging=�
 
 ### 倉位階梯字段
 
-創建請求的頂層字段名爲 snake case：`position_ladder`。它接受內置價差或比值策略，結構爲 `open`/`close` 數組，每檔爲十進制字符串 `threshold` 與 `target_notional`；每側最多 500 檔，金額不得超過現有 `max_position_notional`。普通閾值按 bps 傳輸，比值閾值按原始 A/B 比值傳輸。開倉金額是策略的累計持倉上限（普通策略逐腿限額），清倉金額是兩腿成本持倉均值的保留額，不能當作本次下單額或兩腿合計金額。Hedging 讀 DTO 使用兼容 arbitern 的 `positionLadder`。
+創建請求的頂層字段名爲 snake case：`position_ladder`。它接受內置價差或比值策略，結構爲 `open`/`close` 數組，每檔爲十進制字符串 `threshold` 與 `target_notional`；每側最多 500 檔，金額不得超過現有 `max_position_notional`。普通閾值按 bps 傳輸，比值閾值按原始 A/B 比值傳輸。開倉金額是策略的累計持倉上限（普通策略逐腿限額），清倉金額是兩腿成本持倉均值的保留額，不能當作本次下單額或兩腿合計金額。Hedging 讀 DTO 使用 `positionLadder`。
 
 普通策略前端把每側梯度放在對應開倉/清倉價差下方。新建卡片兩側默認各兩級，按當前倉位限額生成開倉半額/全額與清倉半額/0；默認閾值從原開清值按其間距遞進。開倉顯示價差和上限遞增，清倉顯示價差和保留額遞減。添加、頂部插入和刪除按數組順序重新編號；`%`/bps 切換繼續保留規範閾值，手工編輯金額後不會被限額變化覆蓋。
 

@@ -5,7 +5,7 @@
 
 use crate::{InstrumentKind, InstrumentMetadata, MarketType, Venue};
 
-/// Static business capabilities of one `arbitern` 0.0.80 market product.
+/// Static business capabilities of one supported market product.
 ///
 /// These flags describe the logical market registered by `arbitern`, not a credential's current
 /// permissions. Credential discovery and runtime health remain account-adapter concerns.
@@ -45,7 +45,7 @@ const SPOT: MarketCapabilities = MarketCapabilities {
     reduce_exempt_min_notional: false,
 };
 
-/// Returns the exact static capability surface of `arbitern` 0.0.80's 20 logical market products.
+/// Returns the static capabilities of the 20 logical market products.
 ///
 /// `GateCrossEx + Futures/Spot` is accepted only as this repository's physical-protocol alias for
 /// `arbitern`'s canonical `Gate + CrossExFutures/CrossExSpot` products.

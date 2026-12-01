@@ -110,7 +110,7 @@ macro_rules! route {
     };
 }
 
-// 该表逐项对应 arbitern 0.0.80 的账户 market 注册表；协议兼容别名不进入用户产品面。
+// 该表逐项列出支持的账户 market 注册表；协议兼容别名不进入用户产品面。
 pub(crate) const SUPPORTED_ACCOUNT_ROUTES: [SupportedAccountRoute; 20] = [
     route!(
         Venue::Binance,

@@ -289,7 +289,7 @@ fn parse_classic_diagnostics(
             position_write,
             spot_write,
         },
-        // arbitern 0.0.80 discovers the Classic Futures wallet from `coow` alone. `cpow` remains
+        // Classic Futures wallet discovery uses only `coow`. `cpow` remains
         // observable diagnostics, but must not reject an account arbitern accepts.
         futures_trade: order_write,
         spot_trade: spot_write,
@@ -317,7 +317,7 @@ fn parse_unified_diagnostics(
     let read_and_write = data.get("permType").and_then(Value::as_str) == Some("read-and-write");
     let uta_trade = permissions.iter().any(|value| value == "uta_trade");
     let uta_management = permissions.iter().any(|value| value == "uta_mgt");
-    // arbitern 0.0.80 intentionally decodes only userId + permissions for UTA and enables both
+    // UTA discovery decodes only userId and permissions and enables both
     // products from `uta_trade`. `permType` and `uta_mgt` are advisory facts, not product gates.
     let can_trade = uta_trade;
     Ok(BitgetConnectionDiagnostics {

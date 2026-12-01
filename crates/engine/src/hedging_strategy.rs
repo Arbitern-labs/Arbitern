@@ -548,7 +548,7 @@ fn liquidation_risk(
         .map(|risk| risk.clamp(Decimal::ZERO, Decimal::ONE))
 }
 
-/// Applies the `arbitern` 0.0.80 strategist decision to one already hydrated running Hedging.
+/// Applies the strategy decision to one already hydrated running Hedging.
 ///
 /// This is deliberately a pure engine function. The caller owns tick-driven wake-up, TTL checks,
 /// metadata/account snapshot assembly, and applying the returned decision to runtime state.

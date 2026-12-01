@@ -248,7 +248,7 @@ impl OpportunityRuntime {
             .map_err(|error| ApiError::internal(anyhow::anyhow!(error.to_string())))?;
         for definition in definitions {
             if definition.kind == PairDefinitionKind::Strategy {
-                // arbitern 0.0.80 没有持久化 PairTarget/entry-exit 规则。升级时明确停用旧的
+                // 升级时明确停用旧的 PairTarget/entry-exit 定义，退役
                 // 第三套策略模型；交易策略只通过 Formula Strategy + Hedging 恢复。
                 self.control_state
                     .delete_pair_definition(

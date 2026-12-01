@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS pair_definition_tombstones (
     deleted_at_ns  INTEGER NOT NULL CHECK (deleted_at_ns >= 0)
 );
 
--- arbitern 0.0.80 resource model. The old pair_* tables remain untouched for operator recovery, but
+-- Strategy, Metric, Threshold, and Hedging resource model. The old pair_* tables remain untouched for operator recovery, but
 -- are not semantically migrated because the former entry/exit state machine is not equivalent to
 -- a Strategy expression plus Hedging target.
 CREATE TABLE IF NOT EXISTS strategies (

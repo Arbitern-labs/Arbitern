@@ -4009,7 +4009,7 @@ fn gate_stale_account_opening(
 
 // execution-contract: hot-path-end
 
-/// `arbitern` 0.0.80 的 Threshold Monitor 是独立于 Strategist/Executor 的 5 秒全局循环。
+/// Threshold Monitor 是独立于 Strategist/Executor 的 5 秒全局循环。
 /// 一次迭代只创建一个受控 Future，不随行情 Tick 派生后台任务。
 struct ThresholdMonitor {
     state: Arc<dyn ControlStatePort>,
