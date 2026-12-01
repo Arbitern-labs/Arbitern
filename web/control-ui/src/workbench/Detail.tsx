@@ -15,6 +15,7 @@ import { useCardErrors, type CardError } from "./errorLog";
 import { ChartTools, SpreadChart, type ChartRange } from "./SpreadChart";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
+import { spreadGapTooSmall } from "./ruleDraft";
 
 export interface Draft { id: string; entryBps: number; exitBps: number }
 
@@ -284,7 +285,7 @@ export function DetailSide({ record, view, draft, busy, onClose, onEdit, onToggl
   ].filter(Boolean) as string[];
   const on = view.status !== "disabled";
   const draftText = draft ? [draft.entryBps !== view.entryBps && t("入场线 → {0}", [bpsText(draft.entryBps)]), draft.exitBps !== view.exitBps && t("出场线 → {0}", [bpsText(draft.exitBps)])].filter(Boolean).join("，") : "";
-  const gapBad = draft != null && (draft.exitBps >= draft.entryBps || draft.entryBps - draft.exitBps <= 20.01);
+  const gapBad = draft != null && spreadGapTooSmall(String(draft.entryBps), String(draft.exitBps));
   return (
     <aside className="wb-pane wb-side" aria-label={t("策略摘要与最近记录")}>
       <div className="head"><span><b>{view.name}</b> {a.short} ⇄ {b.short}</span><button type="button" className="btn sm" onClick={onClose} title={t("收起详情（Esc）")}>{t("收起 ✕")}</button></div>

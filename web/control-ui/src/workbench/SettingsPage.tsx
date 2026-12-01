@@ -150,7 +150,12 @@ export function SettingsPage({ theme, snapshot, latency, records, views }: {
           <SGrp title={t("危险操作")} danger><TradingReset layout="item" /></SGrp>
         </> : tab.kind === "account" ? (account
           ? <AccountPanel key={account.id} account={account} profile={routes.find((r) => r.venue === account.venue)?.credential_profile} title={label(account)} count={count} legs={legCount(account)} onDirty={setDirty}
-            onChanged={(next) => setAccounts((list) => list?.map((a) => (a.id === next.id ? next : a)) ?? null)}
+            onChanged={(next) => {
+              setAccounts((list) => list?.map((a) => (a.id === account.id ? next : a)) ?? null);
+              if (next.id !== account.id) {
+                setTabState((active) => active.kind === "account" && active.id === account.id ? { kind: "account", id: next.id } : active);
+              }
+            }}
             onDeleted={() => { setDirty(false); setAccounts((list) => list?.filter((a) => a.id !== account.id) ?? null); setTabState({ kind: "overview" }); }} />
           : <div className="pnote">{t("账户已不存在")}</div>)
         : tab.kind === "add" ? <AddAccount key={tab.venue} venue={tab.venue} routes={routes.filter((r) => r.venue === tab.venue)} count={count} onDirty={setDirty}

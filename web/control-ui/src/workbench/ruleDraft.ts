@@ -13,7 +13,7 @@ import {
   tradingMode,
 } from "../hedgingModel";
 import { ratioInputRaw, ratioInputText } from "../futuresRatio";
-import { shiftDecimal, spreadValueToBps } from "../spreadUnits";
+import { addDecimal, shiftDecimal, spreadValueToBps } from "../spreadUnits";
 import { isManualClose } from "./cardModel";
 import { t } from "../i18n";
 
@@ -81,8 +81,16 @@ export interface RuleContext {
 }
 
 export const SPEEDS: Array<[TradingMode, string]> = [["standard", t("标准")], ["boost", t("快速")], ["slow", t("稳健")]];
-/** 差价类入场与出场的最小间距（百分点），与原型一致。 */
-const MIN_GAP_PERCENT = 0.2;
+
+/** 差价的开清间距按十进制 bps 比较，允许恰好相差 0.2%。 */
+export function spreadGapTooSmall(entryBps: string, exitBps: string): boolean {
+  const exit = shiftDecimal(exitBps, 0);
+  const minimumEntry = addDecimal(exit, "20");
+  const entry = shiftDecimal(entryBps, 0);
+  const negativeEntry = entry.startsWith("-") ? entry.slice(1) : `-${entry}`;
+  const remaining = addDecimal(minimumEntry, negativeEntry);
+  return remaining !== "" && remaining !== "0" && !remaining.startsWith("-");
+}
 
 /** 差价类字段：随 % / bp 单位换算；比值下按 R 换算成偏离 %。 */
 export const SPREAD_FIELDS = ["entry", "exit", "stop", "adjEntry", "adjExit", "alertHi", "alertLo"] as const;
@@ -300,7 +308,7 @@ export function validateDraft(d: RuleDraft, ctx: RuleContext, unit: SpreadUnit):
     if (!e.entry && !e.exit) {
       // 原始比值：比值低于入场线开仓、高于出场线清仓，所以入场线必须低于出场线；其余情况入场线高于出场线。
       if (rawRatio ? num(d.entry) >= num(d.exit) : num(d.exit) >= num(d.entry)) e.exit = rawRatio ? t("出场比值必须高于入场比值") : ratio ? t("出场偏离必须低于入场偏离") : t("出场线必须低于入场线");
-      else if (!ratio && pc(d.entry)! - pc(d.exit)! < MIN_GAP_PERCENT) e.exit = t("与入场线至少相差 0.2%");
+      else if (!ratio && spreadGapTooSmall(toBps(d.entry.replace("−", "-"), unit), toBps(d.exit.replace("−", "-"), unit))) e.exit = t("与入场线至少相差 0.2%");
     }
   }
   if (d.stop.trim()) { const m = rangeErr(d.stop); if (m) e.stop = m === t("请输入数字") ? t("请输入数字，或留空不设置") : m; }

@@ -59,13 +59,12 @@ Adapter 單測只使用脫敏協議夾具，覆蓋認證、分頁、時間、數
 
 機會源倍率迴歸：`cargo test -p arb-engine --bin arb-engine opportunity_source_api::tests` 覆蓋 Bybit `10000SATSUSDT` / Gate `SATS_USDT`、Aster `1000LUNCUSDT` / Gate 與 Bitget `LUNC` 在價差榜和資金費榜中的單次價格歸一、原生身份與數量倍率保留、USDT 比較價選擇，以及比較價缺失時不回退原生報價。全部使用本地 JSON 夾具，不連接上游或交易所。
 
-幣對身份與格式專項：構建前端後運行 `node scripts/test-strategy-markets.mjs` 及 `node scripts/test-ui-workflow.cjs --pair-identity-only`。覆蓋舊名 `CL-PAXG` 配置實際 `XAUUSDT/CLUSDT` 時卡片與詳情只顯示 `XAU - CL`、編輯回填、拒絕斜線輸入、新建/編輯/複製無名稱輸入、換幣與互換按最終兩腿自動命名、原始閾值保留、舊倍率忽略且保存歸一爲 1、取消零寫入及 1366/320px 無橫向溢出。卡片以穩定 ID 定位，允許同幣對策略同名；複製與映射專項同樣檢查自動命名。全部 API/WS 請求隔離模擬，不連接生產交易服務。
+工作臺隔離流程：先在 `web/control-ui` 執行 `npm run build`，再在倉庫根目錄運行 `node scripts/test-ui-workflow.cjs` 和 `node scripts/test-card-controls.cjs`。通過 `ARBITERN_PLAYWRIGHT_MODULE` 指向已安裝的 Playwright 模塊，可用 `ARBITERN_TEST_BROWSER_PATH` 指定 Chromium。腳本從臨時本地服務讀取生產構建，HTTP API 與 WebSocket 均使用夾具。
 
-控制檯隔離流程驗證賬戶、Hedging、pending、stopTrade、卡片 reset、風險和清倉狀態在桌面與窄屏的展示及零外部寫入。風險/止損/`fullToDisableOpen` 和對應 UI 已接入，使用類型檢查及生產構建驗證；新增 `scripts/test-card-controls.cjs` 複用隔離靜態服務與模擬 API，檢查卡片參數保存、再平衡、賬務修正、結算、收益增刪，並確認內部 Worker 運行狀態欄不展示；它不連接 Rust 服務或交易所，因此不代表實網驗收。`test-ui-workflow.cjs --cards-only` 覆蓋普通和 FR 盤口診斷（含 `card-book-freshness`）僅將實時開清置灰、行情恢復還原及停用忽略殘留診斷。運行前構建前端，並通過 `ARBITERN_PLAYWRIGHT_MODULE` 指向已安裝的 Playwright 模塊（或使用 Node 默認模塊查找）；可用 `ARBITERN_TEST_BROWSER_PATH` 指定瀏覽器。
-
-FR 表單使用 `node scripts/test-futures-ratio.mjs` 驗證原始比值精度保留及比值/迴歸百分比換算；`scripts/test-ui-workflow.cjs --fr-only` 驗證迴歸值留空/填寫/清空、逐字輸入小數、無倍率控件、舊倍率不影響回填、隱藏持倉比例保留、創建與編輯請求和卡片/詳情顯示。`--copy-only` 覆蓋策略複製。上述提交均由模擬 API 接收；本地頁面只讀檢查另驗證桌面和窄屏佈局。
-
-`scripts/test-ui-workflow.cjs --ladder-only` 驗證普通策略開清各兩級的默認草稿、方向和編號、倉位限額精確拆半、手動金額保留、追加/頂部插入、單位轉換、單側關閉及 `null` 清除，並檢查桌面和窄屏佈局。`card_batch_contract` 固定 SF/FF/FS/SS 的累計上限選檔和兩級清倉等待信號，不將各檔金額相加。
+- 主流程覆蓋狀態欄延遲和輪詢、頁面及命令面板、賬戶驗證後原位更換 ID、全量利潤分頁及刷新失敗保留結果、幣名映射、全賬戶清理及重試、自選歷史、精確策略請求及終端。策略開關等待寫入時禁用，失敗後保留原狀態並可重試；差價規則接受恰好 20 bps 的開清間距。
+- `--accounts-only`、`--profits-only`、`--mapping-only` 可分別運行賬戶、利潤、映射流程。`--fr-only` 覆蓋原始比值精度、迴歸偏離換算、價值比例校驗及切換開平依據。`--ladder-only` 運行普通策略流程，覆蓋閾值與金額的精確寫入、梯度追加、禁開及 `null` 清除。`--pair-identity-only` 覆蓋原生幣對搜索、現貨⇄合約的錢包與槓桿請求、自選篩選及詳情。
+- 卡片控制專項覆蓋原生執行錯誤、清倉確認和無 body 的請求、兩種配平模式、定時調倉、移倉、價格提醒及全局風控。舊控制檯的手工利潤、卡片賬務修正和立即重算控件已退出工作臺。
+- `node scripts/test-strategy-markets.mjs` 和 `node scripts/test-futures-ratio.mjs` 另驗證名稱與比值模型；`card_batch_contract` 固定 SF/FF/FS/SS 的累計上限選檔和兩級清倉等待信號。
 
 ## 當前已知限制
 
@@ -81,6 +80,6 @@ Gate CrossEx 查詢年齡和重查間隔使用 600ms，其餘產品爲 4.8 秒�
 
 2026-09-24 `--fr-only` 補充階梯默認值、百分比到原始比值轉換、兩檔創建請求、已有階梯編輯不清空及桌面/窄屏檢查；`--copy-only` 固定高精度 FR 階梯複製不丟失。FR 專項不再先執行無關的利潤日期檢查（午夜跨日會導致與 FR 無關的失敗）；完整流程仍包含利潤檢查。
 
-卡片直接啓停與顯示專項：構建前端後運行 `node scripts/test-ui-workflow.cjs --card-controls-only`（使用上述 Playwright 模塊配置）。該模式在完全模擬的 API 中驗證紅/綠開關、只減倉標籤、延遲請求不樂觀切換、失敗提示與重試、僅發送狀態 PUT 且保留階梯/數量/執行配置，以及原始比值和百分比最多六位小數、ADL 百分比。輸出桌面及窄屏截圖，不連接線上賬戶。
+卡片直接啓停與顯示專項：`node scripts/test-ui-workflow.cjs --card-controls-only` 運行普通策略及風險卡片流程，驗證開關等待、失敗與重試、配置保留、原生品種和行情過期顯示。
 
-FR 單位迴歸（2026-10-10）：`node scripts/test-futures-ratio.mjs` 覆蓋對稱迴歸公式、原始比值精度保留、無迴歸值的 22.6 原值保存、46.2 迴歸歸零、SKHY 既有百分比與非法值。`test-ui-workflow.cjs --fr-only` 覆蓋舊 CL 型原始閾值回填、比值/百分比切換、無倍率控件、輸入邊界、方向提示和未編輯保存的原始字符串一致性；幣對專項驗證舊倍率 1000 時當前比值仍顯示 46.233873、閾值顯示 0.0448/0.046，保存後僅兼容倍率歸一爲 1。Engine 的 `regression_alert_contract_uses_raw_units_with_legacy_multiplier` 驗證迴歸提醒在舊倍率 1/1000 下結果一致。所有 API 寫入均爲模擬，不觸發實盤交易。
+FR 單位迴歸：`node scripts/test-futures-ratio.mjs` 驗證對稱迴歸公式、原始精度和無迴歸值的原值保存。`test-ui-workflow.cjs --fr-only` 驗證工作臺保存原始字符串、按迴歸比例轉換偏離、價值比例校驗及 FR 轉差價的請求。Engine 的 `regression_alert_contract_uses_raw_units_with_legacy_multiplier` 驗證迴歸提醒在舊倍率 1/1000 下結果一致。
