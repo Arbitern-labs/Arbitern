@@ -1,69 +1,96 @@
 //! 显式全账户清理的进程生命周期回执。
 //!
-//! HTTP 操作写入进度并请求全局停机；Application 等所有写入者退出后清库并重新执行程序。
-//! 回执跨重启保留，未完成的操作在启动时保持策略停用；本模块不调用交易所或自行平仓。
-//! 「初始化」先把回执持久写成 `factory` 阶段，再复用同一停机与重启链路；下一次进程启动时、
-//! 打开任何本地状态之前删除控制数据目录中除密钥文件外的全部内容。无论是 exec 重启、
-//! 停机出错退出后由容器拉起，还是被强制杀掉，清空都会在下次启动时完成。
+//! 加载并持久化维护进度，串行化控制面写入，并通过独立通知契约请求进程退出。
+//! 中断的回执在下次启动时标记失败；初始化标记在打开本地状态之前消费。
+//! 交易所清理与全部写入者退出后的交易状态清除由调用方负责。
 
 use crate::account_store::write_private_file;
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use arb_ports::trading_reset::{
+    ResetRestart, ResetRestartPort, ResetStatus, TradingResetStatePort,
+};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, OnceLock},
 };
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub(crate) struct ResetStatus {
-    pub(crate) phase: String,
-    pub(crate) message: String,
-    pub(crate) results: Vec<ResetProductResult>,
+pub(crate) struct FileTradingResetState(PathBuf);
+
+impl FileTradingResetState {
+    pub(crate) fn new(directory: &Path) -> Self {
+        Self(directory.join("trading-reset.json"))
+    }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub(crate) struct ResetProductResult {
-    pub(crate) account: String,
-    pub(crate) market: String,
-    pub(crate) message: String,
-    pub(crate) succeeded: bool,
+impl TradingResetStatePort for FileTradingResetState {
+    fn load(&self) -> Result<ResetStatus> {
+        if self.0.exists() {
+            Ok(serde_json::from_slice(&std::fs::read(&self.0)?)?)
+        } else {
+            Ok(ResetStatus {
+                phase: "idle".into(),
+                ..ResetStatus::default()
+            })
+        }
+    }
+
+    fn save(&self, status: &ResetStatus) -> Result<()> {
+        let temporary = self.0.with_extension("tmp");
+        write_private_file(&temporary, &serde_json::to_vec_pretty(status)?)?;
+        std::fs::rename(temporary, &self.0).context("保存清理回执失败")
+    }
+}
+
+pub(crate) struct ProcessRestart {
+    requested: OnceLock<ResetRestart>,
+    shutdown: CancellationToken,
+}
+
+impl ProcessRestart {
+    pub(crate) fn new(shutdown: CancellationToken) -> Self {
+        Self {
+            requested: OnceLock::new(),
+            shutdown,
+        }
+    }
+
+    pub(crate) fn requested(&self) -> Option<ResetRestart> {
+        self.requested.get().copied()
+    }
+}
+
+impl ResetRestartPort for ProcessRestart {
+    fn request_restart(&self, restart: ResetRestart) {
+        let _ = self.requested.set(restart);
+        self.shutdown.cancel();
+    }
 }
 
 pub(crate) struct TradingReset {
-    path: PathBuf,
+    persistence: Arc<dyn TradingResetStatePort>,
+    restart: Arc<dyn ResetRestartPort>,
     status: RwLock<ResetStatus>,
     /// Serializes reset with concurrent control-plane writes; reads remain available for progress.
     pub(crate) writes: Mutex<()>,
-    pub(crate) restart: AtomicBool,
-    /// 初始化：重启前删除整个控制数据目录（保留密钥文件），而不只是交易状态。
-    pub(crate) factory: AtomicBool,
-    pub(crate) shutdown: CancellationToken,
 }
 
 impl TradingReset {
-    pub(crate) fn load(directory: &Path, shutdown: CancellationToken) -> Result<Self> {
-        let path = directory.join("trading-reset.json");
-        let mut status: ResetStatus = if path.exists() {
-            serde_json::from_slice(&std::fs::read(&path)?)?
-        } else {
-            ResetStatus {
-                phase: "idle".into(),
-                ..ResetStatus::default()
-            }
-        };
+    pub(crate) fn load(
+        persistence: Arc<dyn TradingResetStatePort>,
+        restart: Arc<dyn ResetRestartPort>,
+    ) -> Result<Self> {
+        let mut status = persistence.load()?;
         if matches!(status.phase.as_str(), "running" | "restarting") {
             status.phase = "failed".into();
             status.message = "上次清理中断，策略保持停用；请重试确认交易所原单与仓位。".into();
         }
         Ok(Self {
-            path,
+            persistence,
+            restart,
             status: RwLock::new(status),
             writes: Mutex::new(()),
-            restart: AtomicBool::new(false),
-            factory: AtomicBool::new(false),
-            shutdown,
         })
     }
 
@@ -86,9 +113,7 @@ impl TradingReset {
     }
 
     pub(crate) async fn save(&self, status: ResetStatus) -> Result<()> {
-        let temporary = self.path.with_extension("tmp");
-        write_private_file(&temporary, &serde_json::to_vec_pretty(&status)?)?;
-        std::fs::rename(temporary, &self.path).context("保存清理回执失败")?;
+        self.persistence.save(&status)?;
         *self.status.write().await = status;
         Ok(())
     }
@@ -100,14 +125,8 @@ impl TradingReset {
         self.save(status).await
     }
 
-    pub(crate) fn request_restart(&self) {
-        self.restart.store(true, Ordering::Release);
-        self.shutdown.cancel();
-    }
-
-    pub(crate) fn request_factory_reset(&self) {
-        self.factory.store(true, Ordering::Release);
-        self.request_restart();
+    pub(crate) fn request_restart(&self, restart: ResetRestart) {
+        self.restart.request_restart(restart);
     }
 }
 
@@ -252,7 +271,9 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("reset-receipt-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let shutdown = CancellationToken::new();
-        let reset = TradingReset::load(&directory, shutdown.clone()).unwrap();
+        let persistence = Arc::new(FileTradingResetState::new(&directory));
+        let restart = Arc::new(ProcessRestart::new(shutdown.clone()));
+        let reset = TradingReset::load(persistence.clone(), restart.clone()).unwrap();
         reset
             .save(ResetStatus {
                 phase: "running".into(),
@@ -261,18 +282,18 @@ mod tests {
             })
             .await
             .unwrap();
-        let restored = TradingReset::load(&directory, shutdown.clone()).unwrap();
+        let restored = TradingReset::load(persistence.clone(), restart.clone()).unwrap();
         assert!(restored.incomplete().await);
         assert_eq!(restored.status().await.phase, "failed");
-        assert!(!restored.restart.load(Ordering::Acquire));
+        assert!(restart.requested().is_none());
         assert!(!shutdown.is_cancelled());
         restored.progress("completed", "done").await.unwrap();
-        assert!(
-            !TradingReset::load(&directory, shutdown)
-                .unwrap()
-                .incomplete()
-                .await
-        );
+        let completed = TradingReset::load(persistence, restart.clone()).unwrap();
+        assert!(!completed.incomplete().await);
+        assert!(!shutdown.is_cancelled());
+        completed.request_restart(ResetRestart::Trading);
+        assert_eq!(restart.requested(), Some(ResetRestart::Trading));
+        assert!(shutdown.is_cancelled());
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

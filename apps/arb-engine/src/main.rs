@@ -30,6 +30,7 @@ mod shutdown_signal;
 mod test_support;
 mod trade_trace;
 mod trading_reset;
+mod trading_reset_cleanup;
 mod venue_registry;
 
 use anyhow::Result;

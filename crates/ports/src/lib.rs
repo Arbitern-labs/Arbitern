@@ -16,6 +16,7 @@ mod operator;
 mod order_execution;
 mod persistence;
 mod spread_history;
+pub mod trading_reset;
 
 pub use account::{
     AccountCapabilityPort, AccountCleanupMarketPort, AccountDataError, AccountEventSink,
