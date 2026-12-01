@@ -22,7 +22,7 @@ use arb_engine_core::{
     AccountCleanup, AccountCleanupReport, MarketStore, cleanup_cash_asset, cleanup_read,
 };
 use arb_ports::account_repository::RuntimeAccount;
-use arb_ports::{AccountCleanupMarketPort, AccountDataError};
+use arb_ports::{AccountCleanupMarketPort, AccountDataError, AccountPipelineFactory};
 use async_trait::async_trait;
 use axum::{
     Json,
@@ -58,7 +58,7 @@ pub(super) async fn start(
                 .trading_reset
                 .progress(
                     "failed",
-                    crate::account_runtime::account_runtime_error(&error.to_string()),
+                    arb_engine_core::account_runtime_error(&error.to_string()),
                 )
                 .await
         {
@@ -186,7 +186,7 @@ async fn run(state: &ControlApiState) -> Result<()> {
                     failed = true;
                     (
                         false,
-                        crate::account_runtime::account_runtime_error(&error.to_string()),
+                        arb_engine_core::account_runtime_error(&error.to_string()),
                     )
                 }
             };
@@ -288,7 +288,7 @@ async fn cleanup_product_inner(
     let mut cash_assets = HashSet::new();
     if PairMarketKind::from_market_type(route.market_type) == PairMarketKind::Contract {
         let positions = cleanup_read("清理范围仓位查询", || {
-            probe.snapshot_port.position_instruments()
+            probe.ports.snapshot.position_instruments()
         })
         .await?;
         has_derivative_positions = !positions.is_empty();
@@ -306,7 +306,7 @@ async fn cleanup_product_inner(
             }
         }
         let snapshot = cleanup_read("清理范围余额查询", || {
-            probe.snapshot_port.fetch_snapshot(&probe.request)
+            probe.ports.snapshot.fetch_snapshot(&probe.request)
         })
         .await?;
         if !snapshot
@@ -409,7 +409,7 @@ async fn cleanup_product_inner(
             instruments: runtime.request.instruments,
         },
         market_type: route.market_type,
-        snapshots: runtime.snapshot_port,
+        snapshots: runtime.ports.snapshot,
         preparation: execution.preparation,
         execution: execution.execution,
         recovery: execution.recovery.context("清理恢复接口不可用")?,

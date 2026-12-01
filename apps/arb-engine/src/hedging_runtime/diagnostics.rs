@@ -74,9 +74,9 @@ fn format_leg_execution_error(leg: &HedgingLeg, error: &OrderExecutionError) -> 
         OrderExecutionError::InsufficientFunds { code, message }
         | OrderExecutionError::Rejected { code, message, .. } => format!(
             "{}（code {code}）",
-            crate::account_runtime::account_runtime_error(message)
+            arb_engine_core::account_runtime_error(message)
         ),
-        _ => crate::account_runtime::account_runtime_error(&error.to_string()),
+        _ => arb_engine_core::account_runtime_error(&error.to_string()),
     };
     format!("{:?} {}：{detail}", leg.venue, leg.instrument)
 }

@@ -5,8 +5,10 @@
 
 mod access_token;
 mod account_cleanup;
+mod account_execution_registry;
 mod account_mirror;
 mod account_risk;
+mod account_runtime;
 mod account_supervisor;
 mod card;
 mod card_books;
@@ -56,12 +58,20 @@ pub use account_cleanup::{
     AccountCleanup, AccountCleanupError, AccountCleanupReport, CleanupDust, cleanup_cash_asset,
     cleanup_cash_positions, cleanup_read,
 };
+pub use account_execution_registry::{
+    AccountExecutionPorts, AccountExecutionRegistry, OpeningBalancePolicy, OrderLatencySample,
+    OrderLatencyStatus,
+};
 pub use account_mirror::{
     AccountMirror, AccountUpdate, PendingOrder, PositionIntentToken, ReconcileCheckpoint,
 };
 pub use account_risk::{
     ACCOUNT_RISK_TTL_NS, MAINTENANCE_TIERS_TTL_NS, card_maintenance_ratio, card_risk_action,
     liquidation_distance, maintenance_margin_rate, risk_metric_is_fresh,
+};
+pub use account_runtime::{
+    AccountMarketRuntimeView, AccountRuntimeManager, AccountRuntimePhase, AccountRuntimeSummary,
+    AccountRuntimeSystem, AccountRuntimeView, account_runtime_error,
 };
 pub use account_supervisor::{AccountRuntimeStatus, AccountSupervisor, AccountSupervisorError};
 pub use card::{CardAbPending, CardPendingAction, CardState, card_pretrade_rebalance};

@@ -5,12 +5,13 @@
 //! 凭据发现、HTTP 服务或真实历史端点；mock ACK 不能替代权威仓位回报。
 
 use super::*;
-use crate::{account_runtime::AccountRuntimeSystem, account_verifier::AccountVerifier};
+use crate::account_verifier::AccountVerifier;
 use arb_domain::{
     AccountBalance, AccountEvent, AccountOrderCause, AccountOrderKey, AccountOrderUpdate,
     BalanceKey, ExecutionHistoryPage, ExecutionHistoryQuery, FundingPayment, LiquidityRole,
     OrderStatus, TradeFill,
 };
+use arb_engine_core::AccountRuntimeSystem;
 use arb_engine_core::{EpisodeProjector, PairCatalogStore};
 use arb_ports::{AccountDataError, AccountEventSink, ExecutionHistoryPort};
 use std::{

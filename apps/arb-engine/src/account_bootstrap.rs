@@ -6,10 +6,10 @@
 
 use crate::{
     account_discovery::{discover_account_routes, rediscovered_account_markets},
-    account_runtime::AccountRuntimeManager,
     runtime_support::now_rfc3339,
 };
 use anyhow::Result;
+use arb_engine_core::AccountRuntimeManager;
 use arb_ports::AccountRepositoryPort;
 use std::sync::Arc;
 

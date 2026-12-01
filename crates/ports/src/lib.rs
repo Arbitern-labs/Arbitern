@@ -3,6 +3,7 @@
 //! 本 crate 不实现交易所协议、业务策略、数据库存储或应用生命周期装配。
 
 mod account;
+mod account_pipeline;
 pub mod account_repository;
 mod auth;
 mod catalog;
@@ -21,6 +22,7 @@ pub use account::{
     AccountEventStreamPort, AccountSnapshotPort, ExecutionHistoryPort,
     ExecutionHistoryResolverPort, MarginAccountPort,
 };
+pub use account_pipeline::{AccountPipelineFactory, AccountRuntimePorts};
 pub use account_repository::AccountRepositoryPort;
 pub use auth::{AuthFailure, AuthPort, AuthenticatedSession, LoginSession};
 pub use catalog::{

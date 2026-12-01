@@ -10,7 +10,6 @@
 //! 本模块不计算正常交易信号，不追逐普通/FR 全局目标，不产生旧版成交比例补齐。
 
 use crate::{
-    account_runtime::{AccountExecutionPorts, AccountExecutionRegistry},
     runtime_support::{execution_client_order_id, unix_timestamp_ns},
     trade_trace::TradeTraceLog,
 };
@@ -24,10 +23,10 @@ use arb_domain::{
 #[cfg(test)]
 use arb_engine_core::CARD_ORDER_CHECK_DELAY;
 use arb_engine_core::{
-    AccountMirror, ExecutionLeg, ExecutionQuote, FreshBboSnapshot, HedgingLegRole, LegPlanDecision,
-    LegPlanningInput, MarketStore, PairLockRegistry, PairLockToken, PlannedLeg,
-    PositionConvergenceExecutor, RuntimeHedgingStore, StrategistMarketInput, TickStore,
-    bbo_order_quantity, minimum_order_quantity, plan_leg,
+    AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, ExecutionLeg, ExecutionQuote,
+    FreshBboSnapshot, HedgingLegRole, LegPlanDecision, LegPlanningInput, MarketStore,
+    PairLockRegistry, PairLockToken, PlannedLeg, PositionConvergenceExecutor, RuntimeHedgingStore,
+    StrategistMarketInput, TickStore, bbo_order_quantity, minimum_order_quantity, plan_leg,
 };
 use futures_util::{StreamExt, stream};
 use rust_decimal::Decimal;
@@ -903,7 +902,6 @@ fn leg_pair(leg: &HedgingLeg) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account_runtime::{AccountExecutionPorts, OpeningBalancePolicy};
     use arb_domain::PositionKey;
     use arb_domain::{
         AccountBalance, BalanceKey, EpisodeLeg, Hedging, HedgingExecutionSettings,
@@ -912,6 +910,7 @@ mod tests {
         ReferenceData, RiskLimitSource, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, StoredHedging,
         SubmitOrder, TickType, TimeInForce, Venue,
     };
+    use arb_engine_core::{AccountExecutionPorts, OpeningBalancePolicy};
     use arb_ports::{OrderExecutionError, OrderExecutionPort, OrderPreparationPort};
     use async_trait::async_trait;
     use std::{

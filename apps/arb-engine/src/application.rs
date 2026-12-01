@@ -15,7 +15,6 @@
 
 use crate::{
     account_bootstrap,
-    account_runtime::{AccountRuntimeManager, AccountRuntimeSystem},
     account_store::AccountStore,
     account_verifier::AccountVerifier,
     architecture_contract::PIPELINES,
@@ -34,12 +33,12 @@ use adapter_notification::NotificationHttpAdapter;
 use adapter_sqlite::{SqlitePersistenceAdapter, SqliteSpreadHistoryAdapter};
 use anyhow::{Context, Result};
 use arb_engine_core::{
-    AccessTokenService, AccountMirror, CardFundingRuntime, EpisodeProjector, EpisodeReconciler,
-    EpisodeRuntime, EpisodeSettler, ExchangeEventHub, InstrumentStatusRuntime, LedgerService,
-    MarketChangeHub, MarketIngestor, MarketStore, NotificationService, PairCatalogStore, RoundStop,
-    RunningDerivedMarketRouting, RunningPairCatalog, RunningWatchedScope, RuntimeHedgingStore,
-    SubscriptionRegistry, TickStore, start_derived_market_routing, start_pair_catalog_refresh,
-    start_watched_scope_reconciliation,
+    AccessTokenService, AccountMirror, AccountRuntimeManager, AccountRuntimeSystem,
+    CardFundingRuntime, EpisodeProjector, EpisodeReconciler, EpisodeRuntime, EpisodeSettler,
+    ExchangeEventHub, InstrumentStatusRuntime, LedgerService, MarketChangeHub, MarketIngestor,
+    MarketStore, NotificationService, PairCatalogStore, RoundStop, RunningDerivedMarketRouting,
+    RunningPairCatalog, RunningWatchedScope, RuntimeHedgingStore, SubscriptionRegistry, TickStore,
+    start_derived_market_routing, start_pair_catalog_refresh, start_watched_scope_reconciliation,
 };
 use arb_ports::{AccountRepositoryPort, account_repository::AccountView};
 use arb_ports::{AdapterStatus, MarketPipelineControl, PairCatalogStatePort};
@@ -557,7 +556,7 @@ async fn start_domain_services(
 ) -> Result<RuntimeServices> {
     // 账户系统持有共享 Mirror，并为每个启用账户产品启动独立 Supervisor。
     let account_runtime = AccountRuntimeSystem::start(
-        Arc::clone(&state.account_verifier),
+        state.account_verifier.clone(),
         state.persistence.clone(),
         Arc::clone(&state.episode_projector),
         Arc::clone(&state.exchange_events),

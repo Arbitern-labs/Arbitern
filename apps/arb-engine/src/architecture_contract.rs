@@ -184,7 +184,6 @@ pub const PIPELINES: [PipelineSpec; 22] = [
 mod tests {
     // 保留真实 Adapter / Port 断言；绘图只检查聚合职责与重要关系，不约束旧图布局。
     use super::*;
-    use crate::account_runtime::AccountRuntimeManager;
     use adapter_aster::{
         AsterFuturesAccountAdapter, AsterFuturesOrderAdapter, AsterSpotAccountAdapter,
         AsterSpotOrderAdapter,
@@ -226,6 +225,7 @@ mod tests {
     };
     use adapter_sqlite::SqlitePersistenceAdapter;
     use arb_domain::{MarketFrame, TICK_TYPE_COUNT};
+    use arb_engine_core::AccountRuntimeManager;
     use arb_engine_core::{
         AccessTokenService, AccountSupervisor, EpisodeProjector, EpisodeReconciler, EpisodeSettler,
         HISTORICAL_RATE_SERIES_LIMIT, KLINE_SERIES_LIMIT, LedgerService, NotificationService,
