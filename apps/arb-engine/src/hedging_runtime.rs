@@ -17,7 +17,6 @@ use crate::{
     runtime_support::{
         WorkerBackoff, execution_client_order_id, unix_timestamp_ns, wait_or_cancel,
     },
-    subscription_registry::SubscriptionRegistry,
     trade_trace::{TradeTraceLog, classify_operation},
 };
 use anyhow::{Context, Result, anyhow};
@@ -42,7 +41,7 @@ use arb_engine_core::{
     futures_ratio_quotes, hedging_quote_fx, plan_leg, position_batch_signal_with_close_tier,
     spread_order_batch, threshold_notification_messages,
 };
-use arb_ports::ControlStatePort;
+use arb_ports::{ControlStatePort, SubscriptionCoordinator};
 use rust_decimal::Decimal;
 use std::{
     collections::HashMap,
@@ -94,7 +93,7 @@ pub(crate) struct HedgingRuntime {
     ticks: Arc<TickStore>,
     markets: Arc<MarketStore>,
     changes: Arc<MarketChangeHub>,
-    subscriptions: Arc<SubscriptionRegistry>,
+    subscriptions: Arc<dyn SubscriptionCoordinator>,
     accounts: Arc<AccountMirror>,
     execution: Arc<AccountExecutionRegistry>,
     notifications: Arc<NotificationService>,
@@ -119,7 +118,7 @@ impl HedgingRuntime {
         ticks: Arc<TickStore>,
         markets: Arc<MarketStore>,
         changes: Arc<MarketChangeHub>,
-        subscriptions: Arc<SubscriptionRegistry>,
+        subscriptions: Arc<dyn SubscriptionCoordinator>,
         accounts: Arc<AccountMirror>,
         execution: Arc<AccountExecutionRegistry>,
         notifications: Arc<NotificationService>,

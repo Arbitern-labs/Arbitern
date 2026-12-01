@@ -1,24 +1,23 @@
-//! 卡片整点估算资金费后台任务及应用生命周期。
+//! 卡片整点估算资金费后台任务与估算投影。
 //!
 //! 启动恢复不足 60 秒的快照，随后按进程本地整点 +11ms 冻结卡片仓位，等待 45111ms 后
-//! 通过公共行情 Port 查询并按小时共享成功结果，写入独立的卡片利润投影。全局取消中断等待和
+//! 通过 `FundingQuotePort` 查询并按小时共享成功结果，写入独立的卡片利润投影。全局取消中断等待和
 //! 网络请求，Application join 后才允许清库；这里不下单，也不生成真实资金费账单。
 
 use crate::{
-    market_pipeline_runtime::MarketPipelineManager,
+    MarketStore, StrategyPositions, card_funding_profit, card_funding_snapshot,
     runtime_support::{unix_timestamp_ns, wait_or_cancel},
 };
 use anyhow::{Context, Result};
 use arb_domain::{
     CardFundingCard, CardFundingSnapshot, FundingRateQuote, MarketChannel, Subscription, Venue,
 };
-use arb_engine_core::{MarketStore, StrategyPositions, card_funding_profit, card_funding_snapshot};
-use arb_ports::ControlStatePort;
+use arb_ports::{ControlStatePort, FundingQuotePort};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) struct CardFundingRuntime {
+pub struct CardFundingRuntime {
     task: JoinHandle<()>,
 }
 
@@ -26,16 +25,17 @@ struct Estimator {
     state: Arc<dyn ControlStatePort>,
     positions: Arc<StrategyPositions>,
     markets: Arc<MarketStore>,
-    pipelines: Arc<MarketPipelineManager>,
+    funding_quotes: Arc<dyn FundingQuotePort>,
     shutdown: CancellationToken,
 }
 
 impl CardFundingRuntime {
-    pub(crate) fn start(
+    #[must_use]
+    pub fn start(
         state: Arc<dyn ControlStatePort>,
         positions: Arc<StrategyPositions>,
         markets: Arc<MarketStore>,
-        pipelines: Arc<MarketPipelineManager>,
+        funding_quotes: Arc<dyn FundingQuotePort>,
         shutdown: CancellationToken,
     ) -> Self {
         // All stores and control restoration are ready before this owner is spawned. The task
@@ -44,7 +44,7 @@ impl CardFundingRuntime {
             state,
             positions,
             markets,
-            pipelines,
+            funding_quotes,
             shutdown,
         };
         Self {
@@ -64,7 +64,7 @@ impl CardFundingRuntime {
         }
     }
 
-    pub(crate) async fn join(self) {
+    pub async fn join(self) {
         let _ = self.task.await;
     }
 }
@@ -178,7 +178,7 @@ impl Estimator {
                 return None;
             }
             match self
-                .pipelines
+                .funding_quotes
                 .fetch_funding_quote(subscription, target_ns)
                 .await
             {

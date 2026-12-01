@@ -5,14 +5,11 @@
 //! 本模块不启动 Application、账户、控制 API 或策略，也不复制 Adapter 工厂和协议解析。
 
 use super::MarketPipelineManager;
-use crate::{
-    architecture_contract::{PIPELINES, PipelineSpec},
-    subscription_registry::MarketPipelineControl,
-};
+use crate::architecture_contract::{PIPELINES, PipelineSpec};
 use anyhow::{Context, Result, anyhow};
 use arb_domain::{MarketChannel, MarketType, PairCatalogEntry, Subscription, TickType, Venue};
 use arb_engine_core::{MarketChangeHub, MarketIngestor, MarketStore, TickStore};
-use arb_ports::{PairCatalogError, PairCatalogPort};
+use arb_ports::{MarketPipelineControl, PairCatalogError, PairCatalogPort};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Display,

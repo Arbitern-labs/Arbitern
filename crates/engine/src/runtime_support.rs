@@ -1,4 +1,4 @@
-//! Worker 共用的 Unix 納秒時鐘、可取消等待與失敗退避。
+//! Worker 共用的 Unix 時鐘、可取消等待與失敗退避。
 //!
 //! 將系統時間、等待週期或取消訊號轉成 Worker 可用的結果，不持有任務、配置或業務狀態。
 
@@ -19,6 +19,18 @@ pub fn unix_timestamp_ns() -> Result<i64> {
         .context("system clock is before Unix epoch")?
         .as_nanos();
     i64::try_from(nanos).context("system timestamp exceeds i64 nanoseconds")
+}
+
+/// 读取系统时钟的 Unix 毫秒值。
+///
+/// # Errors
+/// 系统时间早于 Unix epoch 或毫秒值超出 `i64` 时返回错误。
+pub fn unix_timestamp_ms() -> Result<i64> {
+    let millis = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .context("system clock is before Unix epoch")?
+        .as_millis();
+    i64::try_from(millis).context("system timestamp exceeds i64 milliseconds")
 }
 
 /// `arbitern` Worker 失败时按 1、2、4…30 秒退避；成功迭代后由调用方重置。

@@ -27,6 +27,12 @@ Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴�
 `Gate/CrossExSpot`、`Gate/CrossExFutures` 與運行期 `GateCrossEx/Spot`、`GateCrossEx/Futures`
 的身份映射，每條 CrossEx 行情管線從共享路由表獲得自己的掃描集合接收端。
 
+Apps 按 `PipelineSpec` 構造產品、啓停 Producer 並持有 join 句柄。Engine 訂閱 Registry 合併
+配置與 watched owner，先更新 Store 准入，再經 `MarketPipelineControl` 提交完整目標訂閱。
+Engine 目錄 Worker 經 `SubscriptionCoordinator` 替換 watched 範圍，經 `DerivedMarketRouter`
+按目錄版本更新派生映射。Engine Consumer 對每幀同步查表，先提交並發佈原生幀，再按查表
+結果順序提交並發佈派生幀。取消時關閉接收端並排空已提交幀。
+
 啓動恢復和控制 API 共用 `account_discovery`，經 `VenueModule` 執行賬戶發現、傳輸重試與身份回填，
 並共用首次驗證和舊記錄再發現的市場啓用規則。控制 API 負責請求市場列表的校驗與 HTTP 狀態碼映射，
 啓動恢復直接取得可記錄的診斷訊息。通知所用的交易所和產品標籤，以及診斷生產者和保留期清理共用的
@@ -75,7 +81,7 @@ Binance Spot、Bybit Spot 與 Bybit Futures 共用無狀態協議配置的 WS RP
 
 LIQ/ADL 的源 Fill、卡片分配與補償命令分別由 Domain 事實、Engine 內存規劃和 Apps 掃描器承載。真實分配寫入不可變賬本並進入 Episode 審計；補償不從 Tick 發起。卡片後臺持久化與查詢掃描並行，二者在同一所有者取消後 join，慢 SQLite 不延遲查單。
 
-全局風險使用獨立 ControlState 配置，Engine 在內存緩存跨卡成本並統一計算有效閾值。整點資金費由 `CardFundingRuntime` 擁有快照、重試和持久化生命週期，Engine 只負責選腿與估算公式，MarketDataAdapter 只解析各交易所歷史 rate/mark。一次性查詢複用既有 Pipeline 工廠，不啓動新行情管線。資金費快照和估算收益屬於可清理投影，真實資金費賬本不使用這些估值。Application 在清庫前 join 估算任務。
+全局風險使用獨立 ControlState 配置，Engine 在內存緩存跨卡成本並統一計算有效閾值。Engine 的 `CardFundingRuntime` 擁有整點快照、重試與估算收益投影，經 `FundingQuotePort` 取得歷史 rate/mark。Apps 的 Port 實現複用既有 Pipeline 工廠執行一次性查詢，MarketDataAdapter 負責歷史響應解析。資金費快照和估算收益屬於可清理投影，真實資金費賬本不使用這些估值。Application 在清庫前 join 估算任務。
 
 ## Venue 模塊與產品工廠
 

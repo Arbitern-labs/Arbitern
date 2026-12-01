@@ -1,25 +1,21 @@
-//! 交易对目录刷新、行情 owner scope 与 Gate `CrossEx` 路由协调。
+//! 交易对目录刷新、行情 owner scope 与派生市场路由协调。
 //!
 //! 本模块把每个 Venue 拆成可独立提交的子市场目录，错峰并限流刷新；成功时把实际返回条目
 //! upsert 到 `SQLite` 与内存，未返回条目继续保留，失败时按指数退避并使用 last-known-good；
 //! 正常刷新和短暂失败不写日志，同一子市场连续失败三次时才记录一次 `WARN`。
-//! 同时为全部已保存 Hedging（含停用）和监控计算 watched scope，让 Gate `CrossEx` 上游映射
+//! 同时为全部已保存 Hedging（含停用）和监控计算 watched scope，让派生市场上游映射
 //! 与公共目录保持一致；停用只影响交易执行，删除最后一个 owner 才释放公共行情订阅。
 //! 卡片腿涉及不同稳定币时，watched scope 同时包含对应的 `稳定币/USDT` 汇率来源现货对。
 //! 它只协调目录和订阅所有权，不解析交易所目录响应、不消费实时行情，也不把目录缺失解释为
 //! 停止交易的信号。
 
-use crate::{
-    runtime_support::{WorkerBackoff, unix_timestamp_ms, wait_or_cancel},
-    subscription_registry::SubscriptionRegistry,
-};
-use adapter_gate::CrossExRouteTable;
+use crate::runtime_support::{WorkerBackoff, unix_timestamp_ms, wait_or_cancel};
+use crate::{PairCatalogStore, fx_watch_entries};
 use anyhow::{Result, anyhow};
 use arb_domain::{HedgingLeg, MarketType, PairCatalogEntry, PairDefinitionLeg, Venue};
-use arb_engine_core::{PairCatalogStore, fx_watch_entries};
 use arb_ports::{
-    ControlStatePort, PairCatalogError, PairCatalogPort, PairCatalogScope, PairCatalogStateError,
-    PairCatalogStatePort,
+    ControlStatePort, DerivedMarketRouter, MarketRoute, PairCatalogError, PairCatalogPort,
+    PairCatalogScope, PairCatalogStateError, PairCatalogStatePort, SubscriptionCoordinator,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -35,15 +31,14 @@ use tokio_util::sync::CancellationToken;
 const REFRESH_INTERVAL: Duration = Duration::from_mins(5);
 const CATALOG_START_STAGGER: Duration = Duration::from_millis(750);
 const MAX_CONCURRENT_CATALOG_FETCHES: usize = 2;
-const CROSS_EX_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
+const DERIVED_ROUTE_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 const WATCHED_SCOPE_RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
 const CATALOG_WARN_AFTER_CONSECUTIVE_FAILURES: u32 = 3;
 
-type MarketRoute = (Venue, MarketType);
 type WatchedInstrument = (Venue, MarketType, String);
 
 /// 所有 Venue 目录刷新任务的生命周期句柄。
-pub(crate) struct RunningPairCatalog {
+pub struct RunningPairCatalog {
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -68,24 +63,26 @@ impl fmt::Display for CatalogRefreshError {
 
 impl Error for CatalogRefreshError {}
 
-pub(crate) struct RunningCrossExRouting {
+pub struct RunningDerivedMarketRouting {
     task: JoinHandle<()>,
 }
 
-impl RunningCrossExRouting {
-    pub(crate) async fn join(self) {
+impl RunningDerivedMarketRouting {
+    pub async fn join(self) {
         let _ = self.task.await;
     }
 }
 
-/// 让 Gate `CrossEx` 上游路由与进程级公共目录保持一致。
-pub(crate) fn start_cross_ex_routing(
+/// 目录恢复后启动单个派生路由 Worker。每次读取目录快照、更新路由，再回写修正条目。
+/// 应用取消后等待本轮完成并 join。
+#[must_use]
+pub fn start_derived_market_routing(
     catalog: Arc<PairCatalogStore>,
-    routes: Arc<CrossExRouteTable>,
+    routes: Arc<dyn DerivedMarketRouter>,
     shutdown: CancellationToken,
-) -> RunningCrossExRouting {
+) -> RunningDerivedMarketRouting {
     let task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(CROSS_EX_RECONCILE_INTERVAL);
+        let mut interval = tokio::time::interval(DERIVED_ROUTE_RECONCILE_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut applied_version = None;
         loop {
@@ -105,32 +102,34 @@ pub(crate) fn start_cross_ex_routing(
             }
         }
     });
-    RunningCrossExRouting { task }
+    RunningDerivedMarketRouting { task }
 }
 
 impl RunningPairCatalog {
-    pub(crate) async fn join(self) {
+    pub async fn join(self) {
         for task in self.tasks {
             let _ = task.await;
         }
     }
 }
 
-pub(crate) struct RunningWatchedScope {
+pub struct RunningWatchedScope {
     task: JoinHandle<()>,
 }
 
 impl RunningWatchedScope {
-    pub(crate) async fn join(self) {
+    pub async fn join(self) {
         let _ = self.task.await;
     }
 }
 
-/// 每秒重算全部已保存 Hedging 与 `market.watch` 明确拥有的 BBO 币对。
-pub(crate) fn start_watched_scope_reconciliation(
+/// Registry 就绪后立即读取已保存 Hedging 和 `market.watch`，以目录解析 BBO owner 并提交。
+/// Worker 持有最近成功范围，每秒重新检查；取消结束等待，应用 join 等到当轮协调完成。
+#[must_use]
+pub fn start_watched_scope_reconciliation(
     store: Arc<PairCatalogStore>,
     control: Arc<dyn ControlStatePort>,
-    subscriptions: Arc<SubscriptionRegistry>,
+    subscriptions: Arc<dyn SubscriptionCoordinator>,
     shutdown: CancellationToken,
 ) -> RunningWatchedScope {
     let task = tokio::spawn(async move {
@@ -140,7 +139,7 @@ pub(crate) fn start_watched_scope_reconciliation(
             let delay = match reconcile_fast_scope(
                 &store,
                 control.as_ref(),
-                &subscriptions,
+                subscriptions.as_ref(),
                 &mut applied_scope,
             )
             .await
@@ -166,7 +165,7 @@ pub(crate) fn start_watched_scope_reconciliation(
 async fn reconcile_fast_scope(
     store: &PairCatalogStore,
     control: &dyn ControlStatePort,
-    subscriptions: &SubscriptionRegistry,
+    subscriptions: &dyn SubscriptionCoordinator,
     applied_scope: &mut Option<(u64, HashSet<WatchedInstrument>)>,
 ) -> Result<()> {
     let hedgings = control
@@ -253,8 +252,10 @@ fn resolve_watched_entries(
     (resolved, fallback_count)
 }
 
-/// 为每个 Adapter 子市场启动一条可取消刷新循环，并通过共享信号量限制外部请求并发。
-pub(crate) fn start_pair_catalog_refresh(
+/// 从已恢复的目录启动每个子市场的错峰刷新任务，以共享信号量限制请求并发。
+/// 取消中断等待或外部读取，应用随后 join 所有任务。
+#[must_use]
+pub fn start_pair_catalog_refresh(
     store: &Arc<PairCatalogStore>,
     state: &Arc<dyn PairCatalogStatePort>,
     adapters: Vec<Arc<dyn PairCatalogPort>>,
@@ -370,20 +371,16 @@ const fn catalog_error_summary(error: &CatalogRefreshError) -> &'static str {
 /// 把内部 Venue 标识转换为操作者可直接理解的交易所名称。
 const fn catalog_exchange_name(venue: Venue) -> &'static str {
     match venue {
-        Venue::Binance => "Binance",
-        Venue::Okx => "OKX",
-        Venue::Bybit => "Bybit",
-        Venue::Bitget => "Bitget",
-        Venue::Gate | Venue::GateCrossEx => "Gate",
-        Venue::Hyperliquid => "Hyperliquid",
-        Venue::Aster => "Aster",
-        Venue::Kraken => "Kraken",
+        Venue::GateCrossEx => Venue::Gate.label(),
+        venue => venue.label(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use tokio::sync::Mutex;
 
     #[test]
     fn catalog_logs_name_the_exchange() {
@@ -403,124 +400,6 @@ mod tests {
         consecutive_failures = 0;
         assert!(!record_catalog_failure(&mut consecutive_failures));
     }
-    use crate::subscription_registry::MarketPipelineControl;
-    use arb_domain::{
-        Hedging, HedgingExecutionSettings, HedgingRecord, HedgingStatus, StoredHedging,
-        Subscription,
-    };
-    use arb_engine_core::{MarketChangeHub, MarketStore, TickStore};
-    use arb_ports::{PairCatalogError, PairCatalogStateError};
-    use async_trait::async_trait;
-    use rust_decimal::Decimal;
-    use tokio::sync::Mutex;
-
-    #[derive(Default)]
-    struct FakePipelines(Mutex<HashMap<MarketRoute, HashSet<Subscription>>>);
-
-    #[async_trait]
-    impl MarketPipelineControl for FakePipelines {
-        fn supports(&self, _route: MarketRoute) -> bool {
-            true
-        }
-
-        async fn reconcile(
-            &self,
-            route: MarketRoute,
-            desired: HashSet<Subscription>,
-        ) -> Result<()> {
-            self.0.lock().await.insert(route, desired);
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn disabled_hedgings_keep_shared_quotes_until_last_owner_is_deleted() {
-        let database = std::env::temp_dir().join(format!(
-            "arbitern-disabled-quote-owner-{}.sqlite3",
-            std::process::id()
-        ));
-        let state = adapter_sqlite::SqlitePersistenceAdapter::open(&database).unwrap();
-        let legs = [Venue::Bybit, Venue::Bitget].map(|venue| HedgingLeg {
-            venue,
-            market_type: MarketType::Futures,
-            instrument: "BTCUSDT".into(),
-            account_id: "offline".into(),
-        });
-        for id in ["disabled-a", "disabled-b"] {
-            state
-                .insert_hedging(HedgingRecord {
-                    state: StoredHedging {
-                        hedging: Hedging {
-                            id: id.into(),
-                            long: legs[0].clone(),
-                            short: legs[1].clone(),
-                            scale: Decimal::ONE,
-                            quantity: Decimal::ZERO,
-                            status: HedgingStatus::Disabled,
-                            strategy: arb_domain::SPREAD_THRESHOLD_POSITION_STRATEGY_ID.into(),
-                            params: vec![
-                                Some(Decimal::ONE),
-                                Some(Decimal::ONE),
-                                Some(Decimal::ZERO),
-                            ],
-                            position_ladder: None,
-                            created_at_ns: 1,
-                        },
-                        display_name: id.into(),
-                        keyword: id.into(),
-                        written_notional: None,
-                    },
-                    execution: HedgingExecutionSettings::default(),
-                })
-                .await
-                .unwrap();
-        }
-        let catalog = PairCatalogStore::new();
-        let changes = Arc::new(MarketChangeHub::new());
-        let pipelines = Arc::new(FakePipelines::default());
-        let registry = SubscriptionRegistry::new(
-            legs.iter().map(|leg| (leg.venue, leg.market_type)),
-            pipelines.clone(),
-            Arc::new(TickStore::new()),
-            changes.clone(),
-            Arc::new(MarketStore::new()),
-        )
-        .unwrap();
-        let mut applied = None;
-        // Startup with disabled owners and an empty catalog must still admit both public legs.
-        reconcile_fast_scope(&catalog, &state, &registry, &mut applied)
-            .await
-            .unwrap();
-        for leg in &legs {
-            let entry = PairCatalogEntry::unclassified(leg.venue, leg.market_type, &leg.instrument);
-            assert!(changes.subscribe(entry.pair_id()).await.is_some());
-            assert_eq!(
-                pipelines.0.lock().await[&(leg.venue, leg.market_type)].len(),
-                1
-            );
-        }
-        let subscribed = pipelines.0.lock().await.clone();
-        state.delete_hedging("disabled-a").await.unwrap();
-        reconcile_fast_scope(&catalog, &state, &registry, &mut applied)
-            .await
-            .unwrap();
-        assert_eq!(*pipelines.0.lock().await, subscribed);
-        assert_eq!(
-            state.list_hedgings().await.unwrap()[0].state.hedging.status,
-            HedgingStatus::Disabled
-        );
-        state.delete_hedging("disabled-b").await.unwrap();
-        reconcile_fast_scope(&catalog, &state, &registry, &mut applied)
-            .await
-            .unwrap();
-        assert!(pipelines.0.lock().await.values().all(HashSet::is_empty));
-        for leg in &legs {
-            let entry = PairCatalogEntry::unclassified(leg.venue, leg.market_type, &leg.instrument);
-            assert!(changes.subscribe(entry.pair_id()).await.is_none());
-        }
-        std::fs::remove_file(database).unwrap();
-    }
-
     struct FakeCatalog;
 
     #[derive(Default)]
@@ -629,31 +508,5 @@ mod tests {
                 "binance:usdm_futures:AAVEUSDC".to_owned(),
             ])
         );
-    }
-
-    #[tokio::test]
-    async fn route_reconciliation_reuses_upstream_group() {
-        let catalog = Arc::new(PairCatalogStore::new());
-        catalog
-            .seed([
-                PairCatalogEntry::new(
-                    Venue::Binance,
-                    MarketType::UsdmFutures,
-                    "BTCUSDT",
-                    "BTC",
-                    "USDT",
-                ),
-                PairCatalogEntry::new(
-                    Venue::GateCrossEx,
-                    MarketType::Futures,
-                    "BINANCE_FUTURE_BTC_USDT",
-                    "BTC",
-                    "USDT",
-                ),
-            ])
-            .await;
-        let routes = Arc::new(CrossExRouteTable::new());
-        let (_, entries) = catalog.entries().await;
-        assert!(routes.reconcile(&entries).is_empty());
     }
 }

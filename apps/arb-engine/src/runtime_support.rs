@@ -1,13 +1,14 @@
 //! 应用运行时共享的无业务状态基础工具。
 //!
-//! 本模块统一提供 Unix/RFC3339 时间转换、随机资源 ID，并复用 Engine 的纳秒时钟、可取消等待和 Worker 退避，
+//! 本模块统一提供 Unix/RFC3339 时间转换、随机资源 ID，并复用 Engine 的 Unix 时钟、可取消等待和 Worker 退避，
 //! 避免各运行时复制溢出检查与重试规则。它不得持有任务或 Store，不得读取配置，也不得加入
 //! 任何策略、账户或交易所协议分支。
 
 use anyhow::{Context, Result};
 use arb_domain::ClientOrderId;
-pub(crate) use arb_engine_core::{WorkerBackoff, unix_timestamp_ns, wait_or_cancel};
-use std::time::SystemTime;
+pub(crate) use arb_engine_core::{
+    WorkerBackoff, unix_timestamp_ms, unix_timestamp_ns, wait_or_cancel,
+};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// 使用系统安全随机源生成 RFC 4122 UUID v4 形状的本地资源 ID。
@@ -36,14 +37,6 @@ pub(crate) fn execution_client_order_id() -> Result<ClientOrderId> {
         base32::Alphabet::Rfc4648 { padding: false },
         &bytes,
     ))?)
-}
-
-pub(crate) fn unix_timestamp_ms() -> Result<i64> {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .context("system clock is before Unix epoch")?
-        .as_millis();
-    i64::try_from(millis).context("system timestamp exceeds i64 milliseconds")
 }
 
 pub(crate) fn timestamp_ns_rfc3339(timestamp_ns: i64) -> Result<String> {

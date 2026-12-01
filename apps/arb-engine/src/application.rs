@@ -27,25 +27,22 @@ use crate::{
     dynamic_config::{MarketConfigSnapshot, RunningDynamicConfig, start_market_config_reloader},
     log_runtime,
     market_pipeline_runtime::MarketPipelineManager,
-    pair_catalog_runtime::{
-        RunningCrossExRouting, RunningPairCatalog, RunningWatchedScope, start_cross_ex_routing,
-        start_pair_catalog_refresh, start_watched_scope_reconciliation,
-    },
     runtime_status::{RunningPairStrategy, start_pair_strategy, wait_for_shutdown},
-    subscription_registry::{MarketPipelineControl, SubscriptionRegistry},
 };
 use adapter_gate::CrossExRouteTable;
 use adapter_notification::NotificationHttpAdapter;
 use adapter_sqlite::{SqlitePersistenceAdapter, SqliteSpreadHistoryAdapter};
 use anyhow::{Context, Result};
 use arb_engine_core::{
-    AccessTokenService, AccountMirror, EpisodeProjector, EpisodeReconciler, EpisodeRuntime,
-    EpisodeSettler, ExchangeEventHub, InstrumentStatusRuntime, LedgerService, MarketChangeHub,
-    MarketIngestor, MarketStore, NotificationService, PairCatalogStore, RoundStop,
-    RuntimeHedgingStore, TickStore,
+    AccessTokenService, AccountMirror, CardFundingRuntime, EpisodeProjector, EpisodeReconciler,
+    EpisodeRuntime, EpisodeSettler, ExchangeEventHub, InstrumentStatusRuntime, LedgerService,
+    MarketChangeHub, MarketIngestor, MarketStore, NotificationService, PairCatalogStore, RoundStop,
+    RunningDerivedMarketRouting, RunningPairCatalog, RunningWatchedScope, RuntimeHedgingStore,
+    SubscriptionRegistry, TickStore, start_derived_market_routing, start_pair_catalog_refresh,
+    start_watched_scope_reconciliation,
 };
 use arb_ports::{AccountRepositoryPort, account_repository::AccountView};
-use arb_ports::{AdapterStatus, PairCatalogStatePort};
+use arb_ports::{AdapterStatus, MarketPipelineControl, PairCatalogStatePort};
 use std::{
     env,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
@@ -77,7 +74,7 @@ pub(crate) struct Application {
     pipelines: Arc<MarketPipelineManager>,
     dynamic_config: RunningDynamicConfig,
     catalog_runtime: RunningPairCatalog,
-    cross_ex_routing: RunningCrossExRouting,
+    cross_ex_routing: RunningDerivedMarketRouting,
     watched_scope_runtime: RunningWatchedScope,
     pair_strategy: Option<RunningPairStrategy>,
     control_api: RunningControlApi,
@@ -85,7 +82,7 @@ pub(crate) struct Application {
     episode_runtime: EpisodeRuntime,
     log_task: JoinHandle<()>,
     clock_calibration: RunningClockCalibration,
-    funding_runtime: crate::card_funding_runtime::CardFundingRuntime,
+    funding_runtime: CardFundingRuntime,
     instrument_status: InstrumentStatusRuntime,
 }
 
@@ -129,7 +126,7 @@ struct MarketServices {
     pipelines: Arc<MarketPipelineManager>,
     subscriptions: Arc<SubscriptionRegistry>,
     catalog_runtime: RunningPairCatalog,
-    cross_ex_routing: RunningCrossExRouting,
+    cross_ex_routing: RunningDerivedMarketRouting,
     active_routes: usize,
 }
 
@@ -200,11 +197,11 @@ impl Application {
         println!("启动阶段 5/5 完成：所有运行时组件已启动");
 
         // 卡片和账户恢复完成后启动资金费估算；它只拥有后台公开查询与独立利润投影。
-        let funding_runtime = crate::card_funding_runtime::CardFundingRuntime::start(
+        let funding_runtime = CardFundingRuntime::start(
             state.persistence.clone(),
             Arc::clone(&state.runtime_hedgings.positions),
             Arc::clone(&state.market_store),
-            Arc::clone(&markets.pipelines),
+            markets.pipelines.clone(),
             state.shutdown.clone(),
         );
 
@@ -524,7 +521,9 @@ async fn start_market_services(
     )?);
 
     // 首次 configured 快照只启动配置实际包含的路由；默认空配置不会创建行情任务。
-    let configured_routes = subscriptions.replace_configured(config).await?;
+    let configured_routes = subscriptions
+        .replace_configured(config.subscriptions_by_route())
+        .await?;
     let active_routes = pipelines.active_count().await;
     debug_assert_eq!(active_routes, configured_routes);
 
@@ -536,9 +535,9 @@ async fn start_market_services(
         crate::venue_registry::pair_catalog_adapters(),
         &state.shutdown,
     );
-    let cross_ex_routing = start_cross_ex_routing(
+    let cross_ex_routing = start_derived_market_routing(
         Arc::clone(&state.pair_catalog),
-        Arc::clone(&state.cross_ex_routes),
+        state.cross_ex_routes.clone(),
         state.shutdown.clone(),
     );
     Ok(MarketServices {
@@ -604,7 +603,7 @@ async fn start_domain_services(
     let watched_scope_runtime = start_watched_scope_reconciliation(
         Arc::clone(&state.pair_catalog),
         state.persistence.clone(),
-        Arc::clone(&markets.subscriptions),
+        markets.subscriptions.clone(),
         state.shutdown.clone(),
     );
 
@@ -698,7 +697,7 @@ async fn start_control_services(
                 crate::venue_registry::pair_catalog_adapters(),
             )),
             market_pipelines: Arc::clone(&markets.pipelines),
-            subscriptions: Arc::clone(&markets.subscriptions),
+            subscriptions: markets.subscriptions.clone(),
             market_store: Arc::clone(&state.market_store),
             account_mirror: Arc::clone(&runtime.account_mirror),
             account_execution,
