@@ -2237,6 +2237,24 @@ export function defaultEligibleRouteId(routes: AccountRouteOption[], pair: Regis
   return eligible.sort((a, b) => a.id.localeCompare(b.id))[0]?.id ?? "";
 }
 
+export interface HedgingComposerPrefill {
+  long: RegisteredMarketView;
+  short: RegisteredMarketView;
+}
+
+export function catalogPairForLeg(leg: HedgingLeg): RegisteredMarketView | null {
+  for (const venue of Object.keys(VENUES) as Venue[]) {
+    for (const marketType of Object.keys(MARKETS) as AccountMarketType[]) {
+      // CrossEx wallet routes belong to Gate accounts; the public catalog has its own venue.
+      if (marketType === "cross_ex_futures" || marketType === "cross_ex_spot") continue;
+      if (arbiternMarketId(venue, marketType) === leg.market) {
+        return { venue, market_type: marketType, instrument: leg.pair, name: leg.pair };
+      }
+    }
+  }
+  return null;
+}
+
 function sameHedgingLeg(a: HedgingLeg, b: HedgingLeg): boolean {
   return a.market === b.market && a.pair === b.pair && a.account === b.account;
 }
