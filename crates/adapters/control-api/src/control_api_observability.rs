@@ -79,6 +79,7 @@ pub(super) async fn order_latency_snapshot(
         generated_at: now_rfc3339().map_err(ApiError::internal)?,
         source: "order_request",
         items,
+        histograms: arb_engine_core::latency_snapshot(),
     })
 }
 
@@ -650,6 +651,7 @@ pub(super) struct ExecutionApiLatencyResponse {
     generated_at: String,
     source: &'static str,
     items: Vec<ExecutionApiLatencyView>,
+    histograms: arb_engine_core::LatencySnapshot,
 }
 
 #[derive(Serialize)]

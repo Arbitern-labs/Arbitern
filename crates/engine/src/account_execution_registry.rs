@@ -3,6 +3,7 @@
 //! reads the routes and their health, while submission records a non-blocking latency sample.
 //! Product construction, order confirmation and fact persistence belong to other components.
 
+use crate::latency_metrics::{Counter, Metric, count, record_duration};
 use crate::{AccountRuntimeStatus, AccountSupervisor};
 use arb_domain::{
     AccountScope, AccountWalletProfile, MarketType, OrderAcknowledgement, SubmitOrder, Venue,
@@ -119,10 +120,8 @@ impl AccountExecutionPorts {
     fn from_ports(ports: arb_ports::venue_module::ExecutionPorts) -> Self {
         let order_latency = Arc::new(Mutex::new(None));
         // Return the raw submit result; background recovery owns every query/cancel wait.
-        let execution: Arc<dyn OrderExecutionPort> = Arc::new(MeasuredOrderExecution {
-            inner: ports.submit,
-            latest: Arc::clone(&order_latency),
-        });
+        let execution: Arc<dyn OrderExecutionPort> =
+            MeasuredOrderExecution::wrap(ports.submit, Arc::clone(&order_latency));
         Self {
             order_latency,
             preparation: ports.prepare,
@@ -194,9 +193,18 @@ pub enum OrderLatencyStatus {
     Failed,
 }
 
-struct MeasuredOrderExecution {
+pub(crate) struct MeasuredOrderExecution {
     inner: Arc<dyn OrderExecutionPort>,
     latest: Arc<Mutex<Option<OrderLatencySample>>>,
+}
+
+impl MeasuredOrderExecution {
+    pub(crate) fn wrap(
+        inner: Arc<dyn OrderExecutionPort>,
+        latest: Arc<Mutex<Option<OrderLatencySample>>>,
+    ) -> Arc<dyn OrderExecutionPort> {
+        Arc::new(Self { inner, latest })
+    }
 }
 
 #[async_trait]
@@ -205,6 +213,8 @@ impl OrderExecutionPort for MeasuredOrderExecution {
         &self,
         order: SubmitOrder,
     ) -> Result<OrderAcknowledgement, OrderExecutionError> {
+        let group = (order.venue as u64) * 5 + order.market_type as u64;
+        count(group, Counter::AckAttempts);
         let started = Instant::now();
         let result = self.inner.submit_order(order).await;
         let completed_at = Instant::now();
@@ -221,11 +231,26 @@ impl OrderExecutionPort for MeasuredOrderExecution {
                 OrderExecutionError::InvalidOrder(_)
                 | OrderExecutionError::UnsupportedMarket { .. }
                 | OrderExecutionError::Authentication(_),
-            ) => return result,
+            ) => {
+                record_duration(
+                    group,
+                    Metric::AckLocalFailure,
+                    completed_at.duration_since(started),
+                );
+                return result;
+            }
             Err(OrderExecutionError::Transport(_) | OrderExecutionError::Protocol(_)) => {
                 OrderLatencyStatus::Failed
             }
         };
+        let metric = match status {
+            OrderLatencyStatus::Acknowledged => Metric::AckSuccess,
+            OrderLatencyStatus::Rejected => Metric::AckRejected,
+            OrderLatencyStatus::Indeterminate => Metric::AckUncertain,
+            OrderLatencyStatus::Failed => Metric::AckFailed,
+            OrderLatencyStatus::NoSample => unreachable!(),
+        };
+        record_duration(group, metric, completed_at.duration_since(started));
         // Never wait for diagnostics, format logs, enqueue records or write SQLite in this path.
         if let Ok(mut latest) = self.latest.try_lock()
             && latest.is_none_or(|sample| sample.completed_at <= completed_at)

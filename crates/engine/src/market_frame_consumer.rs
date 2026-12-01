@@ -4,7 +4,7 @@
 use crate::MarketIngestor;
 use arb_domain::MarketFrame;
 use arb_ports::DerivedMarketRouter;
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -40,10 +40,11 @@ async fn ingest_with_routes(
     routes: &dyn DerivedMarketRouter,
     frame: MarketFrame,
 ) {
+    let dequeued_at = Instant::now();
     let derived = routes.route(frame);
-    let _ = ingestor.handle(frame).await;
+    let _ = ingestor.handle_dequeued(frame, dequeued_at, false).await;
     for frame in derived {
-        let _ = ingestor.handle(frame).await;
+        let _ = ingestor.handle_dequeued(frame, dequeued_at, true).await;
     }
 }
 

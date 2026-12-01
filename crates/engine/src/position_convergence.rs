@@ -973,7 +973,9 @@ async fn submit_decision(
             )
             .await;
     }
-    match port.submit_order(plan.order.clone()).await {
+    let request = plan.order.clone();
+    crate::latency_metrics::place_started();
+    match port.submit_order(request).await {
         Ok(acknowledgement) => {
             mirror.acknowledge_order(&token, &acknowledgement).await;
             LegExecutionResult::Submitted(acknowledgement)
