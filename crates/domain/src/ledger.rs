@@ -282,7 +282,7 @@ pub struct BalanceAdjustmentFact {
     pub reason: String,
 }
 
-/// Card bookkeeping reset; it never claims the exchange position is zero or deletes fills.
+/// Strategy card bookkeeping reset; it never claims the exchange position is zero or deletes fills.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct StrategyPositionResetFact {
     /// Explicit liquidation verified completion, allowing only sub-step spot dust; retire prior

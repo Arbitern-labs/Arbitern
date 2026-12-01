@@ -1,4 +1,4 @@
-//! Card 卡片的进程内等待、异常停单、人工清仓进度和盘口样本状态。
+//! 策略卡片的进程内等待、异常停单、人工清仓进度和盘口样本状态。
 //!
 //! 输入当前 pending 数量、原调用次数与时间，输出继续、等待、重调或停止；控制重建共享同一状态。
 //! 本模块不查询交易所、不提交订单，不把审计账本或 Episode 当作交易许可。
@@ -6,7 +6,7 @@
 use crate::{CardBooks, TradingModeState};
 
 #[derive(Debug, Default)]
-#[allow(clippy::struct_excessive_bools)] // Independent flags reproduce Card state; none is an alternative phase.
+#[allow(clippy::struct_excessive_bools)] // Independent flags represent orthogonal card state; none is an alternative phase.
 pub struct CardState {
     pub books: CardBooks,
     pub price_alert: crate::CardPriceAlertState,
@@ -60,7 +60,7 @@ pub enum CardPendingAction {
 
 impl CardState {
     /// The operator re-enabled a funds-paused card: clear that pause and its message only.
-    /// Other stopTrade causes keep their own Card clearing rules.
+    /// Other stopTrade causes keep their own card clearing rules.
     pub fn resume_after_funds_pause(&mut self) -> bool {
         if !self.funds_paused {
             return false;
@@ -82,7 +82,7 @@ impl CardState {
         true
     }
 
-    /// v1.9.16 calculateFR/SF: timeout is strict >8000ms, two remaining descriptors stop,
+    /// Pending timeout is strict >8000ms; two remaining descriptors stop,
     /// ordinary limit 2 includes the original call; risk reduction supplies limit 12.
     pub fn pending_action(
         &mut self,
@@ -258,9 +258,6 @@ mod tests {
             CardPendingAction::Stop
         );
         let mut card = CardState::default();
-        assert_eq!(
-            card.pending_action(0, 0, 2, 0),
-            CardPendingAction::Continue
-        );
+        assert_eq!(card.pending_action(0, 0, 2, 0), CardPendingAction::Continue);
     }
 }

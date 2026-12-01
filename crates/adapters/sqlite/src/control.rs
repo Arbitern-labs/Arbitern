@@ -33,7 +33,7 @@ impl ControlStatePort for SqlitePersistenceAdapter {
                 .optional()
                 .map_err(control_storage_error)?;
             payload
-                .map(|json| deserialize_control(&json, "Card settings"))
+                .map(|json| deserialize_control(&json, "card settings"))
                 .transpose()
         })
         .await
@@ -45,7 +45,7 @@ impl ControlStatePort for SqlitePersistenceAdapter {
     ) -> Result<(), ControlStateError> {
         if !settings.is_valid() {
             return Err(ControlStateError::InvalidRequest(
-                "invalid Card settings".into(),
+                "invalid card settings".into(),
             ));
         }
         self.with_control_connection(move |connection| {
@@ -594,7 +594,7 @@ impl ControlStatePort for SqlitePersistenceAdapter {
                 .optional()
                 .map_err(control_storage_error)?;
             payload
-                .map(|payload| deserialize_control(&payload, "Card funding snapshot"))
+                .map(|payload| deserialize_control(&payload, "card funding snapshot"))
                 .transpose()
         })
         .await
@@ -649,7 +649,7 @@ impl ControlStatePort for SqlitePersistenceAdapter {
                 .optional()
                 .map_err(control_storage_error)?;
             value
-                .map(|value| deserialize_control(&value, "Card card state"))
+                .map(|value| deserialize_control(&value, "card state"))
                 .transpose()
         })
         .await
@@ -689,7 +689,7 @@ impl ControlStatePort for SqlitePersistenceAdapter {
         self.with_control_connection(move |connection| {
             let mut query = connection.prepare("SELECT payload_json FROM card_profits WHERE hedging_id = ?1 ORDER BY created_at_ms DESC, id").map_err(control_storage_error)?;
             let values = query.query_map(params![id], |row| row.get::<_, String>(0)).map_err(control_storage_error)?;
-            values.map(|value| deserialize_control(&value.map_err(control_storage_error)?, "Card profit")).collect()
+            values.map(|value| deserialize_control(&value.map_err(control_storage_error)?, "card profit")).collect()
         }).await
     }
 
@@ -705,11 +705,7 @@ impl ControlStatePort for SqlitePersistenceAdapter {
         }).await
     }
 
-    async fn delete_card_profit(
-        &self,
-        id: &str,
-        profit_id: &str,
-    ) -> Result<(), ControlStateError> {
+    async fn delete_card_profit(&self, id: &str, profit_id: &str) -> Result<(), ControlStateError> {
         let (id, profit_id) = (id.to_owned(), profit_id.to_owned());
         self.with_control_connection(move |connection| {
             connection

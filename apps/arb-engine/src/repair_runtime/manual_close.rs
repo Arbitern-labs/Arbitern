@@ -457,7 +457,7 @@ impl RepairCoordinator {
                 || vec![leg.instrument.clone()],
                 |items| items.iter().cloned().collect(),
             );
-            // Card scope: an order type the adapter cannot reconcile blocks only on this leg's
+            // Per-card scope: an order type the adapter cannot reconcile blocks only on this leg's
             // instrument; the account-wide rule belongs to the explicit full reset.
             let live = recovery
                 .list_instrument_open_orders(&instruments, &leg.instrument)

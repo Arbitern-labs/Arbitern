@@ -1,4 +1,4 @@
-//! Pure Card price and ratio alert evaluation.
+//! Pure card price and ratio alert evaluation.
 //!
 //! The caller supplies the current ratio/spread points, price changes from each open-price
 //! baseline, and the last warning timestamp; this module returns display values, alert events,
@@ -9,7 +9,7 @@
 use arb_domain::CardOptions;
 use rust_decimal::Decimal;
 
-/// Card's shared strict interval between price/spread/ratio warnings, in milliseconds.
+/// Shared strict interval between price/spread/ratio warnings, in milliseconds.
 pub const CARD_PRICE_ALERT_COOLDOWN_MS: i64 = 10_000;
 
 /// State retained by one card between pure alert evaluations.
@@ -19,7 +19,7 @@ pub struct CardPriceAlertState {
     pub last_warning_at_ms: Option<i64>,
 }
 
-/// Current values consumed by Card's two alert families.
+/// Current values consumed by the card's two alert families.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct CardPriceAlertInput {
     /// Whether `open_point` and `close_point` are ratio points and should use ratio alerts.
@@ -88,7 +88,7 @@ pub enum CardPriceAlertEvent {
     Less { label: String },
 }
 
-/// Result of evaluating both Card alert families.
+/// Result of evaluating both card alert families.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardPriceAlertEvaluation {
     pub display: CardRatioAlertDisplay,
@@ -98,7 +98,7 @@ pub struct CardPriceAlertEvaluation {
 
 /// Evaluate one card's price and ratio alerts without side effects.
 ///
-/// Card initializes the warning timestamp on the first calculation. A price-change event then
+/// Initializes the warning timestamp on the first calculation. A price-change event then
 /// requires a timestamp delta strictly greater than 10 seconds, including greater/less alerts.
 /// Display comparisons remain available during cooldown.
 #[must_use]
@@ -162,9 +162,9 @@ pub fn evaluate_card_price_alerts(
     }
 }
 
-/// Compute Card's leg price-change percentage from an average opening price.
+/// Compute a leg's price-change percentage from its average opening price.
 ///
-/// Card uses `(current_mid - average_open) / average_open * 100`; positive means rising.
+/// Uses `(current_mid - average_open) / average_open * 100`; positive means rising.
 #[must_use]
 pub fn card_price_change_percent(
     average_open_price: Decimal,

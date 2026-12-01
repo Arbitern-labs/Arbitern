@@ -1,12 +1,12 @@
-//! Card 整点估算资金费的仓位选择与金额计算。
+//! 卡片整点估算资金费的仓位选择与金额计算。
 //!
 //! 输入卡片定义、分账仓位及公开历史费率/标记价，输出有方向的整点快照与单卡估算利润。
 //! 暂停卡片仍纳入；现货和交割腿不估算，真实资金费账单、网络重试和持久化不属于本模块。
 
 use crate::{MarketStore, StrategyPositions};
 use arb_domain::{
-    CardFundingCard, CardFundingLeg, CardFundingSnapshot, CardProfit, CardProfitKind,
-    EpisodeLeg, FundingRateQuote, HedgingRecord, InstrumentKind, PairMarketKind, market_pair,
+    CardFundingCard, CardFundingLeg, CardFundingSnapshot, CardProfit, CardProfitKind, EpisodeLeg,
+    FundingRateQuote, HedgingRecord, InstrumentKind, PairMarketKind, market_pair,
 };
 use rust_decimal::Decimal;
 
@@ -152,8 +152,6 @@ mod tests {
                 .amount,
             Decimal::ZERO
         );
-        assert!(
-            card_funding_profit(&card, 600_000_000_001, &[Some(quote), Some(quote)]).is_none()
-        );
+        assert!(card_funding_profit(&card, 600_000_000_001, &[Some(quote), Some(quote)]).is_none());
     }
 }

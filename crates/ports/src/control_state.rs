@@ -104,7 +104,7 @@ pub trait ControlStatePort: Send + Sync {
         _settings: arb_domain::CardGlobalSettings,
     ) -> Result<(), ControlStateError> {
         Err(ControlStateError::Storage(
-            "Card settings are unavailable".into(),
+            "card settings are unavailable".into(),
         ))
     }
 
@@ -118,14 +118,14 @@ pub trait ControlStatePort: Send + Sync {
         _snapshot: Option<arb_domain::CardFundingSnapshot>,
     ) -> Result<(), ControlStateError> {
         Err(ControlStateError::Storage(
-            "Card funding snapshot is unavailable".into(),
+            "card funding snapshot is unavailable".into(),
         ))
     }
 
     /// Pause only the card status after an observed LIQ/ADL fill or completed manual liquidation.
     async fn pause_card(&self, _id: &str) -> Result<(), ControlStateError> {
         Err(ControlStateError::Storage(
-            "Card card pause is unavailable".into(),
+            "card pause is unavailable".into(),
         ))
     }
 
@@ -148,8 +148,7 @@ pub trait ControlStatePort: Send + Sync {
         &self,
         profit: arb_domain::CardProfit,
     ) -> Result<(), ControlStateError>;
-    async fn delete_card_profit(&self, id: &str, profit_id: &str)
-    -> Result<(), ControlStateError>;
+    async fn delete_card_profit(&self, id: &str, profit_id: &str) -> Result<(), ControlStateError>;
 
     async fn load_hedging(&self, id: &str) -> Result<Option<HedgingRecord>, ControlStateError>;
 

@@ -717,7 +717,7 @@
 }
 .strategy-form-row[hidden] { display: none; }
 
-/* FR follows Card's field order; the regression value controls ratio/percent display. */
+/* FR uses its own field order; the regression value controls ratio/percent display. */
 .strategy-card-form [data-strategy-type="FR"] {
   --strategy-label-width: 106px;
 }

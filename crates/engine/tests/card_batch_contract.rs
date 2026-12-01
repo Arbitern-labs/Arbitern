@@ -1,4 +1,4 @@
-//! 公开批次定量 API 的 Card 合同回归，固定已审阅伪代码的可观察边界。
+//! 公开批次定量 API 的合同回归，固定策略定量规则的可观察边界。
 //!
 //! 输入为内存中的信号、持仓和产品规则，断言选档与本批数量；
 //! 缓存复用必须满足当前交易所最低量，合法缓存与平仓定量保持各自合同。
@@ -291,7 +291,7 @@ fn custom_fr_ratio_uses_larger_leg_budget_and_accepts_single_leg_candidates() {
     input.position_limit = d("130.618");
     assert_eq!(futures_ratio_open_batch(input), Some((d("0.3"), d("0.45"))));
     input.position_limit = d("90.618");
-    // Card buys only B when that improves the configured value ratio.
+    // Buy only B when that improves the configured value ratio.
     assert_eq!(
         futures_ratio_open_batch(input),
         Some((Decimal::ZERO, d("0.25")))

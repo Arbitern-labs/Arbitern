@@ -433,10 +433,7 @@ impl RepairCoordinator {
         Ok(())
     }
 
-    async fn execute_forced_close(
-        &self,
-        job: &mut arb_engine_core::CardForcedClose,
-    ) -> Result<()> {
+    async fn execute_forced_close(&self, job: &mut arb_engine_core::CardForcedClose) -> Result<()> {
         let h = &job.record.state.hedging;
         let (leg, role, label) = if job.leg == arb_domain::EpisodeLeg::Long {
             (&h.long, HedgingLegRole::Long, "long")
@@ -521,7 +518,7 @@ impl RepairCoordinator {
             ) => {
                 job.remaining = (job.remaining - requested).max(Decimal::ZERO);
             }
-            // Card's compensation queue consumes one command, it does not retry a rejected
+            // Compensation consumes each command once; it does not retry a rejected
             // chunk indefinitely or convert that rejection into a new global position target.
             arb_engine_core::LegExecutionResult::SubmitFailed(_)
             | arb_engine_core::LegExecutionResult::PreparationFailed(_) => {
@@ -662,7 +659,7 @@ impl RepairCoordinator {
     }
 
     /// Repeated original-order queries, independent of normal HTTP completion. The
-    /// existing 333ms scanner replaces Card's 333ms timer without adding another activity.
+    /// shared 333ms scanner drives these checks without adding a separate timer task.
     async fn query_pending_orders(&self, record: &HedgingRecord) {
         let hedging = &record.state.hedging;
         self.query_pending_legs(
@@ -1518,7 +1515,7 @@ mod tests {
             &self,
             locator: &arb_domain::OrderLocator,
         ) -> Result<arb_domain::OrderState, OrderExecutionError> {
-            assert!(self.allow_cancel, "ordinary Card queries must not cancel");
+            assert!(self.allow_cancel, "ordinary order queries must not cancel");
             self.cancellations.lock().await.push(locator.clone());
             if self.terminal_on_cancel {
                 return Ok(arb_domain::OrderState {

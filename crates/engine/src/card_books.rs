@@ -1,4 +1,4 @@
-//! Card v1.9.16 的盘口更新间隔与行情准入规则。
+//! 策略卡片的盘口更新间隔与行情准入规则。
 //!
 //! 输入为两腿盘口源时间、校正后的当前时间、交易模式及慢行情产品标志，输出本次能否使用盘口。
 //! 本模块只保留每腿最近 100 个递增时间样本；时钟校正、行情协议、订单和持久化由相邻层负责。
@@ -29,7 +29,7 @@ impl CardBooks {
         }
     }
 
-    /// `corrected_now_ms` is `Date.now() + AVG_TIME_DIFF` in the reference. The caller must supply
+    /// `corrected_now_ms` is local wall-clock time plus the calibrated clock offset. The caller must supply
     /// that clock explicitly; receipt timestamps must not silently replace exchange timestamps.
     #[must_use]
     #[allow(clippy::cast_precision_loss)] // Match JavaScript time arithmetic; no monetary values use floats.

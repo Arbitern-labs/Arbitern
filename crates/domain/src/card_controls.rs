@@ -1,4 +1,4 @@
-//! Card 卡片的定时配置、移仓与价格提醒值对象。
+//! 策略卡片的定时配置、移仓与价格提醒值对象。
 //!
 //! 控制面保存这些配置，Engine 在行情计算时消费；本模块校验单位和范围，不调度任务、
 //! 连接交易所或修改真实成交账本。普通阈值使用 bps，比值阈值和回归基准使用原始 A/B 比值；
@@ -107,7 +107,7 @@ impl CardOptions {
     }
 }
 
-/// Card's card cache fields; orders and confirmed quantities are restored from the ledger.
+/// Persisted card checkpoint fields; orders and confirmed quantities are restored from the ledger.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Deserialize, Serialize)]
 pub struct CardCheckpoint {
     pub single_leg: bool,
@@ -126,7 +126,7 @@ pub struct CardCheckpoint {
     pub stop_loss_at_ms: Option<i64>,
 }
 
-/// Numeric category stored by Card for a card, funding, or manual profit record.
+/// Numeric category stored for a card, funding, or manual profit record.
 ///
 /// The transparent representation keeps the original numeric `profit.type` wire contract while
 /// allowing callers to use named constants. Unknown values remain readable for forward
@@ -175,7 +175,7 @@ impl CardProfitKind {
     }
 }
 
-/// Card display accounting, separate from exchange fills and immutable funding facts.
+/// Strategy card display accounting, separate from exchange fills and immutable funding facts.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
 pub struct CardProfitSummary {
     #[serde(default, with = "rust_decimal::serde::str_option")]
@@ -186,7 +186,7 @@ pub struct CardProfitSummary {
     pub long_close_average: Option<Decimal>,
     #[serde(default, with = "rust_decimal::serde::str_option")]
     pub short_close_average: Option<Decimal>,
-    /// Card `aMaxPos`/`bMaxPos` include opening order quantities before confirmation.
+    /// Cumulative opening order quantities include submitted amounts before confirmation.
     #[serde(default, with = "rust_decimal::serde::str")]
     pub long_open_quantity: Decimal,
     #[serde(default, with = "rust_decimal::serde::str")]
@@ -218,7 +218,7 @@ pub struct CardProfit {
     pub amount: Decimal,
     pub remark: String,
     pub created_at_ms: i64,
-    /// JSON remains compatible with Card's numeric `type` field.
+    /// JSON serializes this category under the numeric `type` field.
     #[serde(rename = "type", default)]
     pub kind: CardProfitKind,
     #[serde(default)]

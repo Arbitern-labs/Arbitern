@@ -1,6 +1,6 @@
 //! 交易所公共时钟校准的无状态 HTTP/NTP 实现。
 //!
-//! 本模块按 Card 的顺序执行一次有界 NTP 可用性探测、HTTP warmup 和 Binance/Bybit
+//! 本模块依次执行一次有界 NTP 可用性探测、HTTP warmup 和 Binance/Bybit
 //! 时间采样，输出“交易所时间减本机时间”的毫秒偏移；应用层负责把结果写入运行时状态并
 //! 管理任务生命周期。本模块不持有策略、账户或数据库状态，也不负责周期调度。
 
@@ -27,7 +27,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
 const SAMPLE_COUNT: usize = 12;
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(1_111);
 
-/// Card rejects a calibration whose absolute offset exceeds this bound. Keeping the same bound
+/// Reject any calibration whose absolute offset exceeds this bound. Enforcing this limit
 /// prevents one malformed or implausible response from moving freshness checks by many seconds.
 pub const MAX_CLOCK_OFFSET_MS: i64 = 2_222;
 
@@ -64,17 +64,17 @@ impl ClockSample {
     }
 }
 
-/// Runs Card-compatible one-shot calibration.
+/// Runs one-shot exchange clock calibration.
 ///
 /// `Ok(None)` means the NTP preflight could not reach any configured NTP server. In that case
-/// Card keeps its prior/undefined offset and the caller must leave its current runtime value
+/// the prior runtime offset remains valid and the caller must leave its current runtime value
 /// unchanged. HTTP endpoint failures after a successful NTP probe contribute no sample; when all
-/// HTTP samples fail the returned offset is zero, matching Card's empty aggregate fallback.
+/// HTTP samples fail the returned offset is zero as the empty-aggregate fallback.
 ///
 /// # Errors
 ///
 /// Returns [`ClockCalibrationError::Client`] when the bounded HTTP client cannot be built, or
-/// [`ClockCalibrationError::OffsetOutOfRange`] when the aggregate exceeds Card's safety bound.
+/// [`ClockCalibrationError::OffsetOutOfRange`] when the aggregate exceeds [`MAX_CLOCK_OFFSET_MS`].
 pub async fn calibrate_clock() -> Result<Option<i64>, ClockCalibrationError> {
     if !ntp_preflight().await {
         tracing::warn!("clock calibration skipped: all NTP probes failed");
@@ -84,7 +84,7 @@ pub async fn calibrate_clock() -> Result<Option<i64>, ClockCalibrationError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder().timeout(HTTP_TIMEOUT).build()?;
 
-    // Card performs one warmup request before creating its two sample arrays. The warmup result
+    // Perform one warmup request before collecting the two sample arrays. The warmup result
     // is diagnostic only; it never enters the median aggregate.
     let (binance_warmup, bybit_warmup) =
         tokio::join!(fetch_binance_sample(&client), fetch_bybit_sample(&client),);
@@ -102,7 +102,7 @@ pub async fn calibrate_clock() -> Result<Option<i64>, ClockCalibrationError> {
         if let Some(sample) = bybit_sample {
             bybit.push(sample.offset_ms());
         }
-        // Keep the sleep after the final round as Card does. The runtime task is cancellable by
+        // Keep the sleep after the final round too. The runtime task is cancellable by
         // its owner, so shutdown does not leave a detached timer behind.
         sleep(SAMPLE_INTERVAL).await;
     }
@@ -273,7 +273,7 @@ pub fn median(values: &[i64]) -> Option<i64> {
     }
 }
 
-/// Applies Card's aggregation order: venue median first, then arithmetic mean across venues.
+/// Aggregates samples by taking each venue's median first, then the arithmetic mean across venues.
 #[must_use]
 pub fn aggregate_offsets(binance: &[i64], bybit: &[i64]) -> i64 {
     let medians = [median(binance), median(bybit)]

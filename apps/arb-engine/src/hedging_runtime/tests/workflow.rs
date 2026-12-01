@@ -1,4 +1,4 @@
-//! 离线串联 Card 策略 Watch、账户事实队列与 `SQLite` 账本。
+//! 离线串联卡片策略 Watch、账户事实队列与 `SQLite` 账本。
 //!
 //! 输入是可控 BBO、模拟 prepare/place 回执和独立到达的账户事实；输出断言订单、Intent、
 //! 独立准备、部分成交后等待新信号、AB 顺序与止损行为。测试显式取消并 join 后台任务，不装配交易所连接、
@@ -698,7 +698,7 @@ async fn futures_ratio_price_move_is_idle_and_partial_close_does_not_auto_repair
                 .apply(ReferenceData::Instrument(metadata))
                 .await;
         }
-        // Card refreshes each side from its own minimum block; the position budget does not
+        // Refresh each side from its own minimum block; the position budget does not
         // multiply the first executable batch.
         let quantities = [Decimal::new(7, 2), Decimal::new(1, 2)];
         quotes(&flow, 18_691, 18_692).await;

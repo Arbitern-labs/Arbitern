@@ -101,8 +101,7 @@ impl HedgingTickObservation {
                 Some(blocked @ Self::OpeningMinimumBlocked { .. }),
                 Self::PairLockBusy
                 | Self::BatchIdle {
-                    reason:
-                        "card-order-rate-limit" | "fr-calculation-throttle" | "mode-signal-wait",
+                    reason: "card-order-rate-limit" | "fr-calculation-throttle" | "mode-signal-wait",
                 },
             ) => blocked,
             _ => self,
@@ -320,7 +319,7 @@ pub(super) fn single_leg_position_diagnostic(
     })
 }
 
-/// Card hint for a leg whose product stopped trading, with the venue's native status.
+/// Strategy card hint for a leg whose product stopped trading, with the venue's native status.
 pub(crate) fn halted_instrument_diagnostic(role: &str, status: &str) -> HedgingExecutionDiagnostic {
     HedgingExecutionDiagnostic {
         code: "instrument-halted",

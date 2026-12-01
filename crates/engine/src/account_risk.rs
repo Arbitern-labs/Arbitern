@@ -1,5 +1,5 @@
 //! 账户风险观测的公共合并、时效和强平距离计算，输入为已归一化的内存事实。
-//! 输出展示指标和 Card 阈值决策；不采集交易所数据，不提交订单或改变账户事实准入。
+//! 输出展示指标和卡片风险阈值决策；不采集交易所数据，不提交订单或改变账户事实准入。
 
 use arb_domain::{AccountPosition, OrderSide, PositionSide, RiskMetric, RiskMetricKind};
 use rust_decimal::Decimal;
@@ -131,7 +131,7 @@ pub fn liquidation_distance(
     Some(metric)
 }
 
-/// Card uses account maintenance/equity, including reciprocal native equity/maintenance metrics.
+/// Computes account maintenance/equity ratio, inverting reciprocal native equity/maintenance metrics.
 #[must_use]
 pub fn card_maintenance_ratio(metrics: &[RiskMetric]) -> Option<Decimal> {
     metrics
@@ -147,8 +147,8 @@ pub fn card_maintenance_ratio(metrics: &[RiskMetric]) -> Option<Decimal> {
         .map(|value| value.max(Decimal::new(1, 4)))
 }
 
-/// Global Card threshold percentages are exposed per card by this control application.
-/// Zero disables each threshold; missing observations use the source's benign defaults.
+/// Evaluates per-card risk thresholds (which may be overridden by global risk settings).
+/// Zero disables each threshold; missing observations default to benign non-triggering values.
 #[must_use]
 pub fn card_risk_action(
     settings: &arb_domain::HedgingExecutionSettings,

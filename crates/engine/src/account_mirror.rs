@@ -69,7 +69,7 @@ struct PendingIntent {
     order: PendingOrder,
 }
 
-/// Process-local Card order registration. Account snapshots cannot resolve an unknown order.
+/// Process-local card order registration. Account snapshots cannot resolve an unknown order.
 #[derive(Debug, Clone)]
 pub struct PendingOrder {
     pub token: PositionIntentToken,
@@ -82,7 +82,7 @@ pub struct PendingOrder {
     not_found_streak: u32,
     pub resolved: bool,
     resolved_at: Option<Instant>,
-    /// Card callback attempts include the original submission. Superseded identities remain
+    /// Submission attempts include the original order. Superseded identities remain
     /// queryable for audit, but no longer own the card's active pending descriptor.
     pub attempts: u32,
     pub superseded: bool,
@@ -141,7 +141,7 @@ struct RiskRecord {
     authority_revision: u64,
 }
 
-/// Process-local account truth with Card order-bound optimistic intents and guarded REST reconcile.
+/// Process-local account truth with order-bound optimistic intents and guarded REST reconcile.
 ///
 /// Private stream frames update authoritative values immediately. Before an order is submitted,
 /// the execution service installs an intent so another convergence iteration observes the
@@ -655,7 +655,7 @@ impl AccountMirror {
             .collect()
     }
 
-    /// Registers before submission. An Card retry replaces the active descriptor while keeping
+    /// Registers before submission. A card retry replaces the active descriptor while keeping
     /// the previous identity queryable; late facts still reconcile the original order.
     pub async fn begin_order_intent(
         &self,
@@ -762,7 +762,7 @@ impl AccountMirror {
             .collect()
     }
 
-    /// Only unresolved, current descriptors block the next Card card calculation. Confirmed
+    /// Only unresolved, current descriptors block the next card calculation. Confirmed
     /// fill deltas awaiting account coverage and superseded requests remain accounting facts.
     pub async fn active_strategy_orders(&self, id: &str) -> Vec<PendingOrder> {
         let pending: Vec<_> = self
@@ -800,7 +800,7 @@ impl AccountMirror {
         }
     }
 
-    /// Card risk recovery clears active card descriptors once, while old identities stay queryable.
+    /// Risk recovery clears active card descriptors once, while old identities stay queryable.
     pub async fn supersede_strategy_orders(&self, orders: &[PendingOrder]) {
         let mut state = self.state.write().await;
         for order in orders {
@@ -1349,7 +1349,7 @@ impl AccountMirror {
     }
 }
 
-// Card v1.9.16 Binance cash monitor preserves terminal zero fills for its retry callback.
+// Preserve terminal zero-fill orders on Binance Spot/Margin so retry callbacks can observe them.
 fn retains_zero_fill_terminal(
     venue: arb_domain::Venue,
     market: MarketType,

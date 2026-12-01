@@ -2599,10 +2599,7 @@ mod tests {
             .unwrap();
         adapter.pause_card("card-global").await.unwrap();
         let reopened = database.adapter();
-        assert_eq!(
-            reopened.load_card_settings().await.unwrap(),
-            Some(settings)
-        );
+        assert_eq!(reopened.load_card_settings().await.unwrap(), Some(settings));
         assert_eq!(
             reopened.load_card_funding_snapshot().await.unwrap(),
             Some(snapshot)
@@ -2687,10 +2684,7 @@ mod tests {
         drop(adapter);
         let adapter = database.adapter();
         assert_eq!(
-            adapter
-                .load_card_checkpoint("card-controls")
-                .await
-                .unwrap(),
+            adapter.load_card_checkpoint("card-controls").await.unwrap(),
             Some(cache)
         );
         let record = adapter

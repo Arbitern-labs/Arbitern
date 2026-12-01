@@ -482,7 +482,7 @@ function CardOptionsControls({ defaults, ratioMode, transferAllowed, inlineFutur
   );
   return (
     <Container className={`strategy-card-options${inlineFutures ? " strategy-card-options--inline" : ""}`}>
-      {!inlineFutures ? <summary>{t("Card 卡片控制")}</summary> : null}
+      {!inlineFutures ? <summary>{t("卡片控制")}</summary> : null}
       <div className="strategy-card-options__body">
         <StrategyFormRow label={t("开始时间")}>
           <Input name="start_time_local" type="datetime-local" defaultValue={datetimeLocalValue(options.start_time_ms)} />
@@ -1699,8 +1699,8 @@ function HedgingCardOperations({ record, onChanged }: { record: HedgingRecord; o
           </div>
         <Button type="submit" variant="outline" size="sm" disabled={busy}>{t("保存卡片账务投影")}</Button>
         </form>
-        {profitSummary ? <section className="strategy-card-operations__summary" aria-label={t("Card展示账务")}>
-          <strong>{t("Card 展示账务")}</strong>
+        {profitSummary ? <section className="strategy-card-operations__summary" aria-label={t("卡片展示账务")}>
+          <strong>{t("展示账务")}</strong>
           <dl>
             <div><dt>{t("已实现利润")}</dt><dd>{profitSummary.realized_profit == null ? "--" : number(profitSummary.realized_profit)}</dd></div>
             <div><dt>{t("A 开仓均价")}</dt><dd>{profitSummary.long_open_average == null ? "--" : number(profitSummary.long_open_average)}</dd></div>
@@ -2450,7 +2450,7 @@ export function HedgingComposer({
     try {
       cardOptions = readCardOptions(data, futuresRatio, type === "FF");
     } catch (reason: unknown) {
-      setError(message(reason, t("Card 卡片控制参数无效。")));
+      setError(message(reason, t("卡片控制参数无效。")));
       return;
     }
     const request: CreateHedgingRequest = {

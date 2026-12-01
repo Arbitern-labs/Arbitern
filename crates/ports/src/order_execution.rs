@@ -69,7 +69,7 @@ pub trait OrderRecoveryPort: Send + Sync {
         ))
     }
 
-    /// Card-scoped variant of [`Self::list_open_orders`] for single-card liquidation. Order types
+    /// Instrument-scoped variant of [`Self::list_open_orders`] for single-card liquidation. Order types
     /// the adapter cannot reconcile fail the call only when they rest on `instrument`; the same
     /// types on other instruments belong to no leg of this card and are left out of the result.
     /// Adapters without such unsupported types keep the complete enumeration.

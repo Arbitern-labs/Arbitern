@@ -1,4 +1,4 @@
-//! 活跃 Hedging 的共享内存配置与 Card 卡片状态。
+//! 活跃 Hedging 的共享内存配置与卡片状态。
 //!
 //! 控制同步安装配置，Worker 重建复用卡片的盘口样本、pending 等待、AB 第二腿和停止状态；
 //! 资金不足时只在内存把运行中卡片切为停用并保留错误，由后台持久化负责写库；
@@ -39,7 +39,7 @@ pub struct RuntimeHedgingStore {
     held_cost: Mutex<Option<(i64, rust_decimal::Decimal)>>,
 }
 
-// Card shares limits across accounts, while spot/future keys remain separate. CrossEx folds all
+// Rate limits are shared across accounts, while spot/future keys remain separate. CrossEx folds all
 // routes into gate-crossex; Binance Stock has its distinct binances key.
 fn rate_key(leg: &HedgingLeg) -> ((arb_domain::Venue, arb_domain::MarketType), usize) {
     use arb_domain::{MarketType, PairMarketKind, Venue};
@@ -75,7 +75,7 @@ impl RuntimeHedgingStore {
             .map_or(execution, |settings| settings.execution(execution))
     }
 
-    /// Card compares `MAX_HOLD` against twice `getCurrentHold`: the sum of both legs' costs.
+    /// Compares the max-hold limit against twice the held cost: the sum of both legs' costs.
     /// Paused cards remain included; deleting a card removes it from the next cached snapshot.
     pub async fn held_cost(&self, now_ns: i64) -> rust_decimal::Decimal {
         let mut cached = self.held_cost.lock().await;
@@ -134,7 +134,7 @@ impl RuntimeHedgingStore {
         self.notifications.lock().await.drain(..).collect()
     }
 
-    /// Checking never reserves a slot: Card records only after the trade call returns.
+    /// Checking never reserves a slot: rate windows record only after the trade call returns.
     pub async fn allows_trades(&self, legs: &[&HedgingLeg], now_ns: i64) -> bool {
         let windows = self.rate_windows.lock().await;
         legs.iter().all(|leg| {
@@ -179,7 +179,7 @@ impl RuntimeHedgingStore {
         *self.held_cost.lock().await = None;
     }
 
-    /// Card state survives control-plane worker rebuilds; startup starts with empty Card maps.
+    /// Per-card state survives control-plane worker rebuilds; startup starts with empty card maps.
     pub async fn card(&self, id: &str) -> Arc<Mutex<crate::CardState>> {
         Arc::clone(
             self.cards

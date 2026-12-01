@@ -10,8 +10,8 @@ mod card_controls;
 mod card_funding;
 mod card_risk;
 pub use card_controls::{
-    CardCheckpoint, CardOptions, CardProfitSummary, CardProfit, CardProfitKind,
-    CardRebalanceMode, CardScheduledAdjustment, CardTransferMode,
+    CardCheckpoint, CardOptions, CardProfit, CardProfitKind, CardProfitSummary, CardRebalanceMode,
+    CardScheduledAdjustment, CardTransferMode,
 };
 pub use card_funding::{CardFundingCard, CardFundingLeg, CardFundingSnapshot};
 pub use card_risk::CardGlobalSettings;

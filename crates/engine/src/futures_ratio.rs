@@ -22,7 +22,7 @@ pub struct FuturesRatioQuotes {
     pub close_spread_bps: Option<Decimal>,
 }
 
-/// Card refreshSideQty: strategy blocks are distinct from the exchange quantity step.
+/// Per-side quantity range refresh: strategy blocks are distinct from the exchange quantity step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RatioQuantityRange {
     pub reference_price: Decimal,
@@ -37,7 +37,7 @@ pub struct RatioQuantityRange {
 impl RatioQuantityRange {
     /// Existing entry average wins over the current midpoint. Refresh above a 10% change or
     /// when configuration/lot changes or the cached minimum no longer meets current exchange
-    /// filters; Decimal arithmetic replaces Card's floating epsilon.
+    /// filters; exact Decimal arithmetic avoids floating-point epsilon tolerances.
     #[must_use]
     pub fn refresh(
         previous: Option<Self>,
@@ -176,7 +176,7 @@ impl FuturesRatioBatchInput {
     }
 }
 
-/// Card FR openTrade, with per-leg capacity checked before the shared strict prepare.
+/// FR opening, with per-leg capacity checked before the shared strict prepare.
 /// Remaining capacity is only an opening ceiling, never a command to reduce existing holdings.
 #[must_use]
 pub fn futures_ratio_open_batch(input: FuturesRatioBatchInput) -> Option<(Decimal, Decimal)> {
@@ -221,7 +221,7 @@ pub fn futures_ratio_open_batch(input: FuturesRatioBatchInput) -> Option<(Decima
     )
 }
 
-/// Card FR closeTrade. Any enlarged tail is part of this explicit close batch, before prepare;
+/// FR closing. Any enlarged tail is part of this explicit close batch, before prepare;
 /// the generic leg planner still cannot increase these quantities or cross the batch endpoint.
 /// Positive ladder retention takes precedence over tail expansion and cost correction.
 #[must_use]
@@ -306,7 +306,7 @@ pub fn futures_ratio_close_batch(input: FuturesRatioBatchInput) -> Option<(Decim
     input.rounded_close(qa.min(a), qb.min(b))
 }
 
-/// v1.9.16 planOpenValues and selectRatioOpenQuantities, expressed in the larger leg's value
+/// Computes target leg values and ratio open quantities, expressed in the larger leg's value
 /// units. A planned zero leg may be replaced by one minimum block when that single leg strictly
 /// improves the current value-ratio error.
 fn ratio_open_batch(input: &FuturesRatioBatchInput) -> Option<(Decimal, Decimal)> {

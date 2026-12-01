@@ -185,7 +185,7 @@ pub(crate) fn metrics_from_stream_row(
 /// `uniMMR` from `/papi/v1/account` and `u` from `riskLevelChange` have the same
 /// native direction: larger values mean more equity per unit of maintenance. Keep
 /// that raw value in the unified metric; the Engine applies the reciprocal when it
-/// needs Card's maintenance-risk direction. A present but malformed field emits
+/// needs maintenance-to-equity risk direction. A present but malformed field emits
 /// an explicit empty metric so a newer authoritative frame can clear stale data.
 pub(crate) fn account_equity_to_maintenance_metric(
     value: &Value,

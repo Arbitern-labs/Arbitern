@@ -1,4 +1,4 @@
-//! Card 整点估算资金费后台任务及应用生命周期。
+//! 卡片整点估算资金费后台任务及应用生命周期。
 //!
 //! 启动恢复不足 60 秒的快照，随后按进程本地整点 +11ms 冻结卡片仓位，等待 45111ms 后
 //! 通过公共行情 Port 查询并按小时共享成功结果，写入独立的卡片利润投影。全局取消中断等待和
@@ -12,9 +12,7 @@ use anyhow::{Context, Result};
 use arb_domain::{
     CardFundingCard, CardFundingSnapshot, FundingRateQuote, MarketChannel, Subscription, Venue,
 };
-use arb_engine_core::{
-    MarketStore, StrategyPositions, card_funding_profit, card_funding_snapshot,
-};
+use arb_engine_core::{MarketStore, StrategyPositions, card_funding_profit, card_funding_snapshot};
 use arb_ports::ControlStatePort;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
@@ -52,11 +50,11 @@ impl CardFundingRuntime {
         Self {
             task: tokio::spawn(async move {
                 if let Err(error) = estimator.restore().await {
-                    tracing::warn!(%error, "Card funding cache recovery failed");
+                    tracing::warn!(%error, "card funding cache recovery failed");
                 }
                 while !estimator.shutdown.is_cancelled() {
                     if let Err(error) = estimator.next_hour().await {
-                        tracing::warn!(%error, "Card hourly funding estimate failed");
+                        tracing::warn!(%error, "card hourly funding estimate failed");
                         if !wait_or_cancel(&estimator.shutdown, Duration::from_secs(60)).await {
                             break;
                         }
@@ -169,7 +167,7 @@ impl Estimator {
         subscription: &Subscription,
         target_ns: i64,
     ) -> Option<FundingRateQuote> {
-        // Card does not estimate Kraken funding. Native Kraken actual funding facts remain
+        // Do not estimate Kraken funding; native Kraken actual funding facts remain
         // handled by the existing account/history adapters.
         if subscription.venue == Venue::Kraken {
             return None;

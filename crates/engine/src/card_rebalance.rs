@@ -1,4 +1,4 @@
-//! Card explicit rebalance sizing for one selected leg.
+//! Explicit card rebalance sizing for one selected leg.
 //!
 //! The planner receives the effective prices selected by the caller (for SR/FR these are the
 //! average open prices, falling back to the current monitor price) and returns only the leg and
@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 
 const DEFAULT_MAX_NOTIONAL: Decimal = Decimal::from_parts(100, 0, 0, false, 0);
 
-/// The six Card strategy families. The explicit family is required because SF/SR and FF/FR
+/// The six card strategy families. The explicit family is required because SF/SR and FF/FR
 /// share the same two coarse [`PairMarketKind`] values.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum CardRebalancePair {
@@ -23,7 +23,7 @@ pub enum CardRebalancePair {
     Fr,
 }
 
-/// Inputs needed for one Card explicit rebalance decision.
+/// Inputs needed for one explicit card rebalance decision.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CardRebalanceInput {
     pub pair: CardRebalancePair,
@@ -42,7 +42,7 @@ pub struct CardRebalanceInput {
     pub step: [Decimal; 2],
 }
 
-/// Return the Card-selected leg and quantity for one explicit rebalance action.
+/// Return the selected leg and quantity for one explicit card rebalance action.
 ///
 /// `prices` are the effective A/B prices supplied by the runtime. For ordinary modes they are
 /// the directional prices used by the source branch. For SR/FR they must be the valuation prices

@@ -32,7 +32,7 @@ pub struct PositionBatchSignalInput<'a> {
     pub ladder: Option<&'a PositionLadder>,
 }
 
-/// Opening ladders use mean cost holdings and one minimum block. FR/SR retain Card's +3;
+/// Opening ladders use mean cost holdings and one minimum block. FR/SR retain the +3;
 /// ordinary ladders omit that extra reserve so a valid minimum block can reopen after a close.
 #[must_use]
 pub fn position_batch_amounts(
@@ -56,7 +56,7 @@ fn mean_cost_notional(quantities: (Decimal, Decimal), prices: (Decimal, Decimal)
 }
 
 /// Only a positive retained tier needs a hard close ceiling. Full-close and non-ladder batches
-/// keep Card's tail handling, including the zero tier expressed as Some(the entire cost holding).
+/// keep standard tail handling, including the zero tier expressed as Some(the entire cost holding).
 pub(crate) fn partial_close_notional(
     reduce: Option<Decimal>,
     holdings: (Decimal, Decimal),
@@ -82,7 +82,7 @@ pub(crate) fn cap_close_notional(
     quantities
 }
 
-/// Card's tier selection: opening follows the current metric; closing first selects
+/// Ladder tier selection: opening follows the current metric; closing first selects
 /// the retained amount from current close holdings, then compares that tier's threshold.
 /// The caller checks finite tiers with the actual native-rounded batch, keeping sizing rules
 /// in their respective strategy functions instead of approximating them with opening reserves.

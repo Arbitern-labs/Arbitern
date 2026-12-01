@@ -2,7 +2,7 @@
 //!
 //! 消费有归属的成交和资金费，后台确认账户归零后封存审计轮次；启动从账本恢复归属。
 //! 审计失败不授予或撤销卡片交易许可，不改变策略目标、不自动停用卡片；卡片业务生命周期由
-//! Card 状态负责。外部协议、实时交易决策、HTTP 查询和数据库事务实现不属于本模块。
+//! 卡片状态负责。外部协议、实时交易决策、HTTP 查询和数据库事务实现不属于本模块。
 
 use crate::{
     AccountMirror, LedgerService, LedgerServiceError, MarketStore, PairCatalogStore,
@@ -1149,7 +1149,7 @@ impl EpisodeProjector {
         }
     }
 
-    /// Delimit the audit episode after Card resets its card bookkeeping; this never controls orders.
+    /// Delimit the audit episode after resetting card bookkeeping; this never controls orders.
     ///
     /// # Errors
     /// Returns the persistence error when the audit episode cannot be read or updated.

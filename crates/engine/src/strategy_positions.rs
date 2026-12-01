@@ -1,7 +1,7 @@
 //! 按原始订单身份归属的卡片仓位内存投影。
 //!
 //! 发单前接收不可变归属，累计 ACK/订单量与幂等成交共用一个数量口径；输出卡片数量、开仓均价
-//! 和 Card 数量、收益摘要；明确的强平/ADL 分配只投影真实成交。账户快照不覆盖分账。
+//! 和展示账务数量、收益摘要；明确的强平/ADL 分配只投影真实成交。账户快照不覆盖分账。
 //! 后台写入暂存事实并持久分配真实资金费，启动回放；执行相关方法仅访问内存。
 //! 本模块不查询账户、不下单，也不决定策略信号或补偿数量。
 
@@ -119,14 +119,10 @@ impl StrategyPositions {
             .collect()
     }
 
-    /// One delayed Card bookkeeping callback, independent of account convergence and Episode.
+    /// One delayed card bookkeeping callback, independent of account convergence and Episode.
     /// A newer opening within 2.5 seconds cancels this callback, as in calculateAndRecordProfit.
     /// Explicit closes retain ownership until the caller confirms no residual or pending order.
-    pub async fn settle_cards(
-        &self,
-        now_ns: i64,
-        closing_cards: &HashSet<String>,
-    ) -> Vec<String> {
+    pub async fn settle_cards(&self, now_ns: i64, closing_cards: &HashSet<String>) -> Vec<String> {
         let mut state = self.state.write().await;
         let due: Vec<_> = state
             .profit_due
@@ -244,7 +240,7 @@ impl StrategyPositions {
         true
     }
 
-    /// Returns the Card card's cumulative opening/closing averages and display profit.
+    /// Returns the card's cumulative opening/closing averages and display profit.
     ///
     /// This is a read-only projection of attributed order facts. Transfers never contribute to
     /// `realized_profit`; incomplete prices or fees leave that field unknown instead of inventing
@@ -800,7 +796,7 @@ impl StrategyPositions {
             .sum()
     }
 
-    /// Returns Card's last opening-derived long/short quantity ratio for this card.
+    /// Returns the last opening-derived long/short quantity ratio for this card.
     pub async fn position_rate(
         &self,
         id: &str,
@@ -1005,7 +1001,7 @@ fn card_accounting(state: &State, id: &str, legs: [&HedgingLeg; 2]) -> CardAccou
             }
             let (quantity, price) = filled_amount(order);
             if owner.opening {
-                // Card aMaxPos/bMaxPos sum opening rows without a status filter. Keep this
+                // Opening order totals sum opening rows without a status filter. Keep this
                 // display total separate from confirmed quantities used by averages and PnL.
                 accounting.legs[index].ordered_open_quantity += if order.terminal {
                     quantity
@@ -1663,7 +1659,7 @@ fn rebuild(state: &mut State, owner: &OrderOwnership) {
     let mut opening_price_known = seed_quantity.is_zero() || seed_price.is_some();
     for order in orders {
         let (effective, price) = filled_amount(order);
-        // Card A/B accounting follows its logical opening flag, independently of a transfer's
+        // Per-card A/B accounting follows its logical opening flag, independently of a transfer's
         // physical long/short side. The immutable order and fill keep the actual wire direction.
         let order_owner = order.intent.ownership.as_ref().expect("owned order");
         let signed = if order_owner.opening == (order_owner.leg == EpisodeLeg::Long) {
@@ -1798,7 +1794,7 @@ fn position_direction(position: &AccountPosition) -> Option<OrderSide> {
 
 #[cfg(test)]
 mod tests {
-    //! Card 卡片结算回归：验证 FS 双腿清零、reset 回放隔离和短窗口重开。
+    //! 卡片结算回归：验证 FS 双腿清零、reset 回放隔离和短窗口重开。
 
     use super::{CardAccounting, CardLegAccounting, StrategyPositions, display_realized_profit};
     use arb_domain::{
@@ -2275,12 +2271,7 @@ mod tests {
             replayed.replay(event).await;
         }
 
-        assert!(
-            replayed
-                .settle_cards(now, &HashSet::new())
-                .await
-                .is_empty()
-        );
+        assert!(replayed.settle_cards(now, &HashSet::new()).await.is_empty());
         assert!(replayed.pending_profits().await.is_empty());
         assert!(reset_events(&replayed.pending_events().await).is_empty());
 

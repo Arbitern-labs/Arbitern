@@ -8,8 +8,8 @@ mod account_cleanup;
 mod account_mirror;
 mod account_risk;
 mod account_supervisor;
-mod card_books;
 mod card;
+mod card_books;
 mod card_forced_close;
 mod card_funding;
 mod card_price_alert;
@@ -55,10 +55,8 @@ pub use account_risk::{
     liquidation_distance, maintenance_margin_rate, risk_metric_is_fresh,
 };
 pub use account_supervisor::{AccountRuntimeStatus, AccountSupervisor, AccountSupervisorError};
+pub use card::{CardAbPending, CardPendingAction, CardState, card_pretrade_rebalance};
 pub use card_books::CardBooks;
-pub use card::{
-    CardAbPending, CardState, CardPendingAction, card_pretrade_rebalance,
-};
 pub use card_forced_close::{CardForcedClose, CardForcedCloses};
 pub use card_funding::{card_funding_profit, card_funding_snapshot};
 pub use card_price_alert::{
@@ -82,8 +80,8 @@ pub use futures_ratio::{
 pub use hedging_strategy::{
     AdjustmentCause, FormulaLegInput, FormulaRuntimeInput, PairNotionalBbo, PairNotionalOrderSize,
     SpreadBatchInput, SpreadThresholdCyclePhase, StrategistDecision, StrategistMarketInput,
-    StrategistSteps, amount_order_size, amount_position_quantity, card_opening_capacity,
-    bbo_order_quantity, build_formula_context, common_lot_step, decide_hedging_target,
+    StrategistSteps, amount_order_size, amount_position_quantity, bbo_order_quantity,
+    build_formula_context, card_opening_capacity, common_lot_step, decide_hedging_target,
     decide_prepared_hedging_target, minimum_order_notional, minimum_order_quantity,
     minimum_pair_order_notional, notional_target_quantity, spread_close_amounts,
     spread_opening_capacity, spread_order_batch, spread_quantity_range, strategist_steps,
@@ -98,7 +96,7 @@ pub use opportunity::{
     arbitern_evaluation_error,
 };
 pub use order_confirmation::{
-    CARD_ORDER_CHECK_DELAY, ArbiternNoopOrderPreparation, card_order_check_delay,
+    ArbiternNoopOrderPreparation, CARD_ORDER_CHECK_DELAY, card_order_check_delay,
 };
 pub use pair_catalog::{PairCatalogPage, PairCatalogStore};
 pub use pair_execution::{

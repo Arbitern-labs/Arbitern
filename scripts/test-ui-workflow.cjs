@@ -4752,7 +4752,7 @@ async function run() {
       assert.equal(layout.columns, expectedColumns, `${width}px strategy grid should use the 260px minimum`);
       assert(layout.minCardWidth >= 260, `${width}px strategy cards must keep their 260px minimum: ${JSON.stringify(layout)}`);
       assert.equal(layout.overflow || layout.listOverflow, false, `${width}px strategy cards must not overflow`);
-      assert(layout.metricCounts.every((count) => count === 14), "cards retain the 14 Card primary rows; PnL is in the menu and funding periods have their own row");
+      assert(layout.metricCounts.every((count) => count === 14), "cards retain the 14 primary rows; PnL is in the menu and funding periods have their own row");
       assert(layout.firstTop >= layout.visibleTop && layout.firstRowBottom <= layout.visibleBottom,
         `${width}×${height} must show a complete card including its actions: ${JSON.stringify(layout)}`);
       cardLayouts.push({ width, height, ...layout });
@@ -4765,7 +4765,7 @@ async function run() {
     await switchMainTab(page, "交易", "监控");
     await assertVisible(strategyRow, "restored strategy after density check");
     assert.equal(state.mutations.length, densityWritesBefore, "density checks must not write strategies");
-    completed.push("Card 卡片：14 项主指标、说明弹层 5 项额外指标与交易轮次入口，当前/条件百分比与 R 徽标，260px 最小宽度、13px 指标与 110% 缩放无文字/工具越界，完整卡片及操作可见");
+    completed.push("卡片：14 项主指标、说明弹层 5 项额外指标与交易轮次入口，当前/条件百分比与 R 徽标，260px 最小宽度、13px 指标与 110% 缩放无文字/工具越界，完整卡片及操作可见");
 
     await page.screenshot({ path: "/tmp/arbitern-tabs-trading.png", fullPage: true });
     const strategyFilterGroup = page.getByRole("group", { name: "策略状态筛选", exact: true });
@@ -5426,7 +5426,7 @@ async function run() {
     await assertFuturesRatioWorkflow(page, state);
     completed.push("FR 策略：表单/卡片/详情统一百分比，未编辑原始阈值精度保留、回归基准转换、0.1–10 持仓价值比例、单笔金额范围、编辑保存与 FR→FF 切换通过 mock 浏览器验收");
     await assertPositionLadderWorkflow(page, state);
-    completed.push("仓位阶梯：普通策略创建/编辑的百分比↔bps精确转换、双侧回填、单侧取消、删除最后一档与 null 清除，桌面/320px 无横溢出；FR Card 拒绝不支持的 stepOpen/stepClose 梯度");
+    completed.push("仓位阶梯：普通策略创建/编辑的百分比↔bps精确转换、双侧回填、单侧取消、删除最后一档与 null 清除，桌面/320px 无横溢出；FR 卡片拒绝不支持的 stepOpen/stepClose 梯度");
     await assertCopyStrategyWorkflow(page, state);
     completed.push("复制策略：取消零写入、普通/FR 配置与阶梯精度保留、独立停用创建和原策略不变通过");
     await assertSignedSpreadWorkflow(page, state);

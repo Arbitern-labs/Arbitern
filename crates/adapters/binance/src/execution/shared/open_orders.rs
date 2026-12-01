@@ -216,7 +216,7 @@ mod tests {
         }]);
         let error = reject_open_algo_orders(&rows, None).unwrap_err();
         assert!(error.to_string().contains("open algo order"));
-        // Card liquidation: only an algo order on the card's own instrument blocks.
+        // Single-card liquidation: only an algo order on the card's own instrument blocks.
         assert!(reject_open_algo_orders(&rows, Some("BTCUSDT")).is_err());
         assert!(reject_open_algo_orders(&rows, Some("ETHUSDT")).is_ok());
         assert!(reject_open_algo_orders(&json!([{"algoId": 12}]), Some("ETHUSDT")).is_err());

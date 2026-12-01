@@ -75,7 +75,7 @@ pub enum LegPlanDecision {
 }
 
 impl LegPlanDecision {
-    /// Apply Card's native market intent and explicit cash-buy budget before preparation.
+    /// Apply native market intent and explicit cash-buy budget before preparation.
     /// Adapters own wire units and Hyperliquid's IOC representation, not strategy compensation.
     #[must_use]
     pub fn into_card_market(mut self, reference_price: Decimal, role: HedgingLegRole) -> Self {
@@ -1020,7 +1020,7 @@ async fn submit_decision(
             LegExecutionResult::SubmitFailed(error)
         }
         Err(error) => {
-            // Card retains sent requests, including rejection/transport/protocol failures, for
+            // Execution retains sent requests, including rejection/transport/protocol failures, for
             // asynchronous confirmation and its bounded single-leg retry policy.
             LegExecutionResult::SubmitFailed(error)
         }

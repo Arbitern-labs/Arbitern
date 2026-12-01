@@ -323,7 +323,7 @@ CREATE TABLE IF NOT EXISTS card_funding_snapshot (
 
 COMMIT;
 
--- Mutable Card projections never replace immutable exchange facts.
+-- Mutable card projections never replace immutable exchange facts.
 CREATE TABLE IF NOT EXISTS card_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     payload_json TEXT NOT NULL

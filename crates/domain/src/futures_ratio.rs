@@ -27,7 +27,7 @@ pub fn is_ratio_strategy(id: &str) -> bool {
 }
 
 /// Returns whether a ratio strategy may use the given ordered market pair and value ratio.
-/// FR accepts two contract markets with Card's bounded value ratio; SR accepts Spot A and
+/// FR accepts two contract markets with a bounded value ratio; SR accepts Spot A and
 /// Contract B only with the default one-to-one value ratio.
 #[must_use]
 pub fn ratio_strategy_accepts_markets(
@@ -116,14 +116,14 @@ const fn one() -> Decimal {
 }
 
 impl FuturesRatioConfig {
-    /// Card v1.9.16 accepts a finite A/B value ratio in [0.1, 10]. Decimal is always finite.
+    /// Accepts a finite A/B value ratio in [0.1, 10]. Decimal is always finite.
     /// Kept separate from parsing so older saved records remain readable for explicit exit.
     #[must_use]
     pub fn is_supported_position_value_ratio(ratio: Decimal) -> bool {
         (Decimal::new(1, 1)..=Decimal::TEN).contains(&ratio)
     }
 
-    /// Invalid Card value-ratio requests use the default one-to-one value ratio.
+    /// Invalid value-ratio requests fall back to the default one-to-one value ratio.
     #[must_use]
     pub fn normalized(mut self) -> Self {
         if !Self::is_supported_position_value_ratio(self.position_value_ratio) {

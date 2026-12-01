@@ -1,4 +1,4 @@
-//! Card 强平/ADL 成交归属与剩余腿补偿计划。
+//! 卡片强平/ADL 成交归属与剩余腿补偿计划。
 //!
 //! 接收私有流的真实异常成交，按账户、产品、原生 instrument 和方向分配给未删除卡片；
 //! 冻结原始腿与只减数量，暂停匹配卡片，并用 60 秒 reservation 扣除已安排的补偿。
@@ -100,7 +100,7 @@ impl CardForcedCloses {
             let mut planned = Vec::new();
             for record in &records {
                 let h = &record.state.hedging;
-                // Card's cleanup handles SF/FF/SR/FR. Spot targets may only be sold; FS has no
+                // Forced-close cleanup handles SF/FF/SR/FR. Spot targets may only be sold; FS has no
                 // borrowed spot position in this application and SS has no liquidation leg.
                 if remaining.is_zero()
                     || record.execution.card_options.transfer.is_some()
@@ -182,8 +182,8 @@ impl CardForcedCloses {
             {
                 continue;
             }
-            // Card dealLIQ closes the other side of every card on the affected exchange;
-            // here the account/product scope preserves multi-account isolation. Only the actual
+            // Liquidation closes the opposite leg of every matching card within this
+            // account/product scope, preserving multi-account isolation. Only the actual
             // instrument's real Fill is allocated above; unrelated fills are never invented.
             if liquidation {
                 for record in &records {

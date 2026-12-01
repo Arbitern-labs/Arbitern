@@ -3151,7 +3151,7 @@ function CardGlobalRiskPanel({ item, onBack }: { item: SettingItem; onBack: () =
 
   return (
     <SettingDetailShell item={item} onBack={onBack}>
-      <p>{t("全局门槛会覆盖所有现有及未来的 Card 策略卡。未保存全局设置时，继续使用每张卡自己的阈值。")}</p>
+      <p>{t("全局门槛会覆盖所有现有及未来的策略卡。未保存全局设置时，继续使用每张卡自己的阈值。")}</p>
       <dl>
         <div><dt>{t("当前持仓成本")}</dt><dd>{heldCost}</dd></div>
         <div><dt>{t("全局门槛状态")}</dt><dd>{configured ? t("已启用") : t("未配置，沿用卡片设置")}</dd></div>

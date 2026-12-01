@@ -213,7 +213,7 @@ pub fn spread_quantity_range(
     )
 }
 
-/// Card checker reserves 0.618 quote units before converting a per-leg limit to quantity.
+/// The checker reserves 0.618 quote units before converting a per-leg limit to quantity.
 #[must_use]
 pub fn card_opening_capacity(limit: Decimal, reference: Decimal, held: Decimal) -> Decimal {
     if reference <= Decimal::ZERO {
@@ -262,7 +262,7 @@ pub fn spread_close_amounts(
     }
 }
 
-/// Card ordinary SF/FF/FS/SS sizing. Capacity is a per-leg quantity ceiling from the reference
+/// Ordinary SF/FF/FS/SS sizing. Capacity is a per-leg quantity ceiling from the reference
 /// price; a failed planned block falls back to the minimum block, never an arbitrary remainder.
 /// Ordinary finite ladder reductions convert the more valuable leg's current quote amount
 /// into a common quantity, ceil one native common step, then obey batch/holding limits.

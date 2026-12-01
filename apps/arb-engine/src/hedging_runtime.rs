@@ -1,4 +1,4 @@
-//! Card 卡片的 Tick 执行与控制面 Worker 生命周期编排。
+//! 策略卡片的 Tick 执行与控制面 Worker 生命周期编排。
 //!
 //! 启动时安装共享卡片状态并订阅两腿行情；Tick 从内存读取源时间 BBO、订单分账和账户状态，
 //! 依次处理行情新鲜度、pending 恢复、风险/止损、当前信号、独立腿数量与模式等待，再执行原生订单。
@@ -316,7 +316,7 @@ impl HedgingRuntime {
     async fn start_worker(&self, id: &str, source: &'static str, record: HedgingRecord) {
         let stored_status = record.state.hedging.status;
         if stored_status == HedgingStatus::Running {
-            // 重新启用资金不足停用的卡片即恢复；其他 stopTrade 原因仍按 Card 规则清除。
+            // 重新启用资金不足停用的卡片即恢复；其他 stopTrade 原因仍按卡片规则清除。
             self.runtime_hedgings
                 .card(id)
                 .await
@@ -760,7 +760,7 @@ fn validate_runtime_strategy(record: &HedgingRecord) -> Result<()> {
     }
     if !is_position_cycle_strategy(&h.strategy) {
         return Err(anyhow!(
-            "strategy {} is outside the Card execution scope",
+            "strategy {} is outside the card execution scope",
             h.strategy
         ));
     }
@@ -1047,6 +1047,7 @@ struct TickLogState {
     gate: Option<persistent_gate::PersistentGate>,
 }
 
+// execution-contract: hot-path-begin (Tick-to-place; checked by scripts/check-execution-contract.sh)
 impl HedgingStrategyWorker {
     fn log_tick_observation_after_unlock(
         &self,
@@ -1432,7 +1433,7 @@ impl HedgingStrategyWorker {
         #[allow(clippy::large_futures)]
         let result = self.evaluate_locked(record.clone()).await;
         let _ = self.locks.release(&lock).await;
-        // Card calculateFR returns before its alert branches when the 20ms FR calculation
+        // Return before alert evaluation when the 20ms FR calculation
         // throttle is active. Keep that outer gate around ratio alerts; all alert families also
         // share the pure helper's strict 10s warning interval.
         let evaluate_price_alerts = !matches!(
@@ -1564,7 +1565,7 @@ impl HedgingStrategyWorker {
     }
 
     /// The Tick path owns the combination lock only for this evaluation and always releases it.
-    /// Pending descriptors use Card timeout handling; no account imbalance schedules normal orders.
+    /// Pending descriptors use card timeout handling; no account imbalance schedules normal orders.
     #[allow(clippy::too_many_lines)]
     async fn evaluate_locked(&self, record: HedgingRecord) -> Result<HedgingTickObservation> {
         // An explicit close is owned by the independent reducer. In particular, do not retry
@@ -1773,7 +1774,7 @@ impl HedgingStrategyWorker {
         if let Some(mode) = rebalance {
             return self.execute_explicit_rebalance(context, mode).await;
         }
-        // Card status pauses ordinary calculations; account-risk reduction precedes that gate.
+        // Disabled or unstarted card status pauses ordinary calculations; account-risk reduction precedes that gate.
         let (_, force_reduce) = self.card_risk(&context).await;
         if !force_reduce
             && (context.record.state.hedging.status == HedgingStatus::Disabled
@@ -1878,10 +1879,8 @@ impl HedgingStrategyWorker {
             quantities,
             prices,
             order_prices: {
-                let bbo = target_action_bbo(
-                    &context.quotes,
-                    mode == arb_domain::CardRebalanceMode::Fill,
-                );
+                let bbo =
+                    target_action_bbo(&context.quotes, mode == arb_domain::CardRebalanceMode::Fill);
                 [bbo.long_price, bbo.short_price]
             },
             max_notional: Some(context.record.execution.max_order_notional),
@@ -2038,8 +2037,8 @@ impl HedgingStrategyWorker {
             }
             if position.key.account.venue != Venue::Hyperliquid {
                 let positions = self.accounts.positions(&position.key.account).await;
-                // Card FS reads the A future LIQ key with SHORT (v1.9.16 FS offset 4052);
-                // FF/FR use LONG for A. Preserve this observable source behavior.
+                // FS reads the leg A futures liquidation position under SHORT, whereas
+                // FF/FR use LONG for leg A.
                 let side = if index == 0
                     && PairMarketKind::from_market_type(context.short_actual.key.market_type)
                         == PairMarketKind::Contract
@@ -2852,7 +2851,7 @@ impl HedgingStrategyWorker {
         }
         let mut balance_limit: Option<Decimal> = None;
         if opening {
-            // Card checks the initial block, falls back to minimum, then applies cost correction.
+            // Check the initial block, fall back to minimum, then apply cost correction.
             // The no-borrow boundary also checks inventory for spot B sells.
             // Contract legs size against cached available margin at notional / leverage. A batch
             // the pooled margin cannot carry falls back to the minimum block; whether even that
@@ -4008,6 +4007,8 @@ fn gate_stale_account_opening(
     }
 }
 
+// execution-contract: hot-path-end
+
 /// `arbitern` 0.0.80 的 Threshold Monitor 是独立于 Strategist/Executor 的 5 秒全局循环。
 /// 一次迭代只创建一个受控 Future，不随行情 Tick 派生后台任务。
 struct ThresholdMonitor {
@@ -4043,7 +4044,7 @@ impl ThresholdMonitor {
                     () = shutdown.cancelled() => return,
                     () = &mut wait => break,
                     () = self.runtime_hedgings.notification_ready.notified() => {
-                        // Card batches later warnings through a 954ms timeout when the last
+                        // Batch later warnings through a 954ms timeout when the last
                         // actual send is at most 888ms old. Trading never waits for this timer.
                         if last_price_notification.is_some_and(|last| last.elapsed() <= std::time::Duration::from_millis(888))
                             && !wait_or_cancel(&shutdown, std::time::Duration::from_millis(954)).await { return; }
@@ -4054,7 +4055,7 @@ impl ThresholdMonitor {
                                 () = shutdown.cancelled() => return,
                                 result = self.notifications.send(messages) => result,
                             };
-                            if let Err(error) = result { tracing::warn!(%error, "Card price notification failed"); }
+                            if let Err(error) = result { tracing::warn!(%error, "card price notification failed"); }
                         }
                     }
                 }

@@ -1909,7 +1909,7 @@ fn default_max_order_notional() -> Decimal {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(clippy::struct_excessive_bools)] // Independent Card controls preserve their wire representation.
+#[allow(clippy::struct_excessive_bools)] // Independent card controls preserve their wire representation.
 pub(super) struct CreateHedgingRequest {
     #[serde(default)]
     pub(super) card_options: arb_domain::CardOptions,

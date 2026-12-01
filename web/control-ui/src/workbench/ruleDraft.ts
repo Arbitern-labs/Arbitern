@@ -339,7 +339,7 @@ export function validateDraft(d: RuleDraft, ctx: RuleContext, unit: SpreadUnit):
     else if (!up(lo, "th", thDir) || !up(lo, "amt", 1)) e.ladder = t("开仓档的价差与累计持仓都要逐档递增");
     else if (!up(lc, "th", -thDir as 1 | -1) || !up(lc, "amt", -1)) e.ladder = t("清仓档的价差与保留额都要逐档递减");
     else if (fin(d.max) && lo.some((x) => num(x.amt) > num(d.max))) e.ladder = t("开仓档的累计持仓不能超过规模上限");
-    // 与 Card 一致：只校验每侧自身顺序，不比较首个开仓档与首个清仓档；清仓档还受保留额约束，重合不会来回开平。
+    // 只校验每侧自身顺序，不比较首个开仓档与首个清仓档；清仓档还受保留额约束，重合不会来回开平。
   }
   return e;
 }

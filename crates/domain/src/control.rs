@@ -443,7 +443,7 @@ pub struct HedgingPage {
 }
 
 impl HedgingRecord {
-    /// Consume Card's one-shot adjustment only strictly after its timestamp. Zero fields are noops.
+    /// Consume the card's one-shot adjustment only strictly after its timestamp. Zero fields are noops.
     pub fn apply_card_adjustment(&mut self, now_ms: i64) -> bool {
         let Some(adjustment) = self.execution.card_options.adjustment.as_mut() else {
             return false;
@@ -594,7 +594,7 @@ pub struct HedgingExecutionSettings {
         with = "rust_decimal::serde::str"
     )]
     pub max_order_notional: Decimal,
-    /// Explicit per-leg leverage; omitted legacy values use Card's 1x default.
+    /// Explicit per-leg leverage; omitted legacy values default to 1x.
     #[serde(default = "default_leverage", with = "rust_decimal::serde::str_option")]
     pub long_leverage: Option<Decimal>,
     #[serde(default = "default_leverage", with = "rust_decimal::serde::str_option")]

@@ -123,9 +123,7 @@ mod tests {
             Some("pair-lock-busy")
         );
         assert_eq!(
-            gate_outcome(HedgingTickObservationKind::BatchIdle(
-                "card-book-freshness"
-            )),
+            gate_outcome(HedgingTickObservationKind::BatchIdle("card-book-freshness")),
             Some("card-book-freshness")
         );
         assert_eq!(

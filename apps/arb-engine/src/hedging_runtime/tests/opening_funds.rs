@@ -1769,7 +1769,7 @@ async fn legacy_strategies_cannot_submit_or_update_targets_even_when_imbalanced(
         assert!(
             error
                 .to_string()
-                .contains("outside the Card execution scope")
+                .contains("outside the card execution scope")
         );
         assert!(fixture.submissions().is_empty());
         assert_eq!(
