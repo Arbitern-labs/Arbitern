@@ -4,12 +4,10 @@
 //! 尚未验证的新账户与缺少权威身份的旧格式账户会执行一次发现；正常权限更新只发生在新增账户或
 //! 用户显式刷新时。它不管理产品 Supervisor 的持续运行，也不解析交易所协议。
 
-use crate::{
-    account_discovery::{discover_account_routes, rediscovered_account_markets},
-    runtime_support::now_rfc3339,
-};
+use crate::{runtime_support::now_rfc3339, venue_registry::venue_module};
 use anyhow::Result;
 use arb_engine_core::AccountRuntimeManager;
+use arb_engine_core::account_discovery::{discover_account_routes, rediscovered_account_markets};
 use arb_ports::AccountRepositoryPort;
 use std::sync::Arc;
 
@@ -27,7 +25,7 @@ pub(crate) async fn restore_persisted_accounts(
         if !stored.identity_verified {
             // 未验证记录和旧 schema 在启动时尝试一次发现；失败保留密文并显示诊断。
             let mut discovered_account = stored.account.clone();
-            match discover_account_routes(&mut discovered_account).await {
+            match discover_account_routes(venue_module, &mut discovered_account).await {
                 Ok(discovery) => {
                     // 首次成功发现后才允许重绑 AAD 和稳定 ID；沿用各 Venue 的初始启用语义。
                     discovered_account.enabled_markets = rediscovered_account_markets(

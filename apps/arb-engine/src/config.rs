@@ -7,11 +7,13 @@
 //! 启动网络任务；运行期 last-known-good 重载由 `dynamic_config` 负责。
 
 use anyhow::{Context, Result, bail};
+pub(crate) use arb_control_api::{FixedPairStrategyDescriptor, StrategyMarketDescriptor};
 #[cfg(test)]
 use arb_domain::market_pair;
 use arb_domain::{
     MarketChannel, MarketType, PairCatalogEntry, PairId, Subscription, Venue, market_pair_id,
 };
+pub(crate) use arb_engine_core::opportunity_runtime::RegisteredBboMarket;
 use arb_engine_core::{DEFAULT_SLIPPAGE_TICKS, PairStrategySpec};
 use serde::Deserialize;
 use std::{
@@ -40,15 +42,6 @@ struct MarketSubscription {
     channels: Vec<MarketChannel>,
 }
 
-/// 固定策略和控制面可安全引用的已注册 BBO 市场描述。
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct RegisteredBboMarket {
-    pub(crate) venue: Venue,
-    pub(crate) market_type: MarketType,
-    pub(crate) instrument: String,
-    pub(crate) pair_id: PairId,
-}
-
 /// 磁盘上的固定双腿机会配置；每个进程当前只装配这一组启动策略。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,21 +60,6 @@ struct StrategyMarket {
     instrument: String,
     #[serde(default = "default_slippage_ticks")]
     slippage_ticks: u32,
-}
-
-/// 提供给控制面展示的稳定策略描述，不暴露加载器内部结构。
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct FixedPairStrategyDescriptor {
-    pub(crate) opportunity_id: String,
-    pub(crate) first: StrategyMarketDescriptor,
-    pub(crate) second: StrategyMarketDescriptor,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct StrategyMarketDescriptor {
-    pub(crate) venue: Venue,
-    pub(crate) market_type: MarketType,
-    pub(crate) instrument: String,
 }
 
 const fn default_slippage_ticks() -> u32 {

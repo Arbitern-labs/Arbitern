@@ -5,7 +5,7 @@
 
 use arb_ports::venue_module::DiscoveryErrorKind;
 
-use crate::account_discovery::{AccountDiscoveryFailure, account_error_message};
+use arb_engine_core::account_discovery::{AccountDiscoveryFailure, account_error_message};
 
 use super::{
     AccountDataError, ApiError, HashSet, MarketType, StatusCode, Venue, supported_account_route,
@@ -65,6 +65,10 @@ impl From<AccountDiscoveryFailure> for ApiError {
     }
 }
 
-pub(super) fn map_account_discovery_error(venue: Venue, error: AccountDataError) -> ApiError {
-    AccountDiscoveryFailure::from(account_error_message(venue, error)).into()
+pub(super) fn map_account_discovery_error(
+    venue_module: super::VenueLookup,
+    venue: Venue,
+    error: AccountDataError,
+) -> ApiError {
+    AccountDiscoveryFailure::from(account_error_message(venue_module, venue, error)).into()
 }

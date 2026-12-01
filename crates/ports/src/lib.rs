@@ -54,3 +54,6 @@ pub use persistence::{
 };
 pub use spread_history::{SpreadHistoryError, SpreadHistoryPort};
 pub mod venue_module;
+
+mod control_market_query;
+pub use control_market_query::ControlMarketQuery;

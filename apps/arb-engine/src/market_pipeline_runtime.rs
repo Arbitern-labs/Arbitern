@@ -104,62 +104,6 @@ impl MarketPipelineManager {
         }
     }
 
-    pub(crate) async fn fetch_rest_snapshot(
-        &self,
-        subscription: &Subscription,
-    ) -> Result<(InstrumentMetadata, rust_decimal::Decimal)> {
-        let (adapter, _) = self.create_adapter((subscription.venue, subscription.market_type))?;
-        // This control-plane read neither acquires an active-pipeline lock nor starts producers.
-        tokio::select! {
-            () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
-            result = tokio::time::timeout(std::time::Duration::from_secs(10), adapter.fetch_rest_snapshot(subscription)) => {
-                result.context("REST snapshot timed out")?.map_err(|error| anyhow::anyhow!(error.to_string()))
-            }
-        }
-    }
-
-    pub(crate) async fn fetch_minute_candles(
-        &self,
-        subscription: &Subscription,
-        from_ns: i64,
-        to_ns: i64,
-    ) -> Result<Vec<KlinePoint>> {
-        let (adapter, _) = self.create_adapter((subscription.venue, subscription.market_type))?;
-        // A read-only history request owns only this future; cancellation never affects live feeds.
-        tokio::select! {
-            () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
-            result = tokio::time::timeout(std::time::Duration::from_secs(30), adapter.fetch_minute_candles(subscription, from_ns, to_ns)) => {
-                result.context("minute history timed out")?.map_err(|error| anyhow::anyhow!(error.to_string()))
-            }
-        }
-    }
-
-    /// Reads public premium-index or settled-funding history for a chart window.
-    /// `CrossEx` products reuse their native exchange contract, as funding quotes do.
-    pub(crate) async fn fetch_rate_history(
-        &self,
-        subscription: &Subscription,
-        kind: arb_ports::RateHistoryKind,
-        from_ns: i64,
-        to_ns: i64,
-    ) -> Result<Vec<arb_domain::HistoricalRatePoint>> {
-        let request = if subscription.venue == Venue::GateCrossEx {
-            self.cross_ex_routes
-                .native_subscription(subscription)
-                .ok_or_else(|| anyhow::Error::new(arb_ports::RateHistoryUnsupported(kind)))?
-        } else {
-            subscription.clone()
-        };
-        let (adapter, _) = self.create_adapter((request.venue, request.market_type))?;
-        // Same isolation as minute history: only this future owns the request.
-        tokio::select! {
-            () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
-            result = tokio::time::timeout(std::time::Duration::from_secs(30), adapter.fetch_rate_history(&request, kind, from_ns, to_ns)) => {
-                result.context("rate history timed out")?.map_err(anyhow::Error::from_boxed)
-            }
-        }
-    }
-
     /// 停机时先通知所有活动 Adapter，再逐条等待 Producer/Consumer 排空。
     pub(crate) async fn shutdown_all(&self) -> Result<()> {
         let pipelines = {
@@ -340,6 +284,65 @@ async fn start_pipeline(
         adapter_task,
         consumer_task,
     })
+}
+
+#[async_trait::async_trait]
+impl arb_ports::ControlMarketQuery for MarketPipelineManager {
+    async fn fetch_rest_snapshot(
+        &self,
+        subscription: &Subscription,
+    ) -> Result<(InstrumentMetadata, rust_decimal::Decimal)> {
+        let (adapter, _) = self.create_adapter((subscription.venue, subscription.market_type))?;
+        // This control-plane read neither acquires an active-pipeline lock nor starts producers.
+        tokio::select! {
+            () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(10), adapter.fetch_rest_snapshot(subscription)) => {
+                result.context("REST snapshot timed out")?.map_err(|error| anyhow::anyhow!(error.to_string()))
+            }
+        }
+    }
+
+    async fn fetch_minute_candles(
+        &self,
+        subscription: &Subscription,
+        from_ns: i64,
+        to_ns: i64,
+    ) -> Result<Vec<KlinePoint>> {
+        let (adapter, _) = self.create_adapter((subscription.venue, subscription.market_type))?;
+        // A read-only history request owns only this future; cancellation never affects live feeds.
+        tokio::select! {
+            () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(30), adapter.fetch_minute_candles(subscription, from_ns, to_ns)) => {
+                result.context("minute history timed out")?.map_err(|error| anyhow::anyhow!(error.to_string()))
+            }
+        }
+    }
+
+    /// Reads public premium-index or settled-funding history for a chart window.
+    /// `CrossEx` products reuse their native exchange contract, as funding quotes do.
+    async fn fetch_rate_history(
+        &self,
+        subscription: &Subscription,
+        kind: arb_ports::RateHistoryKind,
+        from_ns: i64,
+        to_ns: i64,
+    ) -> Result<Vec<arb_domain::HistoricalRatePoint>> {
+        let request = if subscription.venue == Venue::GateCrossEx {
+            self.cross_ex_routes
+                .native_subscription(subscription)
+                .ok_or_else(|| anyhow::Error::new(arb_ports::RateHistoryUnsupported(kind)))?
+        } else {
+            subscription.clone()
+        };
+        let (adapter, _) = self.create_adapter((request.venue, request.market_type))?;
+        // Same isolation as minute history: only this future owns the request.
+        tokio::select! {
+            () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(30), adapter.fetch_rate_history(&request, kind, from_ns, to_ns)) => {
+                result.context("rate history timed out")?.map_err(anyhow::Error::from_boxed)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

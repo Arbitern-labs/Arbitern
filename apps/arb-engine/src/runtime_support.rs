@@ -1,54 +1,7 @@
-//! 应用运行时共享的无业务状态基础工具。
-//!
-//! 本模块统一提供 Unix/RFC3339 时间转换、随机资源 ID，并复用 Engine 的 Unix 时钟和可取消等待，
-//! 避免各运行时复制溢出检查与重试规则。它不得持有任务或 Store，不得读取配置，也不得加入
-//! 任何策略、账户或交易所协议分支。
+//! 应用装配和生命周期代码使用的 Engine 时间、订单 ID 与可取消等待接口。
+//! 具体实现由 Engine 提供，本模块只集中导入，不持有任务或状态。
 
-use anyhow::{Context, Result};
+pub(crate) use arb_engine_core::runtime_support::now_rfc3339;
 pub(crate) use arb_engine_core::{
     execution_client_order_id, unix_timestamp_ms, unix_timestamp_ns, wait_or_cancel,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-
-/// 使用系统安全随机源生成 RFC 4122 UUID v4 形状的本地资源 ID。
-pub(crate) fn random_resource_id() -> Result<String> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).context("failed to generate control resource id")?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let encoded = hex::encode(bytes);
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &encoded[0..8],
-        &encoded[8..12],
-        &encoded[12..16],
-        &encoded[16..20],
-        &encoded[20..32]
-    ))
-}
-
-pub(crate) fn timestamp_ns_rfc3339(timestamp_ns: i64) -> Result<String> {
-    OffsetDateTime::from_unix_timestamp_nanos(i128::from(timestamp_ns))
-        .context("timestamp is out of range")?
-        .format(&Rfc3339)
-        .context("failed to format timestamp")
-}
-
-pub(crate) fn now_rfc3339() -> Result<String> {
-    timestamp_ns_rfc3339(unix_timestamp_ns()?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn generates_uuid_v4_shaped_ids() {
-        let first = random_resource_id().unwrap();
-        let second = random_resource_id().unwrap();
-        assert_ne!(first, second);
-        assert_eq!(first.len(), 36);
-        assert_eq!(&first[14..15], "4");
-        assert!(matches!(&first[19..20], "8" | "9" | "a" | "b"));
-    }
-}

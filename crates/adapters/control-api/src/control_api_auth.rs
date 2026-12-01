@@ -313,7 +313,11 @@ pub(super) fn parse_control_host(value: Option<&str>) -> Result<IpAddr> {
     Ok(host)
 }
 
-pub(crate) fn control_bind_address() -> Result<SocketAddr> {
+/// Resolves the configured control listener address.
+///
+/// # Errors
+/// Returns an error for invalid control listener settings.
+pub fn control_bind_address() -> Result<SocketAddr> {
     Ok(SocketAddr::new(control_host()?, CONTROL_PORT))
 }
 

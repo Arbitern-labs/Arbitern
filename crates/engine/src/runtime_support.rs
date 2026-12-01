@@ -1,9 +1,10 @@
-//! Worker 共用的 Unix 時鐘、可取消等待與失敗退避。
+//! 運行時共用的時間、資源 ID、可取消等待與失敗退避。
 //!
-//! 將系統時間、等待週期或取消訊號轉成 Worker 可用的結果，不持有任務、配置或業務狀態。
+//! 提供 Unix/RFC3339 時間、隨機資源 ID 和 Worker 退避，不持有任務、配置或業務狀態。
 
 use anyhow::{Context, Result};
 use std::time::{Duration, SystemTime};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio_util::sync::CancellationToken;
 
 const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -67,9 +68,57 @@ pub async fn wait_or_cancel(shutdown: &CancellationToken, delay: Duration) -> bo
     }
 }
 
+/// 使用系统安全随机源生成 RFC 4122 UUID v4 形状的本地资源 ID。
+///
+/// # Errors
+/// Returns an error when system randomness is unavailable.
+pub fn random_resource_id() -> Result<String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).context("failed to generate control resource id")?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let encoded = hex::encode(bytes);
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &encoded[0..8],
+        &encoded[8..12],
+        &encoded[12..16],
+        &encoded[16..20],
+        &encoded[20..32]
+    ))
+}
+
+/// Formats a Unix nanosecond timestamp for control-plane records.
+///
+/// # Errors
+/// Returns an error for timestamps outside the supported format range.
+pub fn timestamp_ns_rfc3339(timestamp_ns: i64) -> Result<String> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(timestamp_ns))
+        .context("timestamp is out of range")?
+        .format(&Rfc3339)
+        .context("failed to format timestamp")
+}
+
+/// Reads and formats the current Unix time.
+///
+/// # Errors
+/// Returns an error if the clock or timestamp is outside the supported range.
+pub fn now_rfc3339() -> Result<String> {
+    timestamp_ns_rfc3339(unix_timestamp_ns()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generates_uuid_v4_shaped_ids() {
+        let first = random_resource_id().unwrap();
+        let second = random_resource_id().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.len(), 36);
+        assert_eq!(&first[14..15], "4");
+        assert!(matches!(&first[19..20], "8" | "9" | "a" | "b"));
+    }
 
     #[test]
     fn arbitern_backoff_doubles_caps_and_resets() {

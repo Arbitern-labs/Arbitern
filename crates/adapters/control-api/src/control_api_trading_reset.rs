@@ -12,7 +12,7 @@ use axum::{
 };
 
 pub(super) async fn status(State(state): State<ControlApiState>) -> Json<ResetStatus> {
-    Json(state.reset_cleanup.trading_reset.status().await)
+    Json(state.reset_cleanup.status().await)
 }
 
 pub(super) async fn start(
@@ -52,10 +52,10 @@ pub(super) async fn mutation_guard(
     ) {
         return next.run(request).await;
     }
-    let _write = state.reset_cleanup.trading_reset.writes.lock().await;
+    let _write = state.reset_cleanup.lock_mutations().await;
     let path = request.uri().path();
-    let blocks_write = state.reset_cleanup.trading_reset.active().await
-        || state.reset_cleanup.trading_reset.incomplete().await
+    let blocks_write = state.reset_cleanup.active().await
+        || state.reset_cleanup.incomplete().await
             && (path.starts_with("/api/v1/hedgings")
                 || *request.method() == axum::http::Method::DELETE);
     if blocks_write

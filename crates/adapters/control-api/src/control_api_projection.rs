@@ -454,3 +454,24 @@ impl OpportunityLegView {
         }
     }
 }
+
+#[async_trait::async_trait]
+impl super::OpportunityObserver for ControlProjection {
+    async fn observe(
+        &self,
+        definition: PairDefinition,
+        state: watch::Receiver<PairStrategyState>,
+        shutdown: CancellationToken,
+    ) {
+        self.run(
+            ProjectionDescriptor::from_definition(&definition),
+            state,
+            shutdown,
+        )
+        .await;
+    }
+
+    async fn remove(&self, id: &str) {
+        self.remove_monitor(id).await;
+    }
+}

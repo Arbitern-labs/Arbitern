@@ -20,10 +20,6 @@ use crate::{
     architecture_contract::PIPELINES,
     clock_runtime::{RunningClockCalibration, start_clock_calibration},
     config::{FixedPairStrategyConfig, FixedPairStrategyDescriptor, MarketDataConfig},
-    control_api::{
-        ControlApiDependencies, RunningControlApi, control_bind_address,
-        restore_control_monitoring, start_control_api,
-    },
     diagnostic_journal::RunningDiagnosticJournal,
     dynamic_config::{MarketConfigSnapshot, RunningDynamicConfig, start_market_config_reloader},
     log_runtime,
@@ -36,6 +32,10 @@ use adapter_gate::CrossExRouteTable;
 use adapter_notification::NotificationHttpAdapter;
 use adapter_sqlite::{SqlitePersistenceAdapter, SqliteSpreadHistoryAdapter};
 use anyhow::{Context, Result};
+use arb_control_api::{
+    ControlApiDependencies, OpportunityFeedSource, RunningControlApi, control_bind_address,
+    restore_control_monitoring, start_control_api,
+};
 use arb_engine_core::hedging_runtime::HedgingRuntime;
 use arb_engine_core::{
     AccessTokenService, AccountMirror, AccountRuntimeManager, AccountRuntimeSystem,
@@ -696,17 +696,21 @@ async fn start_control_services(
     let dependencies = ControlApiDependencies {
         accounts: state.account_store.clone(),
         control_directory: state.account_store.control_directory().to_path_buf(),
-        verifier: Arc::clone(&state.account_verifier),
+        venue_module: crate::venue_registry::venue_module,
+        account_factory: state.account_verifier.clone(),
         account_runtimes: Arc::clone(&runtime.account_runtimes),
         tick_store: Arc::clone(&state.tick_store),
         market_changes: Arc::clone(&state.market_changes),
-        market_config: Arc::clone(&runtime.market_config_snapshot),
+        registered_markets: runtime.market_config_snapshot.clone(),
+        opportunity_source: OpportunityFeedSource::new(
+            "https://dexcex-moniter.akita.ninja/api/opportunities",
+        ),
         pair_catalog: Arc::clone(&state.pair_catalog),
         // 选品统计复用同一组目录 Adapter 工厂，按需读取，不随目录刷新周期拉取。
-        market_stats: Arc::new(crate::market_stats::MarketStatsService::new(
+        market_stats: Arc::new(arb_engine_core::market_stats::MarketStatsService::new(
             crate::venue_registry::pair_catalog_adapters(),
         )),
-        market_pipelines: Arc::clone(&markets.pipelines),
+        market_queries: markets.pipelines.clone(),
         subscriptions: markets.subscriptions.clone(),
         market_store: Arc::clone(&state.market_store),
         account_mirror: Arc::clone(&runtime.account_mirror),
@@ -795,7 +799,7 @@ async fn start_control_services(
         dependencies,
         monitoring,
         Arc::clone(&hedging),
-        Arc::clone(&reset_cleanup),
+        reset_cleanup.clone(),
         state.shutdown.clone(),
     )
     .await?;

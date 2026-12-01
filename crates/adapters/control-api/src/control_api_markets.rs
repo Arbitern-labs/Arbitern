@@ -55,7 +55,19 @@ pub(super) async fn list_halted_markets(
 pub(super) async fn list_registered_markets(
     State(state): State<ControlApiState>,
 ) -> Json<Vec<RegisteredMarketView>> {
-    Json(state.opportunities.market_views().await)
+    Json(
+        state
+            .registered_markets
+            .registered_bbo_markets()
+            .await
+            .into_iter()
+            .map(|market| RegisteredMarketView {
+                venue: market.venue,
+                market_type: market.market_type,
+                instrument: market.instrument,
+            })
+            .collect(),
+    )
 }
 
 pub(super) async fn search_catalog(
@@ -270,11 +282,7 @@ pub(super) async fn query_opportunities(
         .iter()
         .map(PairCatalogEntry::pair_id)
         .collect::<HashSet<_>>();
-    let snapshots = state
-        .opportunities
-        .tick_store
-        .market_snapshots(&pair_ids)
-        .await;
+    let snapshots = state.tick_store.market_snapshots(&pair_ids).await;
     let current_time_ns = unix_timestamp_ns().map_err(ApiError::internal)?;
     let wall_clock_ms = Decimal::from(current_time_ns / 1_000_000);
     let mut groups = Vec::new();
@@ -421,7 +429,7 @@ pub(super) async fn list_opportunity_metrics(
     let metrics = FormulaMetrics::parse(&expressions)
         .map_err(|error| ApiError::bad_request("invalid_formula", error.to_string()))?;
     let now_ns = unix_timestamp_ns().map_err(ApiError::internal)?;
-    let tick_store = &state.opportunities.tick_store;
+    let tick_store = &state.tick_store;
     let mut items = Vec::new();
     for opportunity in state.projection.bootstrap().await.opportunities {
         let snapshot = |leg: &super::control_projection::OpportunityLegView| {
@@ -468,8 +476,11 @@ pub(super) async fn create_opportunity(
             "机会请求格式无效，请检查两个市场和关键点阈值。",
         )
     })?;
-    let created = state.opportunities.create(request).await?;
-    Ok((StatusCode::CREATED, Json(created)))
+    let created = state.opportunities.create(request.into()).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(OpportunityDefinitionView::from(created)),
+    ))
 }
 
 pub(super) async fn update_opportunity(
@@ -485,7 +496,13 @@ pub(super) async fn update_opportunity(
             "监控更新格式无效，请检查两个市场和关键点阈值。",
         )
     })?;
-    Ok(Json(state.opportunities.update(&id, request).await?))
+    Ok(Json(
+        state
+            .opportunities
+            .update(&id, request.into())
+            .await?
+            .into(),
+    ))
 }
 
 pub(super) async fn delete_opportunity(
@@ -682,4 +699,37 @@ pub(super) struct OpportunityDefinitionView {
     pub(super) first: RegisteredMarketView,
     pub(super) second: RegisteredMarketView,
     pub(super) state: &'static str,
+}
+
+impl From<CreateOpportunityRequest> for arb_engine_core::opportunity_runtime::OpportunityRequest {
+    fn from(request: CreateOpportunityRequest) -> Self {
+        let leg = |market: CreateOpportunityLeg| arb_domain::PairDefinitionLeg {
+            venue: market.venue,
+            market_type: market.market_type,
+            instrument: market.instrument,
+            slippage_ticks: None,
+        };
+        Self {
+            first: leg(request.first),
+            second: leg(request.second),
+            key_spread_threshold_bps: request.key_spread_threshold_bps,
+            regression_ratio: request.regression_ratio,
+        }
+    }
+}
+
+impl From<arb_domain::PairDefinition> for OpportunityDefinitionView {
+    fn from(definition: arb_domain::PairDefinition) -> Self {
+        let leg = |market: arb_domain::PairDefinitionLeg| RegisteredMarketView {
+            venue: market.venue,
+            market_type: market.market_type,
+            instrument: market.instrument,
+        };
+        Self {
+            opportunity_id: definition.id,
+            first: leg(definition.first),
+            second: leg(definition.second),
+            state: "starting",
+        }
+    }
 }

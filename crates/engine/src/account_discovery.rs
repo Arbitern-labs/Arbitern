@@ -1,11 +1,11 @@
-//! 通过已注册的 `VenueModule` 发现账户身份、产品和钱包。
+//! 通过已注册的 `VenueModule` 发现账户身份、产品和钱包，并提供产品准入和钱包查询。
 //!
 //! 本模块统一处理发现超时、传输重试、身份回填及启用市场选择，供启动恢复和控制面使用。
 //! HTTP 响应、账户持久化与私有流生命周期由调用方负责。
 
 use std::{future::Future, time::Duration};
 
-use arb_domain::{AccountDiscovery, MarketType, Venue};
+use arb_domain::{AccountDiscovery, AccountWalletProfile, MarketType, Venue};
 use arb_ports::{
     AccountDataError,
     venue_module::{
@@ -14,14 +14,198 @@ use arb_ports::{
     },
 };
 
-use arb_ports::account_repository::NewAccount;
+use arb_ports::account_repository::{NewAccount, RuntimeAccount};
+use arb_ports::venue_module::AccountWalletEquityKind;
+use rust_decimal::Decimal;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum CredentialProfile {
+    /// 交易所只需要 API Key + Secret。
+    ApiKeySecret,
+    /// 交易所还要求独立的 passphrase。
+    ApiKeySecretPassphrase,
+    /// Hyperliquid 使用钱包私钥签名，并以地址/子账户标识请求。
+    Hyperliquid,
+    /// Aster 与 `arbitern` 一致只接收一个 EVM API Wallet 私钥。
+    Aster,
+    /// Kraken Spot/Futures 需要两组独立的 Key/Secret。
+    Kraken,
+}
+
+impl CredentialProfile {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKeySecret => "api_key_secret",
+            Self::ApiKeySecretPassphrase => "api_key_secret_passphrase",
+            Self::Hyperliquid => "hyperliquid",
+            Self::Aster => "aster",
+            Self::Kraken => "kraken",
+        }
+    }
+}
+
+/// 一个可被发现、验证并装配的产品级账户路由。
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct SupportedAccountRoute {
+    /// 外部交易所身份。
+    pub venue: Venue,
+    /// 该身份下允许使用的账户产品。
+    pub market_type: MarketType,
+    /// 保存/发现阶段应展示的凭据形状。
+    pub credential_profile: CredentialProfile,
+}
+
+macro_rules! route {
+    ($venue:expr, $market_type:expr, $credentials:expr) => {
+        SupportedAccountRoute {
+            venue: $venue,
+            market_type: $market_type,
+            credential_profile: $credentials,
+        }
+    };
+}
+
+// 该表逐项列出支持的账户 market 注册表；协议兼容别名不进入用户产品面。
+pub const SUPPORTED_ACCOUNT_ROUTES: [SupportedAccountRoute; 20] = [
+    route!(
+        Venue::Binance,
+        MarketType::Spot,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Binance,
+        MarketType::UsdmFutures,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Binance,
+        MarketType::Stock,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Okx,
+        MarketType::Spot,
+        CredentialProfile::ApiKeySecretPassphrase
+    ),
+    route!(
+        Venue::Okx,
+        MarketType::Swap,
+        CredentialProfile::ApiKeySecretPassphrase
+    ),
+    route!(
+        Venue::Bybit,
+        MarketType::Spot,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Bybit,
+        MarketType::Futures,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Bitget,
+        MarketType::Spot,
+        CredentialProfile::ApiKeySecretPassphrase
+    ),
+    route!(
+        Venue::Bitget,
+        MarketType::Futures,
+        CredentialProfile::ApiKeySecretPassphrase
+    ),
+    route!(
+        Venue::Gate,
+        MarketType::Spot,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Gate,
+        MarketType::Futures,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Gate,
+        MarketType::Stock,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Gate,
+        MarketType::CrossExFutures,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Gate,
+        MarketType::CrossExSpot,
+        CredentialProfile::ApiKeySecret
+    ),
+    route!(
+        Venue::Hyperliquid,
+        MarketType::Spot,
+        CredentialProfile::Hyperliquid
+    ),
+    route!(
+        Venue::Hyperliquid,
+        MarketType::Futures,
+        CredentialProfile::Hyperliquid
+    ),
+    route!(Venue::Aster, MarketType::Futures, CredentialProfile::Aster),
+    route!(Venue::Aster, MarketType::Spot, CredentialProfile::Aster),
+    route!(Venue::Kraken, MarketType::Spot, CredentialProfile::Kraken),
+    route!(
+        Venue::Kraken,
+        MarketType::Futures,
+        CredentialProfile::Kraken
+    ),
+];
+
+#[must_use]
+pub fn supported_account_route(
+    venue: Venue,
+    market_type: MarketType,
+) -> Option<SupportedAccountRoute> {
+    // 线性查表虽小但最容易审计，避免通过字符串拼接意外落到错误产品 Adapter。
+    SUPPORTED_ACCOUNT_ROUTES
+        .iter()
+        .copied()
+        .find(|route| route.venue == venue && route.market_type == market_type)
+}
+
+/// Uses the wallet family selected by the control API's discovered topology.
+///
+/// # Errors
+/// Returns a product or request error if wallet equity cannot be read.
+pub async fn wallet_equity(
+    venue_module: VenueLookup,
+    account: &RuntimeAccount,
+    wallet_profile: AccountWalletProfile,
+    kind: AccountWalletEquityKind,
+) -> Result<Decimal, AccountDataError> {
+    let module = venue_module(account.venue).ok_or_else(|| {
+        AccountDataError::InvalidRequest(format!(
+            "unsupported arbitern wallet equity route {:?}/{wallet_profile:?}/{kind:?}",
+            account.venue
+        ))
+    })?;
+    module
+        .wallet_equity(
+            &account
+                .secrets
+                .venue_credentials(module.credential_schema()),
+            &account.account_id,
+            wallet_profile,
+            kind,
+        )
+        .await
+}
 
 const ACCOUNT_VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
 // 两次退避计入同一个发现超时。
 const ACCOUNT_NETWORK_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_millis(250), Duration::from_millis(750)];
 
-pub(crate) enum AccountDiscoveryFailure {
+pub type VenueLookup = fn(Venue) -> Option<&'static dyn VenueModule>;
+
+pub enum AccountDiscoveryFailure {
     Timeout(Venue),
     Failed(DiscoveryErrorMessage),
 }
@@ -33,7 +217,8 @@ impl From<DiscoveryErrorMessage> for AccountDiscoveryFailure {
 }
 
 impl AccountDiscoveryFailure {
-    pub(crate) fn into_public_message(self) -> (&'static str, String) {
+    #[must_use]
+    pub fn into_public_message(self) -> (&'static str, String) {
         match self {
             Self::Timeout(venue) => (
                 "verification_timeout",
@@ -83,11 +268,19 @@ where
     request().await
 }
 
-pub(crate) async fn discover_account_routes(
+/// Discovers routes and updates the account identity from the response.
+///
+/// # Errors
+/// Returns a classified discovery error or a timeout.
+///
+/// # Panics
+/// Panics if the application has no registered module for the account venue.
+pub async fn discover_account_routes(
+    venue_module: VenueLookup,
     account: &mut NewAccount,
 ) -> Result<AccountDiscovery, AccountDiscoveryFailure> {
-    let module = crate::venue_registry::venue_module(account.venue)
-        .expect("every account venue must have a registry module");
+    let module =
+        venue_module(account.venue).expect("every account venue must have a registry module");
     discover_registered_routes(module, account).await
 }
 
@@ -133,11 +326,13 @@ async fn discover_registered_routes(
     }
 }
 
-pub(crate) fn account_error_message(
+#[must_use]
+pub fn account_error_message(
+    venue_module: VenueLookup,
     venue: Venue,
     error: AccountDataError,
 ) -> DiscoveryErrorMessage {
-    crate::venue_registry::venue_module(venue)
+    venue_module(venue)
         .and_then(|module| module.account_error_message(&error))
         .unwrap_or_else(|| generic_account_error(venue, error))
 }
@@ -201,7 +396,8 @@ fn initially_enabled_account_markets(
     }
 }
 
-pub(crate) fn rediscovered_account_markets(
+#[must_use]
+pub fn rediscovered_account_markets(
     venue: Venue,
     previous_exchange_id: &str,
     requested: Vec<MarketType>,
@@ -215,11 +411,19 @@ pub(crate) fn rediscovered_account_markets(
     }
 }
 
-pub(crate) async fn discover_creation_routes(
+/// Discovers the account identity and selects the initially enabled products.
+///
+/// # Errors
+/// Returns a classified discovery error or a timeout.
+///
+/// # Panics
+/// Panics if the application has no registered module for the account venue.
+pub async fn discover_creation_routes(
+    venue_module: VenueLookup,
     account: &mut NewAccount,
 ) -> Result<AccountDiscovery, AccountDiscoveryFailure> {
     let requested = account.enabled_markets.clone();
-    let discovery = discover_account_routes(account).await?;
+    let discovery = discover_account_routes(venue_module, account).await?;
     account.enabled_markets =
         initially_enabled_account_markets(account.venue, requested, &discovery.markets);
     Ok(discovery)

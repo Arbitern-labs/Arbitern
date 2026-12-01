@@ -571,11 +571,7 @@ pub(super) async fn hydrate_formula_leg(
             )
             .with_details(json!({"pair": request.pair}))
         })?;
-    let market = state
-        .opportunities
-        .tick_store
-        .market_snapshot(pair.pair_id())
-        .await;
+    let market = state.tick_store.market_snapshot(pair.pair_id()).await;
     let Some(account_id) = request.account.as_deref() else {
         return Ok(HydratedFormulaLeg {
             market,

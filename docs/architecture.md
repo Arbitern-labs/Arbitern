@@ -18,6 +18,10 @@ Private WS/REST ─→ AccountSupervisor ─→ AccountMirror ─→ Ledger/Epis
 
 Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴異步 I/O 或交易所。Ports 表達快照、私有流、歷史和執行能力。Engine 負責行情狀態、賬戶監督、策略數學、數量和方向、訂單身份及純內存收斂。Adapters 只處理外部協議、認證、簽名、原生單位和連接生命週期。Apps 負責裝配、配置、進程級取消和停機 join。
 
+## 控制面入站
+
+`arb-control-api` 提供 HTTP 路由、靜態 PWA、認證、WebSocket 和頁面投影。Apps 注入目前的 BBO 配置、固定的機會榜來源和重置服務，並沿用共享取消信號啓停。預覽、分鐘線和費率歷史通過 `ControlMarketQuery` 使用既有產品路由。Engine 的 `OpportunityRuntime` 通過現有控制狀態與訂閱端口恢復、建立和刪除動態監控，經 `OpportunityObserver` 提供 Worker 狀態。控制面在邊界將 Engine 的錯誤和監控定義映射爲 HTTP 回應。
+
 ## Venue 與產品構造
 
 應用的靜態 `venue_registry` 統一提供八所與 Gate CrossEx 的公開行情、私有帳戶、

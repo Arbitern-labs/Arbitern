@@ -328,6 +328,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-control-api"
+version = "0.1.0"
+dependencies = [
+ "adapter-hyperliquid",
+ "adapter-okx",
+ "adapter-sqlite",
+ "aes-gcm",
+ "anyhow",
+ "arb-domain",
+ "arb-engine-core",
+ "arb-ports",
+ "async-trait",
+ "axum",
+ "base32",
+ "base64",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hmac",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tower-http",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "arb-domain"
 version = "0.1.0"
 dependencies = [
@@ -354,29 +387,23 @@ dependencies = [
  "adapter-sqlite",
  "aes-gcm",
  "anyhow",
+ "arb-control-api",
  "arb-domain",
  "arb-engine-core",
  "arb-ports",
  "async-trait",
  "axum",
- "base32",
  "base64",
- "futures-util",
  "getrandom 0.3.4",
  "hex",
- "hmac",
  "reqwest",
  "rust_decimal",
  "rustls",
  "serde",
  "serde_json",
- "sha1 0.10.7",
  "sha2",
- "time",
  "tokio",
  "tokio-util",
- "tower",
- "tower-http",
  "tracing",
  "tracing-subscriber",
  "url",

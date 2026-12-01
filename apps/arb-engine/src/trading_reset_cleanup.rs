@@ -504,3 +504,30 @@ impl AccountCleanupMarketPort for CleanupMarkets {
 #[cfg(test)]
 #[path = "trading_reset_cleanup_tests.rs"]
 mod tests;
+
+#[async_trait]
+impl arb_control_api::TradingResetControl for TradingResetCleanup {
+    async fn status(&self) -> ResetStatus {
+        self.trading_reset.status().await
+    }
+
+    async fn start(self: Arc<Self>) -> Result<ResetStatus> {
+        Self::start(&self).await
+    }
+
+    async fn factory_reset(&self) -> Result<Option<ResetStatus>> {
+        Self::factory_reset(self).await
+    }
+
+    async fn lock_mutations(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.trading_reset.writes.lock().await
+    }
+
+    async fn active(&self) -> bool {
+        self.trading_reset.active().await
+    }
+
+    async fn incomplete(&self) -> bool {
+        self.trading_reset.incomplete().await
+    }
+}

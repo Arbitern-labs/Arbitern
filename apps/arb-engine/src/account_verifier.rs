@@ -1,172 +1,19 @@
-//! 通过 Venue 注册表装配账户、权益查询及执行端口。
+//! 通过 Venue 注册表装配账户运行时与执行端口。
 //!
 //! 先从 `MarketStore` 采集产品范围，再构造端口并等待产品初始化。Supervisor 拥有长期任务、
 //! 取消和 join；恢复端口不进入实时执行 Registry，协议鉴权与账户诊断由 Adapter 负责。
 
-use arb_domain::AccountWalletProfile;
 use arb_domain::{
     AccountInstrument, AccountInstrumentKey, AccountScope, AccountSnapshotRequest,
-    InstrumentMetadata, MarketType, ReferenceData, Venue,
+    InstrumentMetadata, ReferenceData,
 };
 use arb_engine_core::{AccountExecutionPorts, MarketStore};
 use arb_ports::account_repository::RuntimeAccount;
-pub(crate) use arb_ports::venue_module::AccountWalletEquityKind;
 use arb_ports::{
     AccountDataError, AccountPipelineFactory, AccountRuntimePorts,
     venue_module::{AccountFactoryContext, ExecutionContext, ExecutionPorts, ExecutionPurpose},
 };
-use rust_decimal::Decimal;
 use std::sync::Arc;
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum CredentialProfile {
-    /// 交易所只需要 API Key + Secret。
-    ApiKeySecret,
-    /// 交易所还要求独立的 passphrase。
-    ApiKeySecretPassphrase,
-    /// Hyperliquid 使用钱包私钥签名，并以地址/子账户标识请求。
-    Hyperliquid,
-    /// Aster 与 `arbitern` 一致只接收一个 EVM API Wallet 私钥。
-    Aster,
-    /// Kraken Spot/Futures 需要两组独立的 Key/Secret。
-    Kraken,
-}
-
-impl CredentialProfile {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::ApiKeySecret => "api_key_secret",
-            Self::ApiKeySecretPassphrase => "api_key_secret_passphrase",
-            Self::Hyperliquid => "hyperliquid",
-            Self::Aster => "aster",
-            Self::Kraken => "kraken",
-        }
-    }
-}
-
-/// 一个可被发现、验证并装配的产品级账户路由。
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) struct SupportedAccountRoute {
-    /// 外部交易所身份。
-    pub(crate) venue: Venue,
-    /// 该身份下允许使用的账户产品。
-    pub(crate) market_type: MarketType,
-    /// 保存/发现阶段应展示的凭据形状。
-    pub(crate) credential_profile: CredentialProfile,
-}
-
-macro_rules! route {
-    ($venue:expr, $market_type:expr, $credentials:expr) => {
-        SupportedAccountRoute {
-            venue: $venue,
-            market_type: $market_type,
-            credential_profile: $credentials,
-        }
-    };
-}
-
-// 该表逐项列出支持的账户 market 注册表；协议兼容别名不进入用户产品面。
-pub(crate) const SUPPORTED_ACCOUNT_ROUTES: [SupportedAccountRoute; 20] = [
-    route!(
-        Venue::Binance,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Binance,
-        MarketType::UsdmFutures,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Binance,
-        MarketType::Stock,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Okx,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecretPassphrase
-    ),
-    route!(
-        Venue::Okx,
-        MarketType::Swap,
-        CredentialProfile::ApiKeySecretPassphrase
-    ),
-    route!(
-        Venue::Bybit,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Bybit,
-        MarketType::Futures,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Bitget,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecretPassphrase
-    ),
-    route!(
-        Venue::Bitget,
-        MarketType::Futures,
-        CredentialProfile::ApiKeySecretPassphrase
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::Futures,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::Stock,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::CrossExFutures,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::CrossExSpot,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Hyperliquid,
-        MarketType::Spot,
-        CredentialProfile::Hyperliquid
-    ),
-    route!(
-        Venue::Hyperliquid,
-        MarketType::Futures,
-        CredentialProfile::Hyperliquid
-    ),
-    route!(Venue::Aster, MarketType::Futures, CredentialProfile::Aster),
-    route!(Venue::Aster, MarketType::Spot, CredentialProfile::Aster),
-    route!(Venue::Kraken, MarketType::Spot, CredentialProfile::Kraken),
-    route!(
-        Venue::Kraken,
-        MarketType::Futures,
-        CredentialProfile::Kraken
-    ),
-];
-
-pub(crate) fn supported_account_route(
-    venue: Venue,
-    market_type: MarketType,
-) -> Option<SupportedAccountRoute> {
-    // 线性查表虽小但最容易审计，避免通过字符串拼接意外落到错误产品 Adapter。
-    SUPPORTED_ACCOUNT_ROUTES
-        .iter()
-        .copied()
-        .find(|route| route.venue == venue && route.market_type == market_type)
-}
 
 /// 把账户身份、市场元数据和交易所 Adapter 组合起来的只读验证器。
 pub(crate) struct AccountVerifier {
@@ -177,31 +24,6 @@ impl AccountVerifier {
     /// 创建绑定 `MarketStore` 的验证器；后者提供产品级账户快照范围。
     pub(crate) const fn new(market_store: Arc<MarketStore>) -> Self {
         Self { market_store }
-    }
-
-    /// Uses the wallet family selected by the control API's discovered topology.
-    pub(crate) async fn wallet_equity(
-        &self,
-        account: &RuntimeAccount,
-        wallet_profile: AccountWalletProfile,
-        kind: AccountWalletEquityKind,
-    ) -> Result<Decimal, AccountDataError> {
-        let module = crate::venue_registry::venue_module(account.venue).ok_or_else(|| {
-            AccountDataError::InvalidRequest(format!(
-                "unsupported arbitern wallet equity route {:?}/{wallet_profile:?}/{kind:?}",
-                account.venue
-            ))
-        })?;
-        module
-            .wallet_equity(
-                &account
-                    .secrets
-                    .venue_credentials(module.credential_schema()),
-                &account.account_id,
-                wallet_profile,
-                kind,
-            )
-            .await
     }
 
     /// Builds and initializes the account-bound order product for the supervisor's exact scope.
@@ -400,7 +222,7 @@ fn unsupported<T>(account: &RuntimeAccount) -> Result<T, AccountDataError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::{InstrumentKind, RiskLimitSource};
+    use arb_domain::{AccountWalletProfile, InstrumentKind, MarketType, RiskLimitSource, Venue};
     use arb_ports::account_repository::{AccountSecrets, RuntimeAccount};
     use std::collections::HashSet;
 

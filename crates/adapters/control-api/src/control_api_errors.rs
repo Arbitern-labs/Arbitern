@@ -168,3 +168,52 @@ impl IntoResponse for ApiError {
         response
     }
 }
+
+impl From<super::OpportunityError> for ApiError {
+    fn from(error: super::OpportunityError) -> Self {
+        use super::OpportunityError;
+        match error {
+            OpportunityError::DuplicateLeg => {
+                Self::bad_request("duplicate_opportunity_leg", "机会的两个市场不能相同。")
+            }
+            OpportunityError::ConfiguredImmutable => Self::conflict(
+                "configured_opportunity_immutable",
+                "启动配置中的固定监控不能在线编辑，请修改 strategy.json 后重启。",
+            ),
+            OpportunityError::NotFound => {
+                Self::not_found("opportunity_not_found", "没有找到这个监控。")
+            }
+            OpportunityError::AlreadyDeleted => {
+                Self::not_found("opportunity_not_found", "这个监控已经删除。")
+            }
+            OpportunityError::Exists(id) => Self::conflict(
+                "opportunity_exists",
+                format!("保存的机会 {id} 与启动配置重名。"),
+            ),
+            OpportunityError::UnknownMarket => Self::bad_request(
+                "unknown_market",
+                "所选市场不在交易所币对目录中，请重新搜索。",
+            ),
+            OpportunityError::FirstMarketNotReady => {
+                Self::conflict("market_not_ready", "第一个市场尚未注册行情通知。")
+            }
+            OpportunityError::SecondMarketNotReady => {
+                Self::conflict("market_not_ready", "第二个市场尚未注册行情通知。")
+            }
+            OpportunityError::SubscriptionFailed(error) => Self::conflict(
+                "market_subscription_failed",
+                format!("无法启动所选市场行情：{error}"),
+            ),
+            OpportunityError::Invalid(message) => Self::bad_request(
+                "invalid_opportunity",
+                message.unwrap_or_else(|| "机会或策略定义无效。".to_owned()),
+            ),
+            OpportunityError::LegacyDisabled => Self::conflict(
+                "legacy_pair_strategy_disabled",
+                "旧版进入/退出阈值策略已停用，请使用 arbitern Strategy 与 Hedging。",
+            ),
+            OpportunityError::State(error) => map_control_state_error(error),
+            OpportunityError::Internal(error) => Self::internal(error),
+        }
+    }
+}

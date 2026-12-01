@@ -6,8 +6,28 @@ use super::{ApiError, Decimal, Json, StatusCode, normalized_decimal};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::OnceLock, time::Duration};
 
-/// 所有部署共用同一公开机会源，避免环境配置遗漏导致机会页不可用。
-const SOURCE_URL: &str = "https://dexcex-moniter.akita.ninja/api/opportunities";
+/// Upstream HTTP endpoint selected by the application.
+#[derive(Clone)]
+pub struct OpportunityFeedSource {
+    url: &'static str,
+}
+
+impl OpportunityFeedSource {
+    #[must_use]
+    pub const fn new(url: &'static str) -> Self {
+        Self { url }
+    }
+
+    async fn boards(&self) -> Result<(Value, Value), SourceUnavailable> {
+        let (price, funding) = tokio::join!(
+            fetch_board(self.url, "price"),
+            fetch_board(self.url, "funding")
+        );
+        // 价差榜是主数据。资金费榜失败时，只省略该榜的补充数据。
+        Ok((price?, funding.unwrap_or(Value::Null)))
+    }
+}
+
 /// 价差榜与资金费榜各取前 100 行；页面再按每页 25 条分页。
 const ROWS_PER_BOARD: u32 = 100;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,14 +63,16 @@ fn local_market_type(venue: &str, spot: bool) -> Option<(&'static str, &'static 
     }
 }
 
-pub(super) async fn get_opportunity_feed() -> Result<Json<Value>, ApiError> {
-    let (price, funding) = tokio::join!(
-        fetch_board(SOURCE_URL, "price"),
-        fetch_board(SOURCE_URL, "funding")
-    );
-    // 价差榜是主数据；资金费榜只补充 funding_rate，失败时降级而不是让整页不可用。
-    let price = price?;
-    let funding = funding.unwrap_or(Value::Null);
+pub(super) async fn get_opportunity_feed(
+    super::State(state): super::State<super::ControlApiState>,
+) -> Result<Json<Value>, ApiError> {
+    let (price, funding) = state.opportunity_source.boards().await.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "opportunity_source_unavailable",
+            "机会源暂时不可用。",
+        )
+    })?;
     Ok(Json(build_feed(&price, &funding)))
 }
 
@@ -64,14 +86,12 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
-async fn fetch_board(url: &str, mode: &str) -> Result<Value, ApiError> {
+struct SourceUnavailable;
+
+async fn fetch_board(url: &str, mode: &str) -> Result<Value, SourceUnavailable> {
     let unavailable = |reason: &str| {
         tracing::warn!(mode, reason, "opportunity source request failed");
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "opportunity_source_unavailable",
-            "机会源暂时不可用。",
-        )
+        SourceUnavailable
     };
     let response = client()
         .get(url)

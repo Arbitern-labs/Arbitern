@@ -5,17 +5,9 @@
 //! Hedging、币名映射、通知、日志与 Episode 操作全部通过服务或 Port 完成；这里不直接访问 `SQLite`
 //! 表、不解析交易所协议，也不向浏览器暴露内部 `watch`、Store 锁、凭据或 Adapter 私有载荷。
 
-use crate::{
-    account_verifier::{
-        AccountVerifier, AccountWalletEquityKind, SUPPORTED_ACCOUNT_ROUTES, supported_account_route,
-    },
-    auth::AuthService,
-    config::{FixedPairStrategyDescriptor, RegisteredBboMarket, StrategyMarketDescriptor},
-    dynamic_config::MarketConfigSnapshot,
-    market_pipeline_runtime::MarketPipelineManager,
-    runtime_support::{now_rfc3339, random_resource_id, timestamp_ns_rfc3339, unix_timestamp_ns},
-    trading_reset_cleanup::TradingResetCleanup,
-};
+mod auth;
+mod minute_candle_cache;
+
 use anyhow::{Context, Result};
 use arb_domain::{
     ALL_OPERATOR_LOG_LEVELS, AccessTokenView, AccountBalance, AccountOrderUpdate, AccountPosition,
@@ -29,12 +21,12 @@ use arb_domain::{
     MAX_FORMULA_PARAMS, MarketType, MetricDefinition, MetricDimension, Notification,
     NotificationConfig, NotificationUpdate, NotificationView, NumericFormula, OperatorLogCursor,
     OperatorLogLevel, OperatorLogPage, OperatorLogQuery, OperatorLogRecord, PairCatalogEntry,
-    PairDefinition, PairDefinitionKind, PairDefinitionLeg, PositionSide, ReferenceData,
-    SPREAD_HISTORY_RETENTION_NS, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, SpreadBboSnapshot,
-    SpreadDirection, SpreadHistoryLeg, SpreadHistoryOrientation, SpreadHistoryQuery,
-    SpreadHistorySource, SpreadKeyPointReason, StoredHedging, StrategyDefinition,
-    StrategyQuery as DomainStrategyQuery, StrategySource, ThresholdDefinition, TickType, TradeFill,
-    Venue, builtin_metrics, builtin_strategies, builtin_thresholds,
+    PairDefinition, PairDefinitionKind, PositionSide, ReferenceData, SPREAD_HISTORY_RETENTION_NS,
+    SPREAD_THRESHOLD_POSITION_STRATEGY_ID, SpreadBboSnapshot, SpreadDirection, SpreadHistoryLeg,
+    SpreadHistoryOrientation, SpreadHistoryQuery, SpreadHistorySource, SpreadKeyPointReason,
+    StoredHedging, StrategyDefinition, StrategyQuery as DomainStrategyQuery, StrategySource,
+    ThresholdDefinition, TickType, TradeFill, Venue, builtin_metrics, builtin_strategies,
+    builtin_thresholds,
 };
 use arb_engine_core::hedging_runtime::HedgingRuntime;
 use arb_engine_core::{
@@ -42,16 +34,29 @@ use arb_engine_core::{
     AccountRuntimeManager, AccountRuntimeSummary, AccountRuntimeView, ExchangeEventHub,
     FormulaLegInput, FormulaMetricValue, FormulaMetrics, FormulaRuntimeInput, LedgerService,
     MarketChangeHub, MarketKey, MarketStore, NotificationService, NotificationServiceError,
-    OpportunityFormulas, PairCatalogStore, PairStrategySpec, PairStrategyState, PairStrategyWorker,
-    PairTradeDirection, TickStore, arbitern_evaluation_error, build_formula_context,
+    OpportunityFormulas, PairCatalogStore, PairStrategyState, PairTradeDirection, TickStore,
+    arbitern_evaluation_error, build_formula_context,
 };
+use arb_engine_core::{
+    account_discovery::{SUPPORTED_ACCOUNT_ROUTES, VenueLookup, supported_account_route},
+    market_stats::MarketStatsService,
+    opportunity_runtime::{
+        OpportunityError, OpportunityObserver, OpportunityRuntime, RegisteredBboMarket,
+    },
+    runtime_support::{now_rfc3339, random_resource_id, timestamp_ns_rfc3339, unix_timestamp_ns},
+};
+use arb_ports::ControlMarketQuery;
+use arb_ports::venue_module::AccountWalletEquityKind;
 use arb_ports::{
-    AccountDataError, AccountRepositoryPort, AuthFailure, AuthPort, AuthenticatedSession,
-    ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort, LoginSession,
-    NotificationDeliveryError, NotificationStatePort, OperatorLogStatePort, OperatorStateError,
-    PersistedLedgerEvent, SpreadHistoryError, SpreadHistoryPort, SubscriptionCoordinator,
+    AccountDataError, AccountPipelineFactory, AccountRepositoryPort, AuthFailure, AuthPort,
+    AuthenticatedSession, ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort,
+    LoginSession, NotificationDeliveryError, NotificationStatePort, OperatorLogStatePort,
+    OperatorStateError, PersistedLedgerEvent, SpreadHistoryError, SpreadHistoryPort,
+    SubscriptionCoordinator,
     account_repository::{AccountSecrets, AccountVerificationStatus, AccountView, NewAccount},
 };
+use async_trait::async_trait;
+use auth::AuthService;
 use axum::{
     Extension, Json, Router,
     body::Body,
@@ -76,15 +81,12 @@ use std::{
     future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, RwLock, broadcast, watch},
+    sync::{RwLock, broadcast, watch},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -92,10 +94,6 @@ use tower_http::services::{ServeDir, ServeFile};
 
 #[path = "control_api_trading_reset.rs"]
 mod trading_reset_api;
-
-#[path = "control_api_opportunity_runtime.rs"]
-mod opportunity_runtime;
-use opportunity_runtime::OpportunityRuntime;
 
 #[path = "control_api_account_discovery_api.rs"]
 mod account_discovery_api;
@@ -164,10 +162,9 @@ mod markets_api;
 use markets_api::*;
 #[cfg(not(test))]
 use markets_api::{
-    CreateOpportunityLeg, CreateOpportunityRequest, OpportunityDefinitionView,
-    RegisteredMarketView, catalog_stats, create_opportunity, delete_opportunity,
-    list_halted_markets, list_market_routes, list_opportunity_metrics, list_registered_markets,
-    query_opportunities, search_catalog, search_markets, update_opportunity,
+    catalog_stats, create_opportunity, delete_opportunity, list_halted_markets, list_market_routes,
+    list_opportunity_metrics, list_registered_markets, query_opportunities, search_catalog,
+    search_markets, update_opportunity,
 };
 
 #[path = "control_api_opening_preview.rs"]
@@ -180,6 +177,7 @@ use leverage_api::get_leverage_limits;
 
 #[path = "control_api_opportunity_source.rs"]
 mod opportunity_source_api;
+pub use opportunity_source_api::OpportunityFeedSource;
 use opportunity_source_api::get_opportunity_feed;
 
 #[path = "control_api_minute_candles.rs"]
@@ -217,7 +215,7 @@ use accounts_api::{
 
 #[path = "control_api_auth.rs"]
 mod auth_api;
-pub(crate) use auth_api::control_bind_address;
+pub use auth_api::control_bind_address;
 #[cfg(test)]
 use auth_api::*;
 #[cfg(not(test))]
@@ -268,24 +266,59 @@ const CONTROL_EVENT_CAPACITY: usize = 256;
 const ACCOUNT_CREATE_WALLET_EQUITY_TIMEOUT: Duration = Duration::from_secs(5);
 const CONTROL_RECORD_LIMIT: u32 = 200;
 
+/// 提供给控制面展示的稳定策略描述，不暴露加载器内部结构。
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct FixedPairStrategyDescriptor {
+    pub opportunity_id: String,
+    pub first: StrategyMarketDescriptor,
+    pub second: StrategyMarketDescriptor,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct StrategyMarketDescriptor {
+    pub venue: Venue,
+    pub market_type: MarketType,
+    pub instrument: String,
+}
+
+/// Current registered BBO markets from the active application configuration.
+#[async_trait]
+pub trait RegisteredMarketSource: Send + Sync {
+    async fn registered_bbo_markets(&self) -> Vec<RegisteredBboMarket>;
+}
+
+/// Application-owned reset lifecycle and mutation admission.
+#[async_trait]
+pub trait TradingResetControl: Send + Sync {
+    async fn status(&self) -> arb_ports::trading_reset::ResetStatus;
+    async fn start(self: Arc<Self>) -> Result<arb_ports::trading_reset::ResetStatus>;
+    async fn factory_reset(&self) -> Result<Option<arb_ports::trading_reset::ResetStatus>>;
+    async fn lock_mutations(&self) -> tokio::sync::MutexGuard<'_, ()>;
+    async fn active(&self) -> bool;
+    async fn incomplete(&self) -> bool;
+}
+
 #[derive(Clone)]
 /// Handler 共享的只读/服务句柄集合；所有可变业务状态仍由各自的 Engine 服务串行化。
 struct ControlApiState {
-    reset_cleanup: Arc<TradingResetCleanup>,
+    reset_cleanup: Arc<dyn TradingResetControl>,
     auth: Arc<dyn AuthPort>,
     auth_required: bool,
     projection: Arc<ControlProjection>,
     accounts: Arc<dyn AccountRepositoryPort>,
-    verifier: Arc<AccountVerifier>,
+    venue_module: VenueLookup,
+    account_factory: Arc<dyn AccountPipelineFactory>,
     account_runtimes: Arc<AccountRuntimeManager>,
     account_mirror: Arc<AccountMirror>,
     account_execution: Arc<AccountExecutionRegistry>,
     opportunities: Arc<OpportunityRuntime>,
     pair_catalog: Arc<PairCatalogStore>,
-    market_stats: Arc<crate::market_stats::MarketStatsService>,
+    market_stats: Arc<MarketStatsService>,
+    registered_markets: Arc<dyn RegisteredMarketSource>,
+    opportunity_source: OpportunityFeedSource,
     minute_candles: Arc<crate::minute_candle_cache::MinuteCandleCache>,
     five_minute_candles: Arc<crate::minute_candle_cache::MinuteCandleCache>,
-    market_pipelines: Arc<MarketPipelineManager>,
+    market_queries: Arc<dyn ControlMarketQuery>,
     tick_store: Arc<TickStore>,
     market_store: Arc<MarketStore>,
     ledger: LedgerService,
@@ -302,42 +335,48 @@ struct ControlApiState {
 }
 
 /// 控制面启动后的生命周期句柄；共享取消后依次等待投影、HTTP 服务与监控投影。
-pub(crate) struct RunningControlApi {
-    pub(crate) address: SocketAddr,
+pub struct RunningControlApi {
+    pub address: SocketAddr,
     server_task: JoinHandle<Result<()>>,
     projection_task: Option<JoinHandle<()>>,
     opportunity_runtime: Arc<OpportunityRuntime>,
 }
 
 /// 应用入口注入的边界依赖。该结构只做装配，不持有额外的控制面业务缓存。
-pub(crate) struct ControlApiDependencies {
-    pub(crate) accounts: Arc<dyn AccountRepositoryPort>,
-    pub(crate) control_directory: PathBuf,
-    pub(crate) verifier: Arc<AccountVerifier>,
-    pub(crate) account_runtimes: Arc<AccountRuntimeManager>,
-    pub(crate) tick_store: Arc<TickStore>,
-    pub(crate) market_changes: Arc<MarketChangeHub>,
-    pub(crate) market_config: Arc<MarketConfigSnapshot>,
-    pub(crate) pair_catalog: Arc<PairCatalogStore>,
-    pub(crate) market_stats: Arc<crate::market_stats::MarketStatsService>,
-    pub(crate) market_pipelines: Arc<MarketPipelineManager>,
-    pub(crate) subscriptions: Arc<dyn SubscriptionCoordinator>,
-    pub(crate) market_store: Arc<MarketStore>,
-    pub(crate) account_mirror: Arc<AccountMirror>,
-    pub(crate) account_execution: Arc<AccountExecutionRegistry>,
-    pub(crate) ledger: LedgerService,
-    pub(crate) control_state: Arc<dyn ControlStatePort>,
-    pub(crate) episode_state: Arc<dyn EpisodeStatePort>,
-    pub(crate) notification_state: Arc<dyn NotificationStatePort>,
-    pub(crate) operator_logs: Arc<dyn OperatorLogStatePort>,
-    pub(crate) spread_history: Arc<dyn SpreadHistoryPort>,
-    pub(crate) notification_service: Arc<NotificationService>,
-    pub(crate) access_tokens: Arc<AccessTokenService>,
-    pub(crate) exchange_events: Arc<ExchangeEventHub>,
+pub struct ControlApiDependencies {
+    pub accounts: Arc<dyn AccountRepositoryPort>,
+    pub control_directory: PathBuf,
+    pub venue_module: VenueLookup,
+    pub account_factory: Arc<dyn AccountPipelineFactory>,
+    pub account_runtimes: Arc<AccountRuntimeManager>,
+    pub tick_store: Arc<TickStore>,
+    pub market_changes: Arc<MarketChangeHub>,
+    pub registered_markets: Arc<dyn RegisteredMarketSource>,
+    pub opportunity_source: OpportunityFeedSource,
+    pub pair_catalog: Arc<PairCatalogStore>,
+    pub market_stats: Arc<MarketStatsService>,
+    pub market_queries: Arc<dyn ControlMarketQuery>,
+    pub subscriptions: Arc<dyn SubscriptionCoordinator>,
+    pub market_store: Arc<MarketStore>,
+    pub account_mirror: Arc<AccountMirror>,
+    pub account_execution: Arc<AccountExecutionRegistry>,
+    pub ledger: LedgerService,
+    pub control_state: Arc<dyn ControlStatePort>,
+    pub episode_state: Arc<dyn EpisodeStatePort>,
+    pub notification_state: Arc<dyn NotificationStatePort>,
+    pub operator_logs: Arc<dyn OperatorLogStatePort>,
+    pub spread_history: Arc<dyn SpreadHistoryPort>,
+    pub notification_service: Arc<NotificationService>,
+    pub access_tokens: Arc<AccessTokenService>,
+    pub exchange_events: Arc<ExchangeEventHub>,
 }
 
 impl RunningControlApi {
-    pub(crate) async fn join(self) -> Result<()> {
+    /// Waits for the fixed projection, HTTP server and dynamic monitor tasks.
+    ///
+    /// # Errors
+    /// Returns an error if the fixed projection panics or the HTTP server fails.
+    pub async fn join(self) -> Result<()> {
         if let Some(projection_task) = self.projection_task {
             projection_task.await.context("固定监控投影任务异常退出")?;
         }
@@ -349,14 +388,17 @@ impl RunningControlApi {
     }
 }
 
-pub(crate) struct ControlApiMonitoring {
+pub struct ControlApiMonitoring {
     projection: Arc<ControlProjection>,
     opportunity_runtime: Arc<OpportunityRuntime>,
     projection_task: Option<JoinHandle<()>>,
 }
 
 /// Restore monitoring and start its projection before Apps start the trading workers.
-pub(crate) async fn restore_control_monitoring(
+///
+/// # Errors
+/// Returns an error if initial resource counts or saved monitoring definitions cannot be loaded.
+pub async fn restore_control_monitoring(
     descriptor: Option<FixedPairStrategyDescriptor>,
     strategy_state: Option<watch::Receiver<PairStrategyState>>,
     fixed_strategy_shutdown: CancellationToken,
@@ -386,10 +428,9 @@ pub(crate) async fn restore_control_monitoring(
         )
         .await;
     let opportunity_runtime = Arc::new(OpportunityRuntime::new(
-        Arc::clone(&projection),
+        projection.clone(),
         Arc::clone(&dependencies.tick_store),
         Arc::clone(&dependencies.market_changes),
-        Arc::clone(&dependencies.market_config),
         Arc::clone(&dependencies.pair_catalog),
         Arc::clone(&dependencies.subscriptions),
         initial_opportunity_id,
@@ -400,7 +441,7 @@ pub(crate) async fn restore_control_monitoring(
     opportunity_runtime
         .restore()
         .await
-        .map_err(|error| anyhow::anyhow!(error.message))?;
+        .map_err(|error| anyhow::anyhow!(ApiError::from(error).message))?;
     let projection_task = descriptor
         .zip(strategy_state)
         .map(|(descriptor, strategy_state)| {
@@ -424,11 +465,15 @@ pub(crate) async fn restore_control_monitoring(
     })
 }
 
-pub(crate) async fn start_control_api(
+/// Binds the control API and starts serving until the shared shutdown signal.
+///
+/// # Errors
+/// Returns an error if control settings cannot be loaded or the address cannot be bound.
+pub async fn start_control_api(
     dependencies: ControlApiDependencies,
     monitoring: ControlApiMonitoring,
     hedging_runtime: Arc<HedgingRuntime>,
-    reset_cleanup: Arc<TradingResetCleanup>,
+    reset_cleanup: Arc<dyn TradingResetControl>,
     shutdown: CancellationToken,
 ) -> Result<RunningControlApi> {
     // Apps 已完成后台恢复。这里加载 HTTP 设置、绑定端口，再随共享信号停止接收请求。
@@ -440,12 +485,15 @@ pub(crate) async fn start_control_api(
     let ControlApiDependencies {
         accounts,
         control_directory,
-        verifier,
+        venue_module,
+        account_factory,
         account_runtimes,
         tick_store,
         pair_catalog,
         market_stats,
-        market_pipelines,
+        registered_markets,
+        opportunity_source,
+        market_queries,
         market_store,
         account_mirror,
         account_execution,
@@ -472,20 +520,23 @@ pub(crate) async fn start_control_api(
         auth_required,
         projection,
         accounts,
-        verifier,
+        venue_module,
+        account_factory,
         account_runtimes,
         account_mirror,
         account_execution,
         opportunities: Arc::clone(&opportunity_runtime),
         pair_catalog,
         market_stats,
+        registered_markets,
+        opportunity_source,
         minute_candles: Arc::default(),
         five_minute_candles: Arc::new(
             crate::minute_candle_cache::MinuteCandleCache::with_max_chunks(
                 crate::minute_candle_cache::FIVE_MINUTE_MAX_CHUNKS,
             ),
         ),
-        market_pipelines,
+        market_queries,
         tick_store,
         market_store,
         ledger,

@@ -6,21 +6,16 @@
 //! 由 `application`、`dynamic_config` 与 `runtime_status` 承担。
 
 mod account_bootstrap;
-mod account_discovery;
 mod account_store;
 mod account_verifier;
 mod application;
 mod architecture_contract;
-mod auth;
 mod clock_runtime;
 mod config;
-mod control_api;
 mod diagnostic_journal;
 mod dynamic_config;
 mod log_runtime;
 mod market_pipeline_runtime;
-mod market_stats;
-mod minute_candle_cache;
 mod runtime_status;
 mod runtime_support;
 mod shutdown_signal;
