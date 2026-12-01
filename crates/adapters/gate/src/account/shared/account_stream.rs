@@ -706,21 +706,11 @@ mod tests {
     use super::*;
     use arb_domain::{AccountInstrument, AccountInstrumentKey, AccountScope};
     fn request() -> AccountSnapshotRequest {
-        AccountSnapshotRequest {
-            account: AccountScope {
-                venue: Venue::Gate,
-                account_id: "main".into(),
-            },
-            instruments: vec![AccountInstrument {
-                key: AccountInstrumentKey {
-                    market_type: MarketType::Futures,
-                    instrument: "BTC_USDT".into(),
-                },
-                base_asset: "BTC".into(),
-                quote_asset: "USDT".into(),
-                settle_asset: Some("USDT".into()),
-            }],
-        }
+        let mut request =
+            arb_adapter_testkit::account_snapshot_request(Venue::Gate, MarketType::Futures);
+        request.account.account_id = "main".into();
+        request.instruments[0].key.instrument = "BTC_USDT".into();
+        request
     }
 
     /// 没有受管币对的账户仍要同步余额：空品种列表不能让私有流反复被拒并重连。

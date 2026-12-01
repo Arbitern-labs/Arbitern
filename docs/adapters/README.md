@@ -218,6 +218,6 @@ OKX Spot 與 Cross Margin 都讀取 `GET /api/v5/market/ticker?instId=...`，每
 
 ## 註冊 Venue 與產品模塊
 
-以 Aster 爲例，實現 `VenueModule` 和各產品的 `ProductModule`，聲明憑據欄位及產品工廠能力，再把 Venue 模塊加入應用的 `venue_registry`。公開行情產品需要匹配的 `PIPELINES` 規格。對外可註冊的帳戶路由需要對應的私有帳戶及執行工廠，並繼續由 `SUPPORTED_ACCOUNT_ROUTES` 聲明。每個產品工廠建立自己的實例，應用持有運行期依賴和監督任務。
+八所與 Gate CrossEx 均走靜態註冊表。新增交易所時實現 `VenueModule` 和各產品的 `ProductModule`，聲明憑據欄位及產品工廠能力，再把 Venue 模塊加入應用的 `venue_registry`。公開行情產品需要匹配的 `PIPELINES` 規格。對外可註冊的帳戶路由需要對應的私有帳戶及執行工廠，並繼續由 `SUPPORTED_ACCOUNT_ROUTES` 聲明。每個產品工廠建立自己的實例，應用持有運行期依賴和監督任務。Venue 工廠提供交易對目錄、帳戶發現和錢包權益，並映射交易所特定的發現錯誤。帳戶存儲依照工廠聲明的憑據欄位傳值，原有 HTTP 和持久化欄位格式保持穩定。
 
 協議測試可用 `arb-adapter-testkit` 共享領域請求構造和協議斷言。脫敏載荷留在其所屬 Adapter。

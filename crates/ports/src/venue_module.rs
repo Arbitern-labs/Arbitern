@@ -4,7 +4,7 @@
 use crate::{
     AccountDataError, AccountEventStreamPort, AccountSnapshotPort, AdapterStatus,
     ExecutionHistoryPort, MarketDataAdapter, OrderExecutionPort, OrderPreparationPort,
-    OrderRecoveryPort,
+    OrderRecoveryPort, PairCatalogPort,
 };
 use arb_domain::{AccountDiscovery, AccountWalletProfile, InstrumentMetadata, MarketType, Venue};
 use async_trait::async_trait;
@@ -24,6 +24,47 @@ pub struct CredentialField {
 
 pub struct CredentialSchema {
     pub fields: &'static [CredentialField],
+}
+
+impl CredentialSchema {
+    const API_KEY: CredentialField = CredentialField {
+        name: "api_key",
+        secret: true,
+        optional: false,
+    };
+    const API_SECRET: CredentialField = CredentialField {
+        name: "api_secret",
+        secret: true,
+        optional: false,
+    };
+    const PASSPHRASE: CredentialField = CredentialField {
+        name: "passphrase",
+        secret: true,
+        optional: false,
+    };
+
+    pub const KEY_SECRET: Self = Self {
+        fields: &[Self::API_KEY, Self::API_SECRET],
+    };
+    pub const KEY_SECRET_PASSPHRASE: Self = Self {
+        fields: &[Self::API_KEY, Self::API_SECRET, Self::PASSPHRASE],
+    };
+    pub const TWO_KEY_PAIRS: Self = Self {
+        fields: &[
+            Self::API_KEY,
+            Self::API_SECRET,
+            CredentialField {
+                name: "futures_api_key",
+                secret: true,
+                optional: false,
+            },
+            CredentialField {
+                name: "futures_api_secret",
+                secret: true,
+                optional: false,
+            },
+        ],
+    };
 }
 
 #[derive(Default)]
@@ -133,20 +174,94 @@ impl ExecutionPorts {
     }
 }
 
+/// A discovery failure after authentication can still establish the account identity.
+#[derive(Debug)]
+pub enum DiscoveryError {
+    Account(AccountDataError),
+    Permission {
+        code: &'static str,
+        message: String,
+        exchange_account_id: String,
+    },
+}
+
+impl From<AccountDataError> for DiscoveryError {
+    fn from(error: AccountDataError) -> Self {
+        Self::Account(error)
+    }
+}
+
+pub enum DiscoveryErrorKind {
+    Unprocessable,
+    Unavailable,
+    Conflict,
+    Internal,
+}
+
+pub struct DiscoveryErrorMessage {
+    pub kind: DiscoveryErrorKind,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl DiscoveryErrorMessage {
+    #[must_use]
+    pub fn unprocessable(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind: DiscoveryErrorKind::Unprocessable,
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// Applies the shared discovery guidance for the historical receive-window rejection.
+    #[must_use]
+    pub fn clock_skew(venue_label: &str, error: &AccountDataError) -> Option<Self> {
+        match error {
+            AccountDataError::Rejected { code, message, .. } if code == "10002" => {
+                Some(Self::unprocessable(
+                    "exchange_clock_out_of_sync",
+                    format!(
+                        "{}账户初始化失败（10002）：交易所认为请求时间戳超出接收窗口。请先同步本机系统时间，再重试。交易所返回：{}",
+                        venue_label,
+                        safe_exchange_message(message)
+                    ),
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[async_trait]
 pub trait VenueModule: Send + Sync {
     fn venue(&self) -> Venue;
+    fn discovery_venue(&self) -> Venue {
+        self.venue()
+    }
+
     fn credential_schema(&self) -> &'static CredentialSchema;
+    fn pair_catalog(&self) -> Arc<dyn PairCatalogPort>;
+
+    /// Maps exchange-specific guidance shared by discovery and wallet queries.
+    fn account_error_message(&self, _error: &AccountDataError) -> Option<DiscoveryErrorMessage> {
+        None
+    }
+
+    /// Maps discovery-only diagnostics before applying shared account guidance.
+    fn discovery_error_message(&self, error: &AccountDataError) -> Option<DiscoveryErrorMessage> {
+        self.account_error_message(error)
+    }
+
     fn products(&self) -> &'static [&'static dyn ProductModule];
 
     /// # Errors
     ///
-    /// Returns the account data error from credential validation or discovery.
+    /// Returns a credential, transport or product-permission failure.
     async fn discover(
         &self,
         credentials: &VenueCredentials,
-        account_id_hint: &str,
-    ) -> Result<AccountDiscovery, AccountDataError>;
+    ) -> Result<AccountDiscovery, DiscoveryError>;
 
     /// # Errors
     ///
@@ -168,6 +283,18 @@ pub trait ProductModule: Send + Sync {
     fn capabilities(&self) -> ProductCapabilities;
     fn account_startup_without_public_metadata(&self) -> bool;
 
+    /// Validates metadata for account scoping, including subsequent scope checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the product cannot scope its account to the supplied metadata.
+    fn validate_account_metadata(
+        &self,
+        _metadata: &[InstrumentMetadata],
+    ) -> Result<(), AccountDataError> {
+        Ok(())
+    }
+
     fn market_data(&self, ctx: MarketDataContext) -> Option<Arc<dyn MarketDataAdapter>>;
 
     /// # Errors
@@ -187,4 +314,55 @@ pub trait ProductModule: Send + Sync {
         credentials: &VenueCredentials,
         ctx: ExecutionContext<'_>,
     ) -> Result<Option<ExecutionPorts>, AccountDataError>;
+}
+
+#[must_use]
+pub fn exchange_code(code: &str) -> &str {
+    if code.trim().is_empty() {
+        "无错误码"
+    } else {
+        code
+    }
+}
+
+#[must_use]
+pub fn safe_exchange_message(message: &str) -> String {
+    // 外部错误正文只用于辅助排障：去控制字符并限制长度，且不在这里拼接任何认证载荷。
+    message
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(240)
+        .collect()
+}
+
+#[must_use]
+pub fn transport_failure_reason(message: &str) -> &'static str {
+    // 只返回可行动的粗粒度网络类别，避免错误响应泄露代理地址、请求 URL 或响应正文。
+    let normalized = message.to_ascii_lowercase();
+    if normalized.contains("timed out") || normalized.contains("timeout") {
+        "连接超时"
+    } else if normalized.contains("connection reset")
+        || normalized.contains("connection closed")
+        || normalized.contains("broken pipe")
+    {
+        "连接被代理或上游重置"
+    } else if normalized.contains("invalid json")
+        || normalized.contains("decoding response")
+        || normalized.contains("response body")
+        || normalized.contains("body error")
+    {
+        "响应体被截断或不是交易所 JSON"
+    } else if normalized.contains("dns")
+        || normalized.contains("resolve")
+        || normalized.contains("name or service")
+    {
+        "DNS/Fake-IP 解析失败"
+    } else if normalized.contains("tls")
+        || normalized.contains("certificate")
+        || normalized.contains("handshake")
+    {
+        "TLS 握手失败"
+    } else {
+        "网络连接未完成"
+    }
 }

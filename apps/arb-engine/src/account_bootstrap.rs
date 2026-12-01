@@ -7,7 +7,6 @@
 use crate::{
     account_runtime::AccountRuntimeManager,
     account_store::AccountStore,
-    account_verifier::AccountVerifier,
     control_api::{rediscover_persisted_account, rediscovered_account_markets},
     runtime_support::now_rfc3339,
 };
@@ -16,7 +15,6 @@ use std::sync::Arc;
 
 pub(crate) async fn restore_persisted_accounts(
     accounts: &AccountStore,
-    verifier: &AccountVerifier,
     runtimes: &Arc<AccountRuntimeManager>,
 ) -> Result<()> {
     for mut stored in accounts.runtime_accounts().await? {
@@ -29,7 +27,7 @@ pub(crate) async fn restore_persisted_accounts(
         if !stored.identity_verified {
             // 未验证记录和旧 schema 在启动时尝试一次发现；失败保留密文并显示诊断。
             let mut discovered_account = stored.account.clone();
-            match rediscover_persisted_account(verifier, &mut discovered_account).await {
+            match rediscover_persisted_account(&mut discovered_account).await {
                 Ok(discovery) => {
                     // 首次成功发现后才允许重绑 AAD 和稳定 ID；沿用各 Venue 的初始启用语义。
                     discovered_account.enabled_markets = rediscovered_account_markets(

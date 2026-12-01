@@ -98,7 +98,7 @@ pub(super) async fn create_account_inner(
     validate_supported_account_routes(account.venue, &account.enabled_markets)?;
     // 先尝试发现真实身份和权限；失败只影响可用性，不再阻止用户保存凭据排障。
     let original_account = account.clone();
-    let discovery = match discover_creation_routes(&state.verifier, &mut account).await {
+    let discovery = match discover_creation_routes(&mut account).await {
         Ok(discovery) => discovery,
         Err(error) => return save_unverified_account(state, original_account, error).await,
     };
@@ -274,11 +274,10 @@ pub(crate) fn rediscovered_account_markets(
 }
 
 pub(super) async fn discover_creation_routes(
-    verifier: &AccountVerifier,
     account: &mut NewAccount,
 ) -> Result<AccountDiscovery, ApiError> {
     let requested = account.enabled_markets.clone();
-    let discovery = discover_account_routes(verifier, account).await?;
+    let discovery = discover_account_routes(account).await?;
     account.enabled_markets =
         initially_enabled_account_markets(account.venue, requested, &discovery.markets);
     Ok(discovery)
@@ -367,7 +366,7 @@ pub(super) async fn refresh_account_discovery_inner(
         .runtime_account(id)
         .await
         .map_err(|_| ApiError::not_found("account_not_found", "账户不存在。"))?;
-    let discovery = match discover_account_routes(&state.verifier, &mut runtime_account).await {
+    let discovery = match discover_account_routes(&mut runtime_account).await {
         Ok(discovery) => discovery,
         Err(error) => {
             if !had_runtime {
@@ -485,7 +484,7 @@ pub(super) async fn replace_arbitern_account_credential(
         )
     })?;
     let previous_exchange_id = candidate.exchange_account_id.clone();
-    let discovery = discover_account_routes(&state.verifier, &mut candidate).await?;
+    let discovery = discover_account_routes(&mut candidate).await?;
     if !previous_exchange_id.is_empty() && candidate.exchange_account_id != previous_exchange_id {
         return Err(ApiError::conflict(
             "account_identity_changed",

@@ -35,11 +35,8 @@ use crate::{
     runtime_status::{RunningPairStrategy, start_pair_strategy, wait_for_shutdown},
     subscription_registry::{MarketPipelineControl, SubscriptionRegistry},
 };
-use adapter_aster::AsterPairCatalogAdapter;
-use adapter_binance::BinancePairCatalogAdapter;
 use adapter_gate::CrossExRouteTable;
 use adapter_notification::NotificationHttpAdapter;
-use adapter_okx::OkxPairCatalogAdapter;
 use adapter_sqlite::{SqlitePersistenceAdapter, SqliteSpreadHistoryAdapter};
 use anyhow::{Context, Result};
 use arb_engine_core::{
@@ -47,7 +44,7 @@ use arb_engine_core::{
     ExchangeEventHub, LedgerService, MarketChangeHub, MarketIngestor, MarketStore,
     NotificationService, PairCatalogStore, RuntimeHedgingStore, TickStore,
 };
-use arb_ports::{AdapterStatus, PairCatalogPort, PairCatalogStatePort};
+use arb_ports::{AdapterStatus, PairCatalogStatePort};
 use std::{
     env,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
@@ -535,7 +532,7 @@ async fn start_market_services(
     let catalog_runtime = start_pair_catalog_refresh(
         &state.pair_catalog,
         &pair_catalog_state,
-        pair_catalog_adapters(),
+        crate::venue_registry::pair_catalog_adapters(),
         &state.shutdown,
     );
     let cross_ex_routing = start_cross_ex_routing(
@@ -585,12 +582,7 @@ async fn start_domain_services(
     let episode_runtime = EpisodeRuntime::start(settler, round_stop, state.shutdown.clone());
 
     // 本地账户必须重新发现权威身份后才能恢复产品运行时，不能继承上次进程的 Ready 状态。
-    account_bootstrap::restore_persisted_accounts(
-        &state.account_store,
-        &state.account_verifier,
-        &account_runtimes,
-    )
-    .await?;
+    account_bootstrap::restore_persisted_accounts(&state.account_store, &account_runtimes).await?;
 
     // 固定双腿监控是可选启动配置；`strategy.json = null` 时不创建 Worker 或行情 owner。
     let pair_strategy = match &config.strategy {
@@ -703,7 +695,7 @@ async fn start_control_services(
             pair_catalog: Arc::clone(&state.pair_catalog),
             // 选品统计复用同一组目录 Adapter 工厂，按需读取，不随目录刷新周期拉取。
             market_stats: Arc::new(crate::market_stats::MarketStatsService::new(
-                pair_catalog_adapters(),
+                crate::venue_registry::pair_catalog_adapters(),
             )),
             market_pipelines: Arc::clone(&markets.pipelines),
             subscriptions: Arc::clone(&markets.subscriptions),
@@ -848,21 +840,6 @@ fn config_paths() -> (PathBuf, PathBuf) {
         .next()
         .map_or_else(|| PathBuf::from("configs/strategy.json"), PathBuf::from);
     (market_config_path, strategy_config_path)
-}
-
-fn pair_catalog_adapters() -> Vec<Arc<dyn PairCatalogPort>> {
-    vec![
-        Arc::new(OkxPairCatalogAdapter::new()),
-        Arc::new(adapter_bybit::BybitPairCatalogAdapter::new()),
-        Arc::new(adapter_bitget::BitgetPairCatalogAdapter::new()),
-        Arc::new(adapter_gate::GatePairCatalogAdapter::new()),
-        Arc::new(adapter_gate::GateCrossExPairCatalogAdapter::new()),
-        Arc::new(adapter_hyperliquid::HyperliquidPairCatalogAdapter::new()),
-        Arc::new(adapter_kraken::KrakenPairCatalogAdapter::new()),
-        Arc::new(AsterPairCatalogAdapter::new()),
-        // Binance 目录响应体最大，排在普通目录之后，避免首刷阶段长期占用并发槽。
-        Arc::new(BinancePairCatalogAdapter::new()),
-    ]
 }
 
 fn configured_public_url() -> Result<Option<String>> {

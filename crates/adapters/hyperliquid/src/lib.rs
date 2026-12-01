@@ -20,3 +20,6 @@ pub use market_data::{
     spot::{HyperliquidSpotMarketDataAdapter, new as new_spot_market_data_adapter},
 };
 pub use shared::credentials::HyperliquidCredentials;
+
+mod venue_module;
+pub use venue_module::MODULE;

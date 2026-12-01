@@ -186,49 +186,43 @@ mod tests {
     use super::*;
     use crate::account_runtime::AccountRuntimeManager;
     use adapter_aster::{
-        AsterFuturesAccountAdapter, AsterFuturesMarketDataAdapter, AsterFuturesOrderAdapter,
-        AsterPairCatalogAdapter, AsterSpotAccountAdapter, AsterSpotMarketDataAdapter,
+        AsterFuturesAccountAdapter, AsterFuturesOrderAdapter, AsterSpotAccountAdapter,
         AsterSpotOrderAdapter,
     };
     use adapter_binance::{
-        BinanceCrossMarginAccountAdapter, BinanceCrossMarginMarketDataAdapter,
-        BinancePairCatalogAdapter, BinanceSpotAccountAdapter, BinanceSpotMarketDataAdapter,
-        BinanceSpotOrderAdapter, BinanceStockAccountAdapter, BinanceStockOrderAdapter,
-        BinanceUsdmFuturesAccountAdapter, BinanceUsdmFuturesMarketDataAdapter,
+        BinanceCrossMarginAccountAdapter, BinanceSpotAccountAdapter, BinanceSpotOrderAdapter,
+        BinanceStockAccountAdapter, BinanceStockOrderAdapter, BinanceUsdmFuturesAccountAdapter,
         BinanceUsdmFuturesOrderAdapter,
     };
     use adapter_bitget::{
-        BitgetFuturesAccountAdapter, BitgetFuturesOrderAdapter, BitgetPairCatalogAdapter,
-        BitgetSpotAccountAdapter, BitgetSpotOrderAdapter,
+        BitgetFuturesAccountAdapter, BitgetFuturesOrderAdapter, BitgetSpotAccountAdapter,
+        BitgetSpotOrderAdapter,
     };
     use adapter_bybit::{
         BybitCrossMarginAccountAdapter, BybitCrossMarginOrderAdapter, BybitFuturesAccountAdapter,
-        BybitFuturesOrderAdapter, BybitPairCatalogAdapter, BybitSpotAccountAdapter,
-        BybitSpotOrderAdapter,
+        BybitFuturesOrderAdapter, BybitSpotAccountAdapter, BybitSpotOrderAdapter,
     };
     use adapter_gate::{
         GateCrossExCrossMarginAccountAdapter, GateCrossExCrossMarginOrderAdapter,
         GateCrossExFuturesAccountAdapter, GateCrossExFuturesOrderAdapter,
-        GateCrossExPairCatalogAdapter, GateCrossExSpotAccountAdapter, GateCrossExSpotOrderAdapter,
-        GateCrossExSwapAccountAdapter, GateCrossExSwapOrderAdapter, GateCrossMarginAccountAdapter,
-        GateCrossMarginOrderAdapter, GateFuturesAccountAdapter, GateFuturesOrderAdapter,
-        GatePairCatalogAdapter, GateSpotAccountAdapter, GateSpotOrderAdapter,
-        GateStockOrderAdapter, GateSwapAccountAdapter, GateSwapOrderAdapter,
+        GateCrossExSpotAccountAdapter, GateCrossExSpotOrderAdapter, GateCrossExSwapAccountAdapter,
+        GateCrossExSwapOrderAdapter, GateCrossMarginAccountAdapter, GateCrossMarginOrderAdapter,
+        GateFuturesAccountAdapter, GateFuturesOrderAdapter, GateSpotAccountAdapter,
+        GateSpotOrderAdapter, GateStockOrderAdapter, GateSwapAccountAdapter, GateSwapOrderAdapter,
         GateUsdmFuturesAccountAdapter, GateUsdmFuturesOrderAdapter,
     };
     use adapter_hyperliquid::{
         HyperliquidFuturesAccountAdapter, HyperliquidFuturesOrderAdapter,
-        HyperliquidPairCatalogAdapter, HyperliquidSpotAccountAdapter, HyperliquidSpotOrderAdapter,
+        HyperliquidSpotAccountAdapter, HyperliquidSpotOrderAdapter,
     };
     use adapter_kraken::{
-        KrakenFuturesAccountAdapter, KrakenFuturesOrderAdapter, KrakenPairCatalogAdapter,
-        KrakenSpotAccountAdapter, KrakenSpotOrderAdapter,
+        KrakenFuturesAccountAdapter, KrakenFuturesOrderAdapter, KrakenSpotAccountAdapter,
+        KrakenSpotOrderAdapter,
     };
     use adapter_notification::NotificationHttpAdapter;
     use adapter_okx::{
-        OkxCrossMarginAccountAdapter, OkxCrossMarginOrderAdapter, OkxPairCatalogAdapter,
-        OkxSpotAccountAdapter, OkxSpotOrderAdapter, OkxSwapAccountAdapter,
-        OkxSwapMarketDataAdapter, OkxSwapOrderAdapter,
+        OkxCrossMarginAccountAdapter, OkxCrossMarginOrderAdapter, OkxSpotAccountAdapter,
+        OkxSpotOrderAdapter, OkxSwapAccountAdapter, OkxSwapOrderAdapter,
     };
     use adapter_sqlite::SqlitePersistenceAdapter;
     use arb_domain::{MarketFrame, TICK_TYPE_COUNT};
@@ -239,9 +233,8 @@ mod tests {
     use arb_ports::{
         AccessTokenStatePort, AccountCapabilityPort, AccountEventStreamPort, AccountSnapshotPort,
         ControlStatePort, EpisodeStatePort, ExecutionHistoryPort, ExecutionHistoryResolverPort,
-        MarginAccountPort, MarketDataAdapter, NotificationDeliveryPort, NotificationStatePort,
-        OperatorLogStatePort, OrderExecutionPort, OrderRecoveryPort, PairCatalogPort,
-        PairCatalogStatePort, PersistencePort,
+        MarginAccountPort, NotificationDeliveryPort, NotificationStatePort, OperatorLogStatePort,
+        OrderExecutionPort, OrderRecoveryPort, PairCatalogStatePort, PersistencePort,
     };
     use serde::Deserialize;
     use std::collections::HashSet;
@@ -309,116 +302,12 @@ mod tests {
     ));
 
     #[test]
-    fn runtime_adapter_identities_match_pipeline_specs() {
-        let (status_tx, _status_rx) = mpsc::channel(1);
-        assert_adapter_identity(
-            &OkxSwapMarketDataAdapter::new(status_tx.clone()),
-            &OKX_PIPELINE,
-        );
-        assert_adapter_identity(
-            &BinanceSpotMarketDataAdapter::new(status_tx.clone()),
-            &BINANCE_SPOT_PIPELINE,
-        );
-        assert_adapter_identity(
-            &BinanceCrossMarginMarketDataAdapter::new(status_tx.clone()),
-            &BINANCE_CROSS_MARGIN_PIPELINE,
-        );
-        assert_adapter_identity(
-            &BinanceUsdmFuturesMarketDataAdapter::new(status_tx.clone()),
-            &BINANCE_FUTURES_PIPELINE,
-        );
-        let (status_tx, _status_rx) = mpsc::channel(32);
-        assert_adapter_identity(
-            &adapter_okx::new_spot_market_data_adapter(status_tx.clone()),
-            &OKX_SPOT_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_okx::new_cross_margin_market_data_adapter(status_tx.clone()),
-            &OKX_CROSS_MARGIN_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_binance::new_stock_market_data_adapter(status_tx.clone()),
-            &BINANCE_STOCK_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_bybit::new_futures_market_data_adapter(status_tx.clone()),
-            &BYBIT_FUTURES_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_bybit::new_spot_market_data_adapter(status_tx.clone()),
-            &BYBIT_SPOT_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_bitget::new_futures_market_data_adapter(status_tx.clone()),
-            &BITGET_FUTURES_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_bitget::new_spot_market_data_adapter(status_tx.clone()),
-            &BITGET_SPOT_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_gate::new_futures_market_data_adapter(status_tx.clone()),
-            &GATE_FUTURES_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_gate::new_spot_market_data_adapter(status_tx.clone()),
-            &GATE_SPOT_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_gate::new_stock_market_data_adapter(status_tx.clone()),
-            &GATE_STOCK_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_gate::new_cross_ex_futures_market_data_adapter(status_tx.clone()),
-            &GATE_CROSSEX_FUTURES_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_gate::new_cross_ex_spot_market_data_adapter(status_tx.clone()),
-            &GATE_CROSSEX_SPOT_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_hyperliquid::new_futures_market_data_adapter(status_tx.clone()),
-            &HYPERLIQUID_FUTURES_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_hyperliquid::new_spot_market_data_adapter(status_tx.clone()),
-            &HYPERLIQUID_SPOT_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_kraken::new_futures_market_data_adapter(status_tx.clone()),
-            &KRAKEN_FUTURES_PIPELINE,
-        );
-        assert_adapter_identity(
-            &adapter_kraken::new_spot_market_data_adapter(status_tx),
-            &KRAKEN_SPOT_PIPELINE,
-        );
-        let (status_tx, _status_rx) = mpsc::channel(2);
-        assert_adapter_identity(
-            &AsterFuturesMarketDataAdapter::new(status_tx.clone()),
-            &ASTER_FUTURES_PIPELINE,
-        );
-        assert_adapter_identity(
-            &AsterSpotMarketDataAdapter::new(status_tx),
-            &ASTER_SPOT_PIPELINE,
-        );
-    }
-    #[test]
     fn pair_catalog_adapters_cover_every_runtime_venue() {
         fn assert_pair_catalog_state_adapter<T: PairCatalogStatePort>() {}
 
         assert_pair_catalog_state_adapter::<SqlitePersistenceAdapter>();
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let adapters: [Box<dyn PairCatalogPort>; 9] = [
-            Box::new(BinancePairCatalogAdapter::new()),
-            Box::new(OkxPairCatalogAdapter::new()),
-            Box::new(BybitPairCatalogAdapter::new()),
-            Box::new(BitgetPairCatalogAdapter::new()),
-            Box::new(GatePairCatalogAdapter::new()),
-            Box::new(GateCrossExPairCatalogAdapter::new()),
-            Box::new(HyperliquidPairCatalogAdapter::new()),
-            Box::new(KrakenPairCatalogAdapter::new()),
-            Box::new(AsterPairCatalogAdapter::new()),
-        ];
+        let adapters = crate::venue_registry::pair_catalog_adapters();
         let venues = adapters
             .iter()
             .map(|adapter| adapter.venue())
@@ -783,64 +672,21 @@ mod tests {
     #[test]
     #[ignore = "run manually via scripts/check-architecture.sh"]
     fn every_realtime_pipeline_exposes_exactly_one_consumer() {
-        let (status_tx, _status_rx) = mpsc::channel(1);
-        let adapters: Vec<Box<dyn MarketDataAdapter>> = vec![
-            Box::new(OkxSwapMarketDataAdapter::new(status_tx.clone())),
-            Box::new(BinanceSpotMarketDataAdapter::new(status_tx.clone())),
-            Box::new(BinanceCrossMarginMarketDataAdapter::new(status_tx.clone())),
-            Box::new(BinanceUsdmFuturesMarketDataAdapter::new(status_tx.clone())),
-            Box::new(adapter_okx::new_spot_market_data_adapter(status_tx.clone())),
-            Box::new(adapter_okx::new_cross_margin_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_binance::new_stock_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_bybit::new_futures_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_bybit::new_spot_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_bitget::new_futures_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_bitget::new_spot_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_gate::new_futures_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_gate::new_spot_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_gate::new_stock_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_gate::new_cross_ex_futures_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_gate::new_cross_ex_spot_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_hyperliquid::new_futures_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_hyperliquid::new_spot_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_kraken::new_futures_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(adapter_kraken::new_spot_market_data_adapter(
-                status_tx.clone(),
-            )),
-            Box::new(AsterFuturesMarketDataAdapter::new(status_tx.clone())),
-            Box::new(AsterSpotMarketDataAdapter::new(status_tx)),
-        ];
+        use arb_ports::venue_module::MarketDataContext;
 
-        assert_eq!(adapters.len(), PIPELINES.len());
-        for adapter in adapters {
+        let (status, _status_rx) = mpsc::channel(1);
+        let (_scan, scan) = tokio::sync::watch::channel(HashSet::new());
+        for spec in PIPELINES {
+            let product =
+                crate::venue_registry::product_module(spec.venue, spec.market_type).unwrap();
+            let adapter = product
+                .market_data(MarketDataContext {
+                    status: status.clone(),
+                    scan_instruments: (spec.venue == Venue::GateCrossEx).then(|| scan.clone()),
+                })
+                .unwrap();
+            assert_eq!(adapter.venue(), spec.venue);
+            assert_eq!(adapter.market_type(), spec.market_type);
             assert!(adapter.take_realtime_receiver().is_some());
             assert!(adapter.take_realtime_receiver().is_none());
         }
@@ -1065,10 +911,6 @@ mod tests {
     }
     fn parse_diagram() -> Diagram {
         serde_json::from_str(ARCHITECTURE_JSON).expect("architecture JSON must parse")
-    }
-    fn assert_adapter_identity(adapter: &impl MarketDataAdapter, pipeline: &PipelineSpec) {
-        assert_eq!(adapter.venue(), pipeline.venue);
-        assert_eq!(adapter.market_type(), pipeline.market_type);
     }
     fn card_text(diagram: &Diagram, title: &str) -> String {
         diagram

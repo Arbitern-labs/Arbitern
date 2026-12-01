@@ -24,3 +24,6 @@ pub use market_data::{
 };
 
 pub use shared::private::BybitCredentials;
+
+mod venue_module;
+pub use venue_module::MODULE;

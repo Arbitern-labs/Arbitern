@@ -99,11 +99,22 @@ pub(crate) struct AccountSecrets {
 }
 
 impl AccountSecrets {
-    pub(crate) fn aster_venue_credentials(&self) -> arb_ports::venue_module::VenueCredentials {
-        arb_ports::venue_module::VenueCredentials::new([(
-            "api_private_key",
-            self.api_secret.clone(),
-        )])
+    pub(crate) fn venue_credentials(
+        &self,
+        schema: &arb_ports::venue_module::CredentialSchema,
+    ) -> arb_ports::venue_module::VenueCredentials {
+        arb_ports::venue_module::VenueCredentials::new(schema.fields.iter().filter_map(|field| {
+            let value = match field.name {
+                "api_key" => Some(self.api_key.as_str()),
+                "api_secret" | "api_private_key" => Some(self.api_secret.as_str()),
+                "subaccount" => Some(self.api_key.as_str()).filter(|value| !value.is_empty()),
+                "passphrase" => self.passphrase.as_deref(),
+                "futures_api_key" => self.futures_api_key.as_deref(),
+                "futures_api_secret" => self.futures_api_secret.as_deref(),
+                _ => None,
+            };
+            value.map(|value| (field.name, value.to_owned()))
+        }))
     }
 
     /// 校验凭据长度和 Venue 特定必填项，不判断密钥格式或进行网络验证。

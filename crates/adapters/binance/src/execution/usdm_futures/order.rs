@@ -812,23 +812,17 @@ impl BinanceUsdmFuturesOrderAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::{ClientOrderId, OrderSide, PositionSide, TimeInForce};
+    use arb_domain::{OrderSide, PositionSide, TimeInForce};
 
     fn order(market_type: MarketType) -> SubmitOrder {
-        SubmitOrder {
-            order_type: arb_domain::OrderType::Limit,
-            quote_quantity: None,
-            venue: Venue::Binance,
+        let mut order = arb_adapter_testkit::submit_order_with_client_order_id(
+            Venue::Binance,
             market_type,
-            instrument: "BTCUSDT".into(),
-            side: OrderSide::Buy,
-            position_side: PositionSide::Long,
-            quantity: Decimal::ONE,
-            limit_price: Decimal::new(100, 0),
-            time_in_force: TimeInForce::Gtc,
-            reduce_only: false,
-            client_order_id: ClientOrderId::new("arb-1").unwrap(),
-        }
+            "arb-1",
+        );
+        order.position_side = PositionSide::Long;
+        order.time_in_force = TimeInForce::Gtc;
+        order
     }
 
     #[test]

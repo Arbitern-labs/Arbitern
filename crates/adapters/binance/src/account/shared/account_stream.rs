@@ -978,7 +978,7 @@ fn millis_to_nanos(value: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::{AccountInstrument, AccountInstrumentKey, AccountScope, Venue};
+    use arb_domain::Venue;
 
     const SPOT_PROFILE: BinancePrivateProfile = BinancePrivateProfile {
         kind: BinancePrivateKind::Spot,
@@ -1010,21 +1010,10 @@ mod tests {
     };
 
     fn request(market_type: MarketType) -> AccountSnapshotRequest {
-        AccountSnapshotRequest {
-            account: AccountScope {
-                venue: Venue::Binance,
-                account_id: "fixture-account".into(),
-            },
-            instruments: vec![AccountInstrument {
-                key: AccountInstrumentKey {
-                    market_type,
-                    instrument: "BTCUSDT".into(),
-                },
-                base_asset: "BTC".into(),
-                quote_asset: "USDT".into(),
-                settle_asset: Some("USDT".into()),
-            }],
-        }
+        let mut request =
+            arb_adapter_testkit::account_snapshot_request(Venue::Binance, market_type);
+        request.account.account_id = "fixture-account".into();
+        request
     }
 
     #[test]

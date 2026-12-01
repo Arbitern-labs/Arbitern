@@ -193,24 +193,15 @@ fn map_order_error(error: OrderExecutionError) -> AccountDataError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::{AccountInstrument, AccountInstrumentKey, AccountScope, Venue};
+    use arb_domain::Venue;
 
     fn request(market_type: MarketType) -> AccountSnapshotRequest {
-        AccountSnapshotRequest {
-            account: AccountScope {
-                venue: Venue::Binance,
-                account_id: "main".into(),
-            },
-            instruments: vec![AccountInstrument {
-                key: AccountInstrumentKey {
-                    market_type,
-                    instrument: "AAPL".into(),
-                },
-                base_asset: "AAPL".into(),
-                quote_asset: "USDT".into(),
-                settle_asset: Some("USDT".into()),
-            }],
-        }
+        let mut request =
+            arb_adapter_testkit::account_snapshot_request(Venue::Binance, market_type);
+        request.account.account_id = "main".into();
+        request.instruments[0].key.instrument = "AAPL".into();
+        request.instruments[0].base_asset = "AAPL".into();
+        request
     }
 
     #[test]

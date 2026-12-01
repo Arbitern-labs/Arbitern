@@ -347,24 +347,17 @@ fn unix_millis() -> Result<u64, BitgetPrivateRestError> {
 mod tests {
     use super::*;
     use arb_adapter_testkit::{assert_header_present, assert_header_value, install_tls_provider};
-    use arb_domain::{ClientOrderId, MarketType, OrderSide, PositionSide, TimeInForce, Venue};
+    use arb_domain::{MarketType, Venue};
     use rust_decimal::Decimal;
 
     fn test_order(client_order_id: &str) -> SubmitOrder {
-        SubmitOrder {
-            order_type: arb_domain::OrderType::Limit,
-            quote_quantity: None,
-            venue: Venue::Bitget,
-            market_type: MarketType::Spot,
-            instrument: "BTCUSDT".into(),
-            side: OrderSide::Buy,
-            position_side: PositionSide::OneWay,
-            quantity: Decimal::ONE,
-            limit_price: Decimal::ONE,
-            time_in_force: TimeInForce::Ioc,
-            reduce_only: false,
-            client_order_id: ClientOrderId::new(client_order_id).unwrap(),
-        }
+        let mut order = arb_adapter_testkit::submit_order_with_client_order_id(
+            Venue::Bitget,
+            MarketType::Spot,
+            client_order_id,
+        );
+        order.limit_price = Decimal::ONE;
+        order
     }
 
     fn test_locator(order: &SubmitOrder) -> OrderLocator {

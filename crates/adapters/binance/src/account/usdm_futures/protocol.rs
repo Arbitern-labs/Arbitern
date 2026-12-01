@@ -470,9 +470,7 @@ fn required_u64(row: &Value, field: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::{
-        AccountInstrumentKey, AccountScope, MarketType, OrderSide, PositionKey, Venue,
-    };
+    use arb_domain::{MarketType, OrderSide, PositionKey, Venue};
 
     #[test]
     fn native_available_margin_preserves_currency_and_unknown_pm_values() {
@@ -496,21 +494,10 @@ mod tests {
     }
 
     fn request() -> AccountSnapshotRequest {
-        AccountSnapshotRequest {
-            account: AccountScope {
-                venue: Venue::Binance,
-                account_id: "test".into(),
-            },
-            instruments: vec![AccountInstrument {
-                key: AccountInstrumentKey {
-                    market_type: MarketType::UsdmFutures,
-                    instrument: "BTCUSDT".into(),
-                },
-                base_asset: "BTC".into(),
-                quote_asset: "USDT".into(),
-                settle_asset: Some("USDT".into()),
-            }],
-        }
+        let mut request =
+            arb_adapter_testkit::account_snapshot_request(Venue::Binance, MarketType::UsdmFutures);
+        request.account.account_id = "test".into();
+        request
     }
 
     fn position(side: PositionSide) -> AccountPosition {
