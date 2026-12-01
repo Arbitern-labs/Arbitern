@@ -17,7 +17,6 @@ import { Plus } from "@phosphor-icons/react/dist/csr/Plus";
 import { Robot } from "@phosphor-icons/react/dist/csr/Robot";
 import { ShieldCheck } from "@phosphor-icons/react/dist/csr/ShieldCheck";
 import { TerminalWindow } from "@phosphor-icons/react/dist/csr/TerminalWindow";
-import { UploadSimple } from "@phosphor-icons/react/dist/csr/UploadSimple";
 import { UserCirclePlus } from "@phosphor-icons/react/dist/csr/UserCirclePlus";
 import { XCircle } from "@phosphor-icons/react/dist/csr/XCircle";
 import {
@@ -93,7 +92,6 @@ import {
   WatchedOpportunityList,
   WatchedOpportunityDetail,
   EpisodeAdjustments,
-  AstroImportComposer,
   HedgingComposer,
   HedgingList as ArbiternHedgingList,
   type HedgingComposerPrefill,
@@ -3390,7 +3388,6 @@ export default function App() {
   const [episodeScope, setEpisodeScope] = useState<{ id: string; name: string } | null>(null);
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
   const [composer, setComposer] = useState<"opportunity" | "hedging" | null>(null);
-  const [astroImportOpen, setAstroImportOpen] = useState(false);
   const [editingOpportunity, setEditingOpportunity] = useState<OpportunityView | null>(null);
   const [hedgingPrefill, setHedgingPrefill] = useState<HedgingComposerPrefill | null>(null);
   const [selectedSetting, setSelectedSetting] = useState<SettingId | null>(null);
@@ -3492,7 +3489,7 @@ export default function App() {
         >
           {activeSection === "trading" ? (
             <>
-              <PanelHeader title={t("交易策略")} secondaryAction={{ label: t("导入策略"), icon: <UploadSimple size={16} weight="bold" />, onClick: () => setAstroImportOpen(true) }} action={{ label: t("添加策略"), onClick: () => {
+              <PanelHeader title={t("交易策略")} action={{ label: t("添加策略"), onClick: () => {
                 setHedgingPrefill(null);
                 setComposer("hedging");
               } }} />
@@ -3589,13 +3586,6 @@ export default function App() {
         />
       </WorkspaceModal>
 
-      <WorkspaceModal open={astroImportOpen} size="strategy-form" label={t("导入策略")}
-        onClose={() => setAstroImportOpen(false)}>
-        <AstroImportComposer
-          onClose={() => setAstroImportOpen(false)}
-          onCreated={() => undefined}
-        />
-      </WorkspaceModal>
 
       <Button ref={debugButtonRef} className="debug-corner-trigger" variant="ghost"
         size="icon-sm" type="button" aria-label={t("打开 Store 调试")}

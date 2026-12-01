@@ -1266,7 +1266,7 @@ export const en: Readonly<Record<string, string>> = {
   "账户已更新，但诊断视图尚未就绪，请刷新重试。": "Account updated, but the diagnostics view is not ready yet; please refresh and retry.",
   "账户市场不属于系统支持的产品矩阵：{0}/{1}": "Account market is not in the supported product matrix: {0}/{1}",
   "Episode 不存在。": "Episode not found.",
-  // astroImport.ts
+  // (strategy text parsing)
   "{0} 必须是{1}十进制数。": "{0} must be a {1}decimal number.",
   "大于 0 的": "positive ",
   "有效的": "valid ",

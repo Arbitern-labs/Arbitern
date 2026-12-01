@@ -2736,172 +2736,6 @@ async function assertStrategyPairIdentityWorkflow(page, state) {
   assert.equal(state.hedgings.find((item) => item.hedging.id === record.hedging.id).name, "CL - XAU");
 }
 
-async function assertAstroImportWorkflow(page, state) {
-  const originalCount = MARKETS.length;
-  const originalAccountCount = ACCOUNTS.length;
-  const writes = state.mutations.length;
-  const sample = { type: "FR", name: "SKHYNIX-SKHY", buyEx: "binance", sellEx: "binance",
-    openPosition: 7.293558149589278, closePosition: 7.414018284719199, regressionValue: 10000000,
-    positionValueRatio: 2,
-    maxTradeUSDT: 500, minNotional: 50, maxNotional: 100, leverage: 2, rateMultiply: "M",
-    startTime: 0, status: false, disableClose: false, disableOpen: false, boostMode: true, slowMode: false,
-    preventAutoDelete: false,
-    priceAlert: null, adjustParams: null,
-    stopLoss: "", aMaxPos: 0, bMaxPos: 0 };
-  const native = (base) => ({ ...market("binance", "usdm_futures", `${base}USDT`, base), base_asset: base });
-  // A prefix match must never win over the exact B asset, even across catalog pages.
-  MARKETS.push(native("SKHYNIX"), ...Array.from({ length: 80 }, (_, i) => native(`SKHYNOISE${i}`)), native("SKHY"));
-  try {
-    await page.getByRole("button", { name: "添加策略", exact: true }).click();
-    const form = page.locator(".config-form--creator");
-    assert.equal(await form.locator(".astro-import").count(), 0, "JSON import is no longer inside Add Strategy");
-    const fullToDisableOpen = form.locator("input[name=full_to_disable_open]");
-    assert.equal(await fullToDisableOpen.count(), 1, "normal strategy forms expose the full-position open control");
-    assert.equal(await fullToDisableOpen.isChecked(), false, "new strategy drafts leave full-position open enabled");
-    await form.getByRole("button", { name: "取消", exact: true }).click();
-    await page.getByRole("button", { name: "导入策略", exact: true }).click();
-    const text = form.getByRole("textbox", { name: "Astro 配置", exact: true });
-    const importButton = form.getByRole("button", { name: "导入并创建", exact: true });
-    assert.equal(await form.locator("input[name=full_to_disable_open]").count(), 0,
-      "the independent Astro import form has no unrelated strategy controls");
-    for (const [input, problem] of [
-      ["ASTRO-QUICK-COPY: {broken}", null],
-      [JSON.stringify({ ...sample, unknownTradingOption: true }), "unknownTradingOption"],
-      [JSON.stringify({ ...sample, name: "NO_SUCH_ASSET-SKHY" }), null],
-    ]) {
-      await text.fill(input);
-      await importButton.click();
-      await assertVisible(problem ? form.getByRole("alert").filter({ hasText: problem }) : form.getByRole("alert"), "invalid import stays open");
-      assert.equal(await text.inputValue(), input, "failed import retains JSON for correction");
-      assert.equal(state.mutations.length, writes, "invalid import must not create");
-    }
-    await text.fill(JSON.stringify(sample));
-    await form.getByRole("button", { name: "取消", exact: true }).click();
-    assert.equal(state.mutations.length, writes, "cancelled import does not create");
-    await page.getByRole("button", { name: "导入策略", exact: true }).click();
-    assert.equal(await text.inputValue(), "", "reopened import starts empty");
-    await text.fill(`ASTRO-QUICK-COPY:&#x20;${JSON.stringify(sample)}`);
-    for (const width of [1366, 390, 320]) {
-      await page.setViewportSize({ width, height: 900 });
-      await assertNoHorizontalOverflow(page, `independent JSON import ${width}px`);
-      if (width === 1366) await form.screenshot({ path: ASTRO_POSITION_LADDER_DESKTOP_SCREENSHOT_PATH });
-      if (width === 320) await form.screenshot({ path: ASTRO_POSITION_LADDER_MOBILE_SCREENSHOT_PATH });
-    }
-    await page.setViewportSize({ width: 1366, height: 900 });
-    await importButton.click();
-    const mutation = await waitForMutation(state, (item) => item.method === "POST" && item.url === "/api/v1/hedgings"
-      && item.body.name === "SKHYNIX - SKHY", "Astro imported creation");
-    assert.deepEqual(mutation.body.futures_ratio, { entry_ratio: "7.293558149589278", exit_ratio: "7.414018284719199",
-      position_value_ratio: "2", regression_ratio: "10" });
-    assert.equal(mutation.body.position_ladder, null, "FR Astro import should omit unsupported ratio ladders");
-    assert.equal(mutation.body.long.pair, "SKHYNIXUSDT");
-    assert.equal(mutation.body.short.pair, "SKHYUSDT");
-    assert.equal(mutation.body.long.account, "mock-binance-account");
-    assert.equal(String(mutation.body.long_leverage), "2");
-    assert.equal(String(mutation.body.short_leverage), "2");
-    assert.equal(mutation.body.execution_mode, "boost", "Astro boostMode should reach the create request");
-    assert.equal(mutation.body.min_order_notional, "50", "Astro minNotional should reach the execution settings");
-    assert.equal(mutation.body.max_order_notional, "100", "Astro maxNotional should reach the execution settings");
-    assert.equal(mutation.body.max_position_notional, "500");
-    assert.equal(mutation.body.enabled, false);
-    assert.equal(mutation.body.full_to_disable_open, false, "Astro ratio import keeps full-position open enabled");
-    assert.equal(mutation.body.card_options.rate_multiply, "1");
-    assert(state.catalogRequests.some((request) => request.search === "SKHY" && request.cursor === "80"));
-    assert.equal(state.mutations.length, writes + 1);
-    await form.waitFor({ state: "hidden" });
-    const astroCard = strategyCard(page, "SKHYNIX - SKHY", state);
-    await assertVisible(astroCard, "Astro FR strategy card");
-    assert.equal(await astroCard.locator(".strategy-card__status").textContent(), "已暂停", "Astro disabled strategy should show the paused card status");
-    assert.doesNotMatch(await astroCard.locator(".strategy-card__venues").textContent(), /\b[AB]\b/, "card venues should omit A/B labels");
-    for (const field of ["open-ratio", "close-ratio"]) {
-      const value = astroCard.locator(`[data-field="${field}"]`);
-      assert.match(await value.textContent(), /^-?\d+(?:\.\d{1,6})?%$/, `${field} should be a percent value with at most six decimals`);
-      assert.doesNotMatch(await value.textContent(), /^\+/, `${field} should not show a plus sign`);
-    }
-    const astroCondition = strategyMetricRow(astroCard, "开清条件");
-    const astroConditionText = await astroCondition.locator("dd").evaluate((dd) => {
-      const clone = dd.cloneNode(true);
-      clone.querySelector(".strategy-card__regression")?.remove();
-      return clone.textContent?.replace(/\s+/g, "").trim();
-    });
-    assert.equal(astroConditionText, "31.30%/29.70%",
-      "Astro card conditions should show percent-only 31.30% / 29.70%");
-    const astroRegressionBadge = astroCard.locator(".strategy-card__regression");
-    assert.equal(await astroRegressionBadge.textContent(), "10", "FR card should show the regression value in its R badge");
-    assert.match(await astroRegressionBadge.getAttribute("data-hint"), /回归值（归零点）/, "FR card regression badge should explain the regression value");
-    assert.doesNotMatch(await astroCard.textContent(), /7\.293558149589278|7\.414018284719199/, "FR card should not expose raw ratio thresholds");
-    await page.setViewportSize({ width: 1366, height: 900 });
-    await astroCard.screenshot({ path: "/tmp/arbitern-astro-card.png", fullPage: false });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await astroCard.screenshot({ path: "/tmp/arbitern-astro-card-mobile.png", fullPage: false });
-    await page.setViewportSize({ width: 1366, height: 900 });
-    await openStrategyCard(page, astroCard);
-    const astroDetail = page.locator(".strategy-detail");
-    await assertVisible(astroDetail, "Astro FR strategy detail");
-    const astroDetailText = await astroDetail.textContent();
-    assert.match(astroDetailText, /31\.30%/);
-    assert.match(astroDetailText, /29\.70%/);
-    assert.match(astroDetailText, /回归值（归零点）/);
-    assert.match(astroDetailText, /\b10\b/);
-    assert.doesNotMatch(astroDetailText, /7\.293558149589278|7\.414018284719199/, "FR detail should not expose raw ratio thresholds");
-    await astroDetail.getByRole("button", { name: "关闭", exact: true }).click();
-    await astroCard.getByRole("button", { name: "编辑策略", exact: true }).click();
-    const editor = page.locator(".config-form--editor");
-    assert.equal(await editor.locator("input[type=hidden][name=entry_raw_ratio]").inputValue(), "7.293558149589278");
-    assert.equal(await editor.locator("input[type=hidden][name=exit_raw_ratio]").inputValue(), "7.414018284719199");
-    assert.equal(await editor.locator("input[name=full_to_disable_open]").count(), 0,
-      "FR editor omits the ordinary full-position open control");
-    await editor.getByRole("button", { name: "取消", exact: true }).click();
-    assert.equal(state.mutations.length, writes + 1);
-    const crossQuoteSample = { type: "FR", name: "ANTHROPIC-ANTH", buyEx: "binance", sellEx: "hl", status: false,
-      openPosition: 0.0168, closePosition: 0.016801, maxTradeUSDT: 1000, minNotional: 20, maxNotional: 100,
-      positionValueRatio: 0.5, leverage: 2, rateMultiply: "1", boostMode: false, slowMode: true };
-    MARKETS.push(
-      { ...market("binance", "usdm_futures", "ANTHROPICUSDT", "ANTHROPIC / USDT U 本位合约"), base_asset: "ANTHROPIC", quote_asset: "USDT" },
-      { ...market("hyperliquid", "futures", "io:ANTH", "io:ANTH 永续"), base_asset: "ANTH", quote_asset: "USDC" },
-    );
-    ACCOUNTS.push({
-      ...ACCOUNTS[0],
-      id: "account-hyperliquid-mock",
-      venue: "hyperliquid",
-      enabled_markets: ["futures"],
-      available_markets: ["futures"],
-      exchange_account_id: "mock-hyperliquid-account",
-      alias: "Mock Hyperliquid",
-      runtime: { ...ACCOUNTS[0].runtime, markets: [{ ...ACCOUNTS[0].runtime.markets[0], market_type: "futures" }] },
-    });
-    const crossQuoteWrites = state.mutations.length;
-    await page.getByRole("button", { name: "导入策略", exact: true }).click();
-    const crossQuoteForm = page.locator(".config-form--creator");
-    await crossQuoteForm.getByRole("textbox", { name: "Astro 配置", exact: true }).fill(JSON.stringify(crossQuoteSample));
-    await crossQuoteForm.getByRole("button", { name: "导入并创建", exact: true }).click();
-    const crossQuoteMutation = await waitForMutation(state, (item) => item.method === "POST"
-      && item.url === "/api/v1/hedgings" && item.body.name === "ANTHROPIC - ANTH", "cross-quote Astro creation");
-    assert.equal(crossQuoteMutation.body.entry_spread_bps, "0");
-    assert.deepEqual(crossQuoteMutation.body.futures_ratio, {
-      entry_ratio: "0.0168", exit_ratio: "0.016801", position_value_ratio: "0.5", regression_ratio: null,
-    });
-    assert.deepEqual(crossQuoteMutation.body.long, {
-      market: "binance-futures", pair: "ANTHROPICUSDT", account: "mock-binance-account",
-    });
-    assert.deepEqual(crossQuoteMutation.body.short, {
-      market: "hyperliquid-futures", pair: "io:ANTH", account: "mock-hyperliquid-account",
-    });
-    assert.equal(String(crossQuoteMutation.body.long_leverage), "2");
-    assert.equal(String(crossQuoteMutation.body.short_leverage), "2");
-    assert.equal(crossQuoteMutation.body.execution_mode, "slow", "Astro slowMode should reach the create request");
-    assert.equal(crossQuoteMutation.body.min_order_notional, "20", "cross-quote Astro minNotional should reach the execution settings");
-    assert.equal(crossQuoteMutation.body.max_order_notional, "100", "cross-quote Astro maxNotional should reach the execution settings");
-    assert.equal(crossQuoteMutation.body.max_position_notional, "1000");
-    assert.equal(crossQuoteMutation.body.enabled, false);
-    assert.equal(crossQuoteMutation.body.full_to_disable_open, false, "cross-quote import keeps full-position open enabled");
-    assert.equal(state.mutations.length, crossQuoteWrites + 1);
-  } finally {
-    MARKETS.splice(originalCount);
-    ACCOUNTS.splice(originalAccountCount);
-  }
-}
-
 async function assertCoinNameMappingWorkflow(page, state) {
   const originalMarketCount = MARKETS.length;
   const originalAccountCount = ACCOUNTS.length;
@@ -3935,7 +3769,6 @@ async function run() {
     const frOnly = process.argv.includes("--fr-only");
     const ladderOnly = process.argv.includes("--ladder-only");
     const copyOnly = process.argv.includes("--copy-only");
-    const astroOnly = process.argv.includes("--astro-only");
     const mappingOnly = process.argv.includes("--mapping-only");
     const cardControlsOnly = process.argv.includes("--card-controls-only");
     const pairIdentityOnly = process.argv.includes("--pair-identity-only");
@@ -4158,12 +3991,6 @@ async function run() {
       await page.screenshot({ path: "/tmp/arbitern-risk-card.png" });
       assert.deepEqual([pageErrors, httpErrors, failedRequests, externalRequests, unexpectedWebsockets, state.mutations], [[], [], [], [], [], []]);
       console.log(JSON.stringify({ ok: true, check: "risk card units, scope, freshness, native ADL and responsive layout", writes: 0 }));
-      return;
-    }
-    if (astroOnly) {
-      await assertAstroImportWorkflow(page, state);
-      assert.deepEqual([pageErrors, httpErrors, failedRequests, externalRequests, unexpectedWebsockets], [[], [], [], [], []]);
-      console.log(JSON.stringify({ ok: true, check: "independent Astro JSON direct creation, exact paged matching, precision, invalid/cancel no-write, ratio controls, responsive layout", writes: state.mutations.length }));
       return;
     }
     if (frOnly) {
@@ -5604,8 +5431,6 @@ async function run() {
     completed.push("复制策略：取消零写入、普通/FR 配置与阶梯精度保留、独立停用创建和原策略不变通过");
     await assertSignedSpreadWorkflow(page, state);
     completed.push("普通负价差：加减跨零、百分比/bps换算、负阈值创建与回填、零开仓阈值编辑、清仓阈值次序校验通过");
-    await assertAstroImportWorkflow(page, state);
-    completed.push("独立 JSON 导入：直接创建、分页精确匹配、十进制精度、失败保留文本/取消零写入、比值策略控制字段与六类型解析通过；桌面与窄屏无溢出");
 
     await page.waitForTimeout(400);
     await page.screenshot({ path: SCREENSHOT_PATH, fullPage: false });
