@@ -1,17 +1,17 @@
 //! 明确监控和 active Hedging 的双腿价差历史生命周期编排。
 //!
 //! 本模块每秒从控制状态重建 owner 集合，为每个唯一两腿+scale 组合持有一个按需逐帧 Worker，
-//! 并定期执行 30 天保留清理；价差数学属于 Engine，SQLite schema 与 HTTP 查询不在本模块。
+//! 并定期执行 30 天保留清理；采样数学由价差计算模块提供，SQLite schema 与 HTTP 查询不在本模块。
 
 use crate::runtime_support::{unix_timestamp_ns, wait_or_cancel};
+use crate::{
+    CommittedMarketFrame, FreshBboSnapshot, FreshPairBboSnapshot, MarketChangeHub,
+    SpreadKeyPointDetector, TickStore, build_spread_history_sample,
+};
 use anyhow::{Result, anyhow};
 use arb_domain::{
     MarketType, PairDefinitionKind, SPREAD_HISTORY_RETENTION_NS, SpreadDirection, SpreadHistoryLeg,
     SpreadHistoryOwner, SpreadHistorySample, SpreadHistorySource, Venue, market_pair_id,
-};
-use arb_engine_core::{
-    CommittedMarketFrame, FreshBboSnapshot, FreshPairBboSnapshot, MarketChangeHub,
-    SpreadKeyPointDetector, TickStore, build_spread_history_sample,
 };
 use arb_ports::{ControlStatePort, SpreadHistoryPort};
 use rust_decimal::Decimal;
@@ -22,6 +22,9 @@ use std::{
 };
 use tokio::{sync::broadcast, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
+
+// 保留原有日志过滤目标和未指定 event 的默认标识。
+const LOG_TARGET: &str = "arb_engine::spread_history_runtime";
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
@@ -49,13 +52,14 @@ impl RunningCombination {
     }
 }
 
-pub(crate) struct SpreadHistoryRuntime {
+/// 价差历史协调任务的句柄。
+pub struct SpreadHistoryRuntime {
     task: JoinHandle<()>,
 }
 
 impl SpreadHistoryRuntime {
     #[must_use]
-    pub(crate) fn start(
+    pub fn start(
         control: Arc<dyn ControlStatePort>,
         history: Arc<dyn SpreadHistoryPort>,
         ticks: Arc<TickStore>,
@@ -76,7 +80,7 @@ impl SpreadHistoryRuntime {
                 )
                 .await
                 {
-                    tracing::warn!(%error, "价差历史 owner 协调失败，将在下一周期重试");
+                    tracing::warn!(target: LOG_TARGET, %error, "价差历史 owner 协调失败，将在下一周期重试");
                 }
                 if let Ok(now_ns) = unix_timestamp_ns()
                     && now_ns.saturating_sub(last_pruned_at_ns) >= PRUNE_INTERVAL_NS
@@ -86,10 +90,12 @@ impl SpreadHistoryRuntime {
                         Ok(removed) => {
                             last_pruned_at_ns = now_ns;
                             if removed > 0 {
-                                tracing::info!(removed, "已清理超过 30 天的价差历史");
+                                tracing::info!(target: LOG_TARGET, removed, "已清理超过 30 天的价差历史");
                             }
                         }
-                        Err(error) => tracing::warn!(%error, "价差历史保留清理失败"),
+                        Err(error) => {
+                            tracing::warn!(target: LOG_TARGET, %error, "价差历史保留清理失败");
+                        }
                     }
                 }
                 if !wait_or_cancel(&shutdown, RECONCILE_INTERVAL).await {
@@ -103,7 +109,7 @@ impl SpreadHistoryRuntime {
         Self { task }
     }
 
-    pub(crate) async fn join(self) {
+    pub async fn join(self) {
         let _ = self.task.await;
     }
 }
@@ -301,7 +307,7 @@ async fn run_combination(
                     &mut second,
                 ),
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(combination = %route.combination_key, skipped, "价差历史逐帧通道滞后，回退到最新原子 BBO");
+                    tracing::warn!(target: LOG_TARGET, combination = %route.combination_key, skipped, "价差历史逐帧通道滞后，回退到最新原子 BBO");
                     resync_latest(
                         &route,
                         &ticks,
@@ -330,7 +336,7 @@ async fn run_combination(
                     &mut second,
                 ),
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(combination = %route.combination_key, skipped, "价差历史逐帧通道滞后，回退到最新原子 BBO");
+                    tracing::warn!(target: LOG_TARGET, combination = %route.combination_key, skipped, "价差历史逐帧通道滞后，回退到最新原子 BBO");
                     resync_latest(
                         &route,
                         &ticks,
@@ -488,7 +494,7 @@ async fn flush_buffer(
         return;
     }
     if let Err(error) = history.record_samples(samples).await {
-        tracing::warn!(combination = %combination_key, %error, "价差历史样本批量写入失败");
+        tracing::warn!(target: LOG_TARGET, combination = %combination_key, %error, "价差历史样本批量写入失败");
     }
 }
 

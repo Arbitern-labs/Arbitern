@@ -15,9 +15,11 @@ mod card_funding;
 mod card_price_alert;
 mod card_rebalance;
 mod episode;
+mod episode_runtime;
 mod exchange_event;
 mod futures_ratio;
 mod hedging_strategy;
+mod instrument_status_runtime;
 mod ledger;
 mod market_change;
 mod market_ingestor;
@@ -31,9 +33,12 @@ mod pair_strategy;
 mod position_convergence;
 mod position_ladder;
 mod runtime_hedging;
+mod runtime_support;
 mod spread_history;
+mod spread_history_runtime;
 mod spread_math;
 mod stable_fx;
+mod stable_fx_runtime;
 mod strategy_positions;
 mod threshold_notification;
 mod tick_store;
@@ -70,6 +75,7 @@ pub use episode::{
     EpisodeReconcileError, EpisodeReconciler, EpisodeReconciliationAction, EpisodeSettlementAction,
     EpisodeSettler,
 };
+pub use episode_runtime::{EpisodeRuntime, RoundStop};
 pub use exchange_event::{EXCHANGE_ALERT_COOLDOWN_MS, ExchangeEventHub};
 pub use futures_ratio::{
     FuturesRatioBatchInput, FuturesRatioQuotes, RatioQuantityRange, futures_ratio_amount_input,
@@ -86,6 +92,7 @@ pub use hedging_strategy::{
     minimum_pair_order_notional, notional_target_quantity, spread_close_amounts,
     spread_opening_capacity, spread_order_batch, spread_quantity_range, strategist_steps,
 };
+pub use instrument_status_runtime::InstrumentStatusRuntime;
 pub use ledger::{BackfillReport, LedgerService, LedgerServiceError};
 pub use market_change::{CommittedMarketFrame, MarketChangeHub, MarketUpdate};
 pub use market_ingestor::MarketIngestor;
@@ -120,11 +127,16 @@ pub use position_ladder::{
     position_batch_signal, position_batch_signal_with_close_tier,
 };
 pub use runtime_hedging::{RuntimeHedgingStore, SharedRuntimeHedgingRecord};
+pub use runtime_support::{WorkerBackoff, unix_timestamp_ns, wait_or_cancel};
 pub use spread_history::{SpreadKeyPointDetector, build_spread_history_sample};
+pub use spread_history_runtime::SpreadHistoryRuntime;
 pub use spread_math::symmetric_spread_bps;
 pub use stable_fx::{
     FX_CACHE_TTL_NS, FX_MAX_SOURCE_DEVIATION, FX_MIN_SOURCES, FX_PARITY_TOLERANCE,
     FX_SOURCE_TTL_NS, FxSource, QuoteFx, StableFxStore,
+};
+pub use stable_fx_runtime::{
+    RunningStableFx, fx_watch_entries, hedging_quote_fx, start_stable_fx_refresh,
 };
 pub use strategy_positions::StrategyPositions;
 pub use threshold_notification::threshold_notification_messages;

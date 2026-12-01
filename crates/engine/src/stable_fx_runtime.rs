@@ -6,12 +6,10 @@
 //! SQLite，也不决定卡片能否开仓。
 
 use crate::runtime_support::{unix_timestamp_ns, wait_or_cancel};
+use crate::{FX_SOURCE_TTL_NS, MarketStore, PairCatalogStore, QuoteFx, StableFxStore, TickStore};
 use arb_domain::{
     FX_BASE_QUOTE, HedgingLeg, MarketType, PairCatalogEntry, STABLE_QUOTES, Venue, is_stable_quote,
     market_pair,
-};
-use arb_engine_core::{
-    FX_SOURCE_TTL_NS, MarketStore, PairCatalogStore, QuoteFx, StableFxStore, TickStore,
 };
 use rust_decimal::Decimal;
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -53,7 +51,8 @@ fn fx_sources<'a>(
 }
 
 /// 已保存卡片的腿涉及两种以上稳定币时，返回需要追加订阅的汇率来源交易对。
-pub(crate) fn fx_watch_entries(
+#[must_use]
+pub fn fx_watch_entries(
     catalog: &[PairCatalogEntry],
     leg_entries: &[PairCatalogEntry],
 ) -> Vec<PairCatalogEntry> {
@@ -74,7 +73,7 @@ pub(crate) fn fx_watch_entries(
 
 /// 两腿目录计价币之间的价格换算：B 腿价格乘以返回的系数后与 A 腿同币。
 /// 任一腿元数据缺失时按同币处理，由执行路径自己的元数据检查阻塞。
-pub(crate) async fn hedging_quote_fx(
+pub async fn hedging_quote_fx(
     markets: &MarketStore,
     fx: &StableFxStore,
     long: &HedgingLeg,
@@ -90,18 +89,20 @@ pub(crate) async fn hedging_quote_fx(
     }
 }
 
-pub(crate) struct RunningStableFx {
+/// 稳定币汇率刷新任务的句柄。
+pub struct RunningStableFx {
     task: JoinHandle<()>,
 }
 
 impl RunningStableFx {
-    pub(crate) async fn join(self) {
+    pub async fn join(self) {
         let _ = self.task.await;
     }
 }
 
 /// 每秒用各来源最新盘口中间价刷新全部稳定币汇率；没有订阅的来源自然没有盘口。
-pub(crate) fn start_stable_fx_refresh(
+#[must_use]
+pub fn start_stable_fx_refresh(
     catalog: Arc<PairCatalogStore>,
     ticks: Arc<TickStore>,
     fx: Arc<StableFxStore>,

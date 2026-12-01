@@ -7,16 +7,19 @@
 //! 就按人工全平完成时的同一方式停用卡片（持久状态与运行时状态）。它在 2 秒后台循环里执行，
 //! 不进入 Tick→place 热路径，也不作为下单放行条件。
 
-use anyhow::{Context, Result};
-use arb_domain::HedgingStatus;
-use arb_engine_core::{
+use crate::{
     EpisodeReconciler, EpisodeReconciliationAction, EpisodeSettlementAction, EpisodeSettler,
     RuntimeHedgingStore,
 };
+use anyhow::{Context, Result};
+use arb_domain::HedgingStatus;
 use arb_ports::{ControlStatePort, EpisodeStatePort};
 use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+
+// 保留原有日志过滤目标和未指定 event 的默认标识。
+const LOG_TARGET: &str = "arb_engine::episode_runtime";
 
 use crate::runtime_support::{WorkerBackoff, unix_timestamp_ns, wait_or_cancel};
 
@@ -24,14 +27,15 @@ use crate::runtime_support::{WorkerBackoff, unix_timestamp_ns, wait_or_cancel};
 ///
 /// Settler 可以在账户运行时装配完成前启动；Reconciler 依赖执行注册表，因此通过
 /// [`EpisodeRuntime::start_reconciler`] 在后续装配阶段加入同一个生命周期句柄。
-pub(crate) struct EpisodeRuntime {
+pub struct EpisodeRuntime {
     settler_task: JoinHandle<()>,
     reconciler_task: Option<JoinHandle<()>>,
 }
 
 impl EpisodeRuntime {
     /// 启动 Episode Settler 的 2 秒监督循环；进入结算的 Episode 交给单回合检查。
-    pub(crate) fn start(
+    #[must_use]
+    pub fn start(
         settler: Arc<EpisodeSettler>,
         round_stop: Arc<RoundStop>,
         shutdown: CancellationToken,
@@ -46,7 +50,10 @@ impl EpisodeRuntime {
     ///
     /// Reconciler 的两个内部 Worker 会独立监督：Settlement 成功后每 2 秒运行一次，Funding
     /// 首次等待 10 秒、成功后每 60 秒核对已保存分摊并补拉 Open 资金费；任一失败只影响自己的退避序列。
-    pub(crate) fn start_reconciler(
+    ///
+    /// # Errors
+    /// Reconciler 已经启动时返回错误。
+    pub fn start_reconciler(
         &mut self,
         reconciler: Arc<EpisodeReconciler>,
         shutdown: CancellationToken,
@@ -60,7 +67,10 @@ impl EpisodeRuntime {
     }
 
     /// 广播取消后等待 Episode 任务退出，并把 Tokio task panic 传播给调用方。
-    pub(crate) async fn join(self) -> Result<()> {
+    ///
+    /// # Errors
+    /// 任一任务未能正常 join 时返回错误。
+    pub async fn join(self) -> Result<()> {
         self.settler_task
             .await
             .context("episode settler task panicked")?;
@@ -74,14 +84,15 @@ impl EpisodeRuntime {
 }
 
 /// 单回合：卡片一次建仓并全部平仓后自动停用。
-pub(crate) struct RoundStop {
+pub struct RoundStop {
     episodes: Arc<dyn EpisodeStatePort>,
     control: Arc<dyn ControlStatePort>,
     runtime_hedgings: Arc<RuntimeHedgingStore>,
 }
 
 impl RoundStop {
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         episodes: Arc<dyn EpisodeStatePort>,
         control: Arc<dyn ControlStatePort>,
         runtime_hedgings: Arc<RuntimeHedgingStore>,
@@ -95,7 +106,7 @@ impl RoundStop {
 
     /// Episode 已持平进入结算：卡片打开了单回合且仍在运行时，先持久停用，再同步运行时状态。
     /// 返回被停用的卡片 ID；其他情况不改变任何状态。
-    pub(crate) async fn on_settling(&self, episode: &str) -> Result<Option<String>> {
+    async fn on_settling(&self, episode: &str) -> Result<Option<String>> {
         let Some(episode) = self.episodes.get_episode(episode).await? else {
             return Ok(None);
         };
@@ -135,14 +146,16 @@ fn start_settler_loop(
                         log_settlement_action(&action);
                         if let EpisodeSettlementAction::BeganSettling { episode } = &action {
                             match round_stop.on_settling(episode).await {
-                                Ok(Some(hedging)) => tracing::info!(
-                                    event = "hedging.round.stopped",
-                                    hedging,
-                                    episode,
-                                    "单回合已完成，卡片已停用"
-                                ),
+                                Ok(Some(hedging)) => {
+                                    tracing::info!(target: LOG_TARGET,
+                                        event = "hedging.round.stopped",
+                                        hedging,
+                                        episode,
+                                        "单回合已完成，卡片已停用"
+                                    );
+                                }
                                 Ok(None) => {}
-                                Err(error) => tracing::warn!(
+                                Err(error) => tracing::warn!(target: LOG_TARGET,
                                     event = "hedging.round.stop_failed",
                                     episode,
                                     %error,
@@ -155,7 +168,7 @@ fn start_settler_loop(
                 }
                 Err(error) => {
                     let delay = backoff.failure_delay();
-                    tracing::warn!(
+                    tracing::warn!(target: LOG_TARGET,
                         event = "episode.settler.failed",
                         %error,
                         retry_ms = delay.as_millis(),
@@ -192,7 +205,7 @@ fn start_reconciler_loop(
                     }
                     Err(error) => {
                         let delay = backoff.failure_delay();
-                        tracing::warn!(
+                        tracing::warn!(target: LOG_TARGET,
                             event = "episode.reconcile.failed",
                             %error,
                             retry_ms = delay.as_millis(),
@@ -225,7 +238,7 @@ fn start_reconciler_loop(
                     }
                     Err(error) => {
                         let delay = backoff.failure_delay();
-                        tracing::warn!(
+                        tracing::warn!(target: LOG_TARGET,
                             event = "episode.funding.failed",
                             %error,
                             retry_ms = delay.as_millis(),
@@ -246,42 +259,50 @@ fn start_reconciler_loop(
 
 fn log_settlement_action(action: &EpisodeSettlementAction) {
     match action {
-        EpisodeSettlementAction::DeletedEmpty { episode } => tracing::info!(
-            event = "episode.empty.deleted",
-            episode,
-            "空 Episode 已删除"
-        ),
-        EpisodeSettlementAction::BeganSettling { episode } => tracing::info!(
-            event = "episode.settling.started",
-            episode,
-            "Episode 已进入结算"
-        ),
+        EpisodeSettlementAction::DeletedEmpty { episode } => {
+            tracing::info!(target: LOG_TARGET,
+                event = "episode.empty.deleted",
+                episode,
+                "空 Episode 已删除"
+            );
+        }
+        EpisodeSettlementAction::BeganSettling { episode } => {
+            tracing::info!(target: LOG_TARGET,
+                event = "episode.settling.started",
+                episode,
+                "Episode 已进入结算"
+            );
+        }
     }
 }
 
 fn log_reconciliation_action(action: &EpisodeReconciliationAction) {
     match action {
         EpisodeReconciliationAction::OrderHistoryBlocked { leg, reason } => {
-            tracing::warn!(event = "episode.order_history.blocked", leg = %leg.storage_key(), %reason, "原订单成交历史补拉暂不可用");
+            tracing::warn!(target: LOG_TARGET, event = "episode.order_history.blocked", leg = %leg.storage_key(), %reason, "原订单成交历史补拉暂不可用");
         }
         EpisodeReconciliationAction::FundingAllocationBlocked { leg, reason } => {
-            tracing::warn!(event = "episode.funding_allocation.blocked", leg = %leg.storage_key(), %reason, "资金费归属修订暂不可用");
+            tracing::warn!(target: LOG_TARGET, event = "episode.funding_allocation.blocked", leg = %leg.storage_key(), %reason, "资金费归属修订暂不可用");
         }
         EpisodeReconciliationAction::Closed { episode } => {
-            tracing::info!(event = "episode.closed", episode, "Episode 权威结算已关闭");
+            tracing::info!(target: LOG_TARGET, event = "episode.closed", episode, "Episode 权威结算已关闭");
         }
-        EpisodeReconciliationAction::Blocked { episode, reason } => tracing::warn!(
-            event = "episode.settlement.blocked",
-            episode,
-            reason,
-            "Episode 权威结算暂时阻塞"
-        ),
-        EpisodeReconciliationAction::FundingApplied { episode, events } => tracing::info!(
-            event = "episode.funding.applied",
-            episode,
-            events,
-            "Episode 资金费事实已补齐"
-        ),
+        EpisodeReconciliationAction::Blocked { episode, reason } => {
+            tracing::warn!(target: LOG_TARGET,
+                event = "episode.settlement.blocked",
+                episode,
+                reason,
+                "Episode 权威结算暂时阻塞"
+            );
+        }
+        EpisodeReconciliationAction::FundingApplied { episode, events } => {
+            tracing::info!(target: LOG_TARGET,
+                event = "episode.funding.applied",
+                episode,
+                events,
+                "Episode 资金费事实已补齐"
+            );
+        }
     }
 }
 

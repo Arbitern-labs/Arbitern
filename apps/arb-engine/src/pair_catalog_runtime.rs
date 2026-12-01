@@ -16,7 +16,7 @@ use crate::{
 use adapter_gate::CrossExRouteTable;
 use anyhow::{Result, anyhow};
 use arb_domain::{HedgingLeg, MarketType, PairCatalogEntry, PairDefinitionLeg, Venue};
-use arb_engine_core::PairCatalogStore;
+use arb_engine_core::{PairCatalogStore, fx_watch_entries};
 use arb_ports::{
     ControlStatePort, PairCatalogError, PairCatalogPort, PairCatalogScope, PairCatalogStateError,
     PairCatalogStatePort,
@@ -199,9 +199,7 @@ async fn reconcile_fast_scope(
     }
     let (mut watched, _) = resolve_watched_entries(&targets, entries.clone());
     // 跨稳定币卡片需要汇率来源盘口；它们与卡片腿共享同一 owner 生命周期。
-    watched.extend(crate::stable_fx_runtime::fx_watch_entries(
-        &entries, &watched,
-    ));
+    watched.extend(fx_watch_entries(&entries, &watched));
     subscriptions.reconcile_watched_catalog(&watched).await?;
     *applied_scope = Some((version, targets));
     Ok(())

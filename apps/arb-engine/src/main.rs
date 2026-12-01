@@ -19,9 +19,7 @@ mod config;
 mod control_api;
 mod diagnostic_journal;
 mod dynamic_config;
-mod episode_runtime;
 mod hedging_runtime;
-mod instrument_status_runtime;
 mod log_runtime;
 mod market_pipeline_runtime;
 mod market_stats;
@@ -31,8 +29,6 @@ mod repair_runtime;
 mod runtime_status;
 mod runtime_support;
 mod shutdown_signal;
-mod spread_history_runtime;
-mod stable_fx_runtime;
 mod subscription_registry;
 #[cfg(test)]
 mod test_support;
