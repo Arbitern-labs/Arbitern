@@ -99,7 +99,7 @@ async fn minimum_order_market(
         channel: MarketChannel::BestBidAsk,
     };
     let (rules, price) = state
-        .market_pipelines
+        .market_queries
         .fetch_rest_snapshot(&subscription)
         .await
         .map_err(|_| minimum_order_unavailable())?;

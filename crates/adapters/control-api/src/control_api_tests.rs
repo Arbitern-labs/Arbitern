@@ -5,14 +5,22 @@
 
 use super::account_discovery_api::validate_supported_account_route;
 use super::*;
-use arb_domain::{KlineSeries, MarketFrame, PairId, TradingMode};
+use arb_domain::{KlineSeries, MarketFrame, PairDefinitionLeg, PairId, TradingMode};
 use arb_engine_core::{
     FreshBboSnapshot, FreshPairBboSnapshot, MarketStore, PairBboSnapshotError,
     PairStrategyEvaluation, PairStrategySpec, PairTradeDirection, SubscriptionRegistry,
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+fn test_venue_module(venue: Venue) -> Option<&'static dyn arb_ports::venue_module::VenueModule> {
+    match venue {
+        Venue::Okx => Some(&adapter_okx::MODULE),
+        Venue::Hyperliquid => Some(&adapter_hyperliquid::MODULE),
+        _ => None,
+    }
+}
 
 struct TestPipelineControl {
     routes: HashSet<(Venue, MarketType)>,
@@ -1006,7 +1014,6 @@ async fn test_opportunity_runtime(
         projection,
         store,
         changes,
-        Arc::new(MarketConfigSnapshot::from_registered_for_test(markets)),
         catalog,
         subscriptions,
         Some("startup".into()),
@@ -1251,6 +1258,7 @@ fn hedging_insert_checks_supported_market_without_overriding_user_direction() {
 #[test]
 fn okx_invalid_timestamp_is_not_reported_as_a_permission_problem() {
     let error = map_account_discovery_error(
+        test_venue_module,
         Venue::Okx,
         AccountDataError::Rejected {
             status: 401,
@@ -1266,6 +1274,7 @@ fn okx_invalid_timestamp_is_not_reported_as_a_permission_problem() {
 #[test]
 fn hyperliquid_discovery_errors_identify_the_actual_wallet_problem() {
     let mismatch = map_account_discovery_error(
+        test_venue_module,
         Venue::Hyperliquid,
         AccountDataError::Rejected {
             status: 200,
@@ -1277,6 +1286,7 @@ fn hyperliquid_discovery_errors_identify_the_actual_wallet_problem() {
     assert!(mismatch.message.contains("不要填写 API Wallet 地址"));
 
     let expired = map_account_discovery_error(
+        test_venue_module,
         Venue::Hyperliquid,
         AccountDataError::Rejected {
             status: 200,
@@ -1287,6 +1297,7 @@ fn hyperliquid_discovery_errors_identify_the_actual_wallet_problem() {
     assert!(expired.message.contains("重新生成并授权"));
 
     let unapproved = map_account_discovery_error(
+        test_venue_module,
         Venue::Hyperliquid,
         AccountDataError::Rejected {
             status: 200,
@@ -1503,39 +1514,30 @@ async fn runtime_deletes_a_monitor_and_persists_its_tombstone() {
     .await;
 
     let created = runtime
-        .create(CreateOpportunityRequest {
-            first: CreateOpportunityLeg {
-                venue: Venue::Okx,
-                market_type: MarketType::Swap,
-                instrument: "BTC-USDT-SWAP".into(),
-            },
-            second: CreateOpportunityLeg {
-                venue: Venue::Binance,
-                market_type: MarketType::UsdmFutures,
-                instrument: "BTCUSDT".into(),
-            },
-            key_spread_threshold_bps: None,
-            regression_ratio: None,
-        })
+        .create(
+            CreateOpportunityRequest {
+                first: CreateOpportunityLeg {
+                    venue: Venue::Okx,
+                    market_type: MarketType::Swap,
+                    instrument: "BTC-USDT-SWAP".into(),
+                },
+                second: CreateOpportunityLeg {
+                    venue: Venue::Binance,
+                    market_type: MarketType::UsdmFutures,
+                    instrument: "BTCUSDT".into(),
+                },
+                key_spread_threshold_bps: None,
+                regression_ratio: None,
+            }
+            .into(),
+        )
         .await
         .unwrap();
-    assert!(
-        runtime
-            .tasks
-            .lock()
-            .await
-            .contains_key(&created.opportunity_id)
-    );
+    assert!(runtime.is_running(&created.id).await);
 
-    runtime.delete(&created.opportunity_id).await.unwrap();
+    runtime.delete(&created.id).await.unwrap();
 
-    assert!(
-        !runtime
-            .tasks
-            .lock()
-            .await
-            .contains_key(&created.opportunity_id)
-    );
+    assert!(!runtime.is_running(&created.id).await);
     assert!(
         control_state
             .list_pair_definitions()
@@ -1548,7 +1550,7 @@ async fn runtime_deletes_a_monitor_and_persists_its_tombstone() {
             .list_deleted_pair_definition_ids()
             .await
             .unwrap(),
-        vec![created.opportunity_id]
+        vec![created.id]
     );
 }
 
@@ -1591,27 +1593,30 @@ async fn runtime_updates_a_monitor_without_replacing_its_identity() {
     .await;
 
     let created = runtime
-        .create(CreateOpportunityRequest {
-            first: CreateOpportunityLeg {
-                venue: Venue::Okx,
-                market_type: MarketType::Swap,
-                instrument: "BTC-USDT-SWAP".into(),
-            },
-            second: CreateOpportunityLeg {
-                venue: Venue::Binance,
-                market_type: MarketType::UsdmFutures,
-                instrument: "BTCUSDT".into(),
-            },
-            key_spread_threshold_bps: None,
-            regression_ratio: None,
-        })
+        .create(
+            CreateOpportunityRequest {
+                first: CreateOpportunityLeg {
+                    venue: Venue::Okx,
+                    market_type: MarketType::Swap,
+                    instrument: "BTC-USDT-SWAP".into(),
+                },
+                second: CreateOpportunityLeg {
+                    venue: Venue::Binance,
+                    market_type: MarketType::UsdmFutures,
+                    instrument: "BTCUSDT".into(),
+                },
+                key_spread_threshold_bps: None,
+                regression_ratio: None,
+            }
+            .into(),
+        )
         .await
         .unwrap();
     let created_at_ns = control_state.list_pair_definitions().await.unwrap()[0].created_at_ns;
 
     let updated = runtime
         .update(
-            &created.opportunity_id,
+            &created.id,
             CreateOpportunityRequest {
                 first: CreateOpportunityLeg {
                     venue: Venue::Okx,
@@ -1625,29 +1630,24 @@ async fn runtime_updates_a_monitor_without_replacing_its_identity() {
                 },
                 key_spread_threshold_bps: Some(Decimal::new(25, 0)),
                 regression_ratio: None,
-            },
+            }
+            .into(),
         )
         .await
         .unwrap();
 
-    assert_eq!(updated.opportunity_id, created.opportunity_id);
+    assert_eq!(updated.id, created.id);
     assert_eq!(updated.second.instrument, "ETHUSDT");
     let definitions = control_state.list_pair_definitions().await.unwrap();
     assert_eq!(definitions.len(), 1);
-    assert_eq!(definitions[0].id, created.opportunity_id);
+    assert_eq!(definitions[0].id, created.id);
     assert_eq!(definitions[0].created_at_ns, created_at_ns);
     assert_eq!(definitions[0].second.instrument, "ETHUSDT");
     assert_eq!(
         definitions[0].key_spread_threshold_bps,
         Some(Decimal::new(25, 0))
     );
-    assert!(
-        runtime
-            .tasks
-            .lock()
-            .await
-            .contains_key(&created.opportunity_id)
-    );
+    assert!(runtime.is_running(&created.id).await);
 
     shutdown.cancel();
     runtime.join().await;
@@ -1668,7 +1668,7 @@ async fn runtime_deleting_the_startup_monitor_cancels_it_across_restart() {
     .await;
 
     runtime.delete("startup").await.unwrap();
-    assert!(runtime.fixed_strategy_shutdown.is_cancelled());
+    assert!(runtime.fixed_monitor_is_cancelled());
 
     let restarted = test_opportunity_runtime(
         Arc::new(ControlProjection::new(0)),
@@ -1680,9 +1680,9 @@ async fn runtime_deleting_the_startup_monitor_cancels_it_across_restart() {
     )
     .await;
     restarted.restore().await.unwrap();
-    assert!(restarted.fixed_strategy_shutdown.is_cancelled());
+    assert!(restarted.fixed_monitor_is_cancelled());
     assert!(matches!(
-        restarted.delete("startup").await,
+        restarted.delete("startup").await.map_err(ApiError::from),
         Err(ApiError {
             status: StatusCode::NOT_FOUND,
             ..
@@ -1751,7 +1751,7 @@ async fn runtime_tombstones_legacy_pair_target_strategy_on_restore() {
     runtime.restore().await.unwrap();
     let bootstrap = projection.bootstrap().await;
     assert!(bootstrap.opportunities.is_empty());
-    assert!(runtime.tasks.lock().await.is_empty());
+    assert_eq!(runtime.running_count().await, 0);
     assert!(
         control_state
             .list_pair_definitions()
@@ -1820,7 +1820,6 @@ async fn runtime_restores_persisted_monitor_without_pair_catalog_snapshot() {
         Arc::new(ControlProjection::new(0)),
         tick_store,
         market_changes,
-        Arc::new(MarketConfigSnapshot::from_registered_for_test(Vec::new())),
         Arc::new(PairCatalogStore::new()),
         subscriptions,
         None,
@@ -1831,7 +1830,7 @@ async fn runtime_restores_persisted_monitor_without_pair_catalog_snapshot() {
 
     runtime.restore().await.unwrap();
 
-    assert!(runtime.tasks.lock().await.contains_key(&definition.id));
+    assert!(runtime.is_running(&definition.id).await);
     shutdown.cancel();
     runtime.join().await;
 }
@@ -1868,26 +1867,31 @@ async fn runtime_creates_an_unnamed_market_monitor() {
     .await;
 
     let created = runtime
-        .create(CreateOpportunityRequest {
-            first: CreateOpportunityLeg {
-                venue: Venue::Okx,
-                market_type: MarketType::Swap,
-                instrument: "BTC-USDT-SWAP".into(),
-            },
-            second: CreateOpportunityLeg {
-                venue: Venue::Binance,
-                market_type: MarketType::Spot,
-                instrument: "BTCUSDT".into(),
-            },
-            key_spread_threshold_bps: None,
-            regression_ratio: None,
-        })
+        .create(
+            CreateOpportunityRequest {
+                first: CreateOpportunityLeg {
+                    venue: Venue::Okx,
+                    market_type: MarketType::Swap,
+                    instrument: "BTC-USDT-SWAP".into(),
+                },
+                second: CreateOpportunityLeg {
+                    venue: Venue::Binance,
+                    market_type: MarketType::Spot,
+                    instrument: "BTCUSDT".into(),
+                },
+                key_spread_threshold_bps: None,
+                regression_ratio: None,
+            }
+            .into(),
+        )
         .await
         .unwrap();
 
-    assert_eq!(created.opportunity_id, "monitor-1");
-    assert_eq!(created.first.instrument, "BTC-USDT-SWAP");
-    assert_eq!(created.second.instrument, "BTCUSDT");
+    let response = serde_json::to_value(OpportunityDefinitionView::from(created)).unwrap();
+    assert_eq!(response["opportunity_id"], "monitor-1");
+    assert_eq!(response["first"]["instrument"], "BTC-USDT-SWAP");
+    assert_eq!(response["second"]["instrument"], "BTCUSDT");
+    assert_eq!(response["state"], "starting");
     shutdown.cancel();
     runtime.join().await;
 }
@@ -1945,23 +1949,26 @@ async fn control_state_workflow_preserves_monitor_and_hedging_data_across_reopen
         .await;
 
         let created = runtime
-            .create(CreateOpportunityRequest {
-                first: CreateOpportunityLeg {
-                    venue: monitor_first.venue,
-                    market_type: monitor_first.market_type,
-                    instrument: monitor_first.instrument.clone(),
-                },
-                second: CreateOpportunityLeg {
-                    venue: monitor_second.venue,
-                    market_type: monitor_second.market_type,
-                    instrument: monitor_second.instrument.clone(),
-                },
-                key_spread_threshold_bps: Some(Decimal::from(20_u32)),
-                regression_ratio: None,
-            })
+            .create(
+                CreateOpportunityRequest {
+                    first: CreateOpportunityLeg {
+                        venue: monitor_first.venue,
+                        market_type: monitor_first.market_type,
+                        instrument: monitor_first.instrument.clone(),
+                    },
+                    second: CreateOpportunityLeg {
+                        venue: monitor_second.venue,
+                        market_type: monitor_second.market_type,
+                        instrument: monitor_second.instrument.clone(),
+                    },
+                    key_spread_threshold_bps: Some(Decimal::from(20_u32)),
+                    regression_ratio: None,
+                }
+                .into(),
+            )
             .await
             .unwrap();
-        monitor_id = created.opportunity_id.clone();
+        monitor_id = created.id.clone();
         let original_created_at_ns = state.list_pair_definitions().await.unwrap()[0].created_at_ns;
 
         let updated = runtime
@@ -1980,11 +1987,12 @@ async fn control_state_workflow_preserves_monitor_and_hedging_data_across_reopen
                     },
                     key_spread_threshold_bps: Some(Decimal::from(25_u32)),
                     regression_ratio: None,
-                },
+                }
+                .into(),
             )
             .await
             .unwrap();
-        assert_eq!(updated.opportunity_id, monitor_id);
+        assert_eq!(updated.id, monitor_id);
         let definition = state.list_pair_definitions().await.unwrap();
         assert_eq!(definition.len(), 1);
         assert_eq!(definition[0].id, monitor_id);

@@ -27,19 +27,15 @@ impl MarketConfigSnapshot {
         }
     }
 
-    pub(crate) async fn registered_bbo_markets(&self) -> Vec<RegisteredBboMarket> {
-        self.registered_bbo.read().await.clone()
-    }
-
     async fn replace(&self, config: &MarketDataConfig) {
         *self.registered_bbo.write().await = config.registered_bbo_markets();
     }
+}
 
-    #[cfg(test)]
-    pub(crate) fn from_registered_for_test(registered_bbo: Vec<RegisteredBboMarket>) -> Self {
-        Self {
-            registered_bbo: RwLock::new(registered_bbo),
-        }
+#[async_trait::async_trait]
+impl arb_control_api::RegisteredMarketSource for MarketConfigSnapshot {
+    async fn registered_bbo_markets(&self) -> Vec<RegisteredBboMarket> {
+        self.registered_bbo.read().await.clone()
     }
 }
 

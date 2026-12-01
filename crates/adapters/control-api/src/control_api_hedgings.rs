@@ -271,7 +271,6 @@ pub(super) async fn project_hedging_view(
         )
         .await;
     let long_snapshot = state
-        .opportunities
         .tick_store
         .market_snapshot(arb_domain::market_pair_id(
             record.state.hedging.long.venue,
@@ -280,7 +279,6 @@ pub(super) async fn project_hedging_view(
         ))
         .await;
     let short_snapshot = state
-        .opportunities
         .tick_store
         .market_snapshot(arb_domain::market_pair_id(
             record.state.hedging.short.venue,

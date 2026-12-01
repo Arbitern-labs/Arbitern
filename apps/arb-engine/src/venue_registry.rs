@@ -45,7 +45,8 @@ pub(crate) fn product_module(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{account_verifier::SUPPORTED_ACCOUNT_ROUTES, architecture_contract::PIPELINES};
+    use crate::architecture_contract::PIPELINES;
+    use arb_engine_core::account_discovery::SUPPORTED_ACCOUNT_ROUTES;
     use arb_ports::account_repository::runtime_product_identity;
     use std::collections::HashSet;
 

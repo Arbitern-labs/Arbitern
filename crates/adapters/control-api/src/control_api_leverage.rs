@@ -92,12 +92,10 @@ pub(super) async fn leverage_limits(
                 .await
                 .map_err(|_| unavailable())?;
             let market = arbitern_account_market_route(&wire.market, account.venue)?;
+            let route = runtime.route_with_profile(market, account.wallet_profile);
             state
-                .verifier
-                .build_execution(
-                    &runtime.route_with_profile(market, account.wallet_profile),
-                    std::slice::from_ref(&leg.instrument),
-                )
+                .account_factory
+                .build_trading_execution(&route, std::slice::from_ref(&leg.instrument))
                 .await
                 .map_err(|error| {
                     ApiError::new(
@@ -106,6 +104,7 @@ pub(super) async fn leverage_limits(
                         arb_engine_core::account_runtime_error(&error.to_string()),
                     )
                 })?
+                .map(|ports| arb_engine_core::AccountExecutionPorts::for_account(ports, &route))
                 .ok_or_else(unavailable)?
         };
         ports

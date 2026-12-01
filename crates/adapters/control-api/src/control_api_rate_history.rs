@@ -67,7 +67,7 @@ pub(super) async fn get_rate_history(
     };
     let now_ns = unix_timestamp_ns().map_err(ApiError::internal)?;
     let points = state
-        .market_pipelines
+        .market_queries
         .fetch_rate_history(&subscription, kind, from_ns, to_ns)
         .await
         .map_err(|error| {

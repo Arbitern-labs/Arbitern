@@ -88,7 +88,7 @@ pub(super) async fn get_minute_candles(
         channel: MarketChannel::BestBidAsk,
     };
     let now_ns = unix_timestamp_ns().map_err(ApiError::internal)?;
-    let (pipelines, request) = (&state.market_pipelines, &subscription);
+    let (pipelines, request) = (&state.market_queries, &subscription);
     let instrument = &subscription.instrument;
     // 1m 缓存交易所原始分钟线；5m 缓存只存聚合后的桶，读取闭包把起点对齐到桶边界再读 1m 聚合，
     // 所以缓存里的每个桶都由完整的已闭合分钟构成（最新一桶可能只含已闭合的部分分钟）。

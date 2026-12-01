@@ -33,12 +33,13 @@ struct ScopeCache {
     entries: Mutex<HashMap<String, CachedStats>>,
 }
 
-pub(crate) struct MarketStatsService {
+pub struct MarketStatsService {
     scopes: Vec<ScopeCache>,
 }
 
 impl MarketStatsService {
-    pub(crate) fn new(adapters: Vec<Arc<dyn PairCatalogPort>>) -> Self {
+    #[must_use]
+    pub fn new(adapters: Vec<Arc<dyn PairCatalogPort>>) -> Self {
         let scopes = adapters
             .into_iter()
             .flat_map(|adapter| {
@@ -57,7 +58,7 @@ impl MarketStatsService {
     }
 
     /// 返回请求品种中能取得统计的部分；交易所不支持或读取失败的品种不出现在结果里。
-    pub(crate) async fn stats(
+    pub async fn stats(
         &self,
         venue: Venue,
         market_type: MarketType,

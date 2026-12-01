@@ -3,18 +3,19 @@
 //! 接收账户配置/查询请求，验证失败也加密保存凭据并返回诊断，只有验证成功才启动产品运行时；交易所能力发现委托
 //! `account_discovery`，本模块不实现私有流协议、仓位收敛或下单执行。
 
-use crate::account_discovery::{
-    discover_account_routes, discover_creation_routes, rediscovered_account_markets,
+use arb_engine_core::account_discovery::{
+    SupportedAccountRoute, discover_account_routes, discover_creation_routes,
+    rediscovered_account_markets, wallet_equity,
 };
 
 use super::{
     ACCOUNT_CREATE_WALLET_EQUITY_TIMEOUT, AccountBalance, AccountDataError, AccountOrderUpdate,
     AccountPosition, AccountRuntimeView, AccountScope, AccountSecrets, AccountVerificationStatus,
-    AccountVerifier, AccountView, AccountWalletEquityKind, AccountWalletProfile, ApiError,
-    ControlApiState, Decimal, Deserialize, HashSet, IntoResponse, Json, JsonRejection, MarketType,
-    NewAccount, Path, Query, ResourceItems, Result, SUPPORTED_ACCOUNT_ROUTES, Serialize, State,
-    StatusCode, Venue, arbitern_formula_market_id, arbitern_formula_market_route, control_json,
-    join_all, map_account_discovery_error, normalized_decimal_json, now_rfc3339,
+    AccountView, AccountWalletEquityKind, AccountWalletProfile, ApiError, ControlApiState, Decimal,
+    Deserialize, HashSet, IntoResponse, Json, JsonRejection, MarketType, NewAccount, Path, Query,
+    ResourceItems, Result, SUPPORTED_ACCOUNT_ROUTES, Serialize, State, StatusCode, Venue,
+    arbitern_formula_market_id, arbitern_formula_market_route, control_json, join_all,
+    map_account_discovery_error, normalized_decimal_json, now_rfc3339,
     validate_supported_account_routes,
 };
 
@@ -25,8 +26,8 @@ pub(super) struct AccountRouteView {
     credential_profile: &'static str,
 }
 
-impl From<crate::account_verifier::SupportedAccountRoute> for AccountRouteView {
-    fn from(route: crate::account_verifier::SupportedAccountRoute) -> Self {
+impl From<SupportedAccountRoute> for AccountRouteView {
+    fn from(route: SupportedAccountRoute) -> Self {
         Self {
             venue: route.venue,
             market_type: route.market_type,
@@ -101,7 +102,7 @@ pub(super) async fn create_account_inner(
     validate_supported_account_routes(account.venue, &account.enabled_markets)?;
     // 先尝试发现真实身份和权限；失败只影响可用性，不再阻止用户保存凭据排障。
     let original_account = account.clone();
-    let discovery = match discover_creation_routes(&mut account).await {
+    let discovery = match discover_creation_routes(state.venue_module, &mut account).await {
         Ok(discovery) => discovery,
         Err(error) => return save_unverified_account(state, original_account, error.into()).await,
     };
@@ -117,7 +118,7 @@ pub(super) async fn create_account_inner(
     // 与 arbitern 相同，钱包净值发生在重复账户/别名检查之前；每个钱包独立 5 秒超时，
     // 任何失败都只把该项变为 null，不会把已经验证成功的账户身份判成失败。
     let wallets = arbitern_wallet_equities_for_create(
-        &state.verifier,
+        state.venue_module,
         &wallet_route,
         discovery.wallet_profile,
         wallet_plans,
@@ -331,7 +332,7 @@ pub(super) async fn refresh_account_discovery_inner(
         .runtime_account(id)
         .await
         .map_err(|_| ApiError::not_found("account_not_found", "账户不存在。"))?;
-    let discovery = match discover_account_routes(&mut runtime_account).await {
+    let discovery = match discover_account_routes(state.venue_module, &mut runtime_account).await {
         Ok(discovery) => discovery,
         Err(error) => {
             let error = ApiError::from(error);
@@ -450,7 +451,7 @@ pub(super) async fn replace_arbitern_account_credential(
         )
     })?;
     let previous_exchange_id = candidate.exchange_account_id.clone();
-    let discovery = discover_account_routes(&mut candidate).await?;
+    let discovery = discover_account_routes(state.venue_module, &mut candidate).await?;
     if !previous_exchange_id.is_empty() && candidate.exchange_account_id != previous_exchange_id {
         return Err(ApiError::conflict(
             "account_identity_changed",
@@ -943,7 +944,7 @@ pub(super) struct ArbiternAccountEquityResponse {
 }
 
 pub(super) async fn arbitern_wallet_equities_for_create(
-    verifier: &AccountVerifier,
+    venue_module: super::VenueLookup,
     account: &arb_ports::account_repository::RuntimeAccount,
     wallet_profile: AccountWalletProfile,
     wallets: Vec<ArbiternAccountWallet>,
@@ -951,7 +952,7 @@ pub(super) async fn arbitern_wallet_equities_for_create(
     join_all(wallets.into_iter().map(|wallet| async move {
         let equity = tokio::time::timeout(
             ACCOUNT_CREATE_WALLET_EQUITY_TIMEOUT,
-            verifier.wallet_equity(account, wallet_profile, wallet.equity_kind),
+            wallet_equity(venue_module, account, wallet_profile, wallet.equity_kind),
         )
         .await
         .ok()
@@ -967,14 +968,13 @@ pub(super) async fn arbitern_wallet_equities_for_create(
 }
 
 pub(super) async fn arbitern_wallet_equities_strict(
-    verifier: &AccountVerifier,
+    venue_module: super::VenueLookup,
     account: &arb_ports::account_repository::RuntimeAccount,
     wallet_profile: AccountWalletProfile,
     wallets: Vec<ArbiternAccountWallet>,
 ) -> Result<Vec<ArbiternAccountWalletWithEquity>, AccountDataError> {
     let results = join_all(wallets.into_iter().map(|wallet| async move {
-        verifier
-            .wallet_equity(account, wallet_profile, wallet.equity_kind)
+        wallet_equity(venue_module, account, wallet_profile, wallet.equity_kind)
             .await
             .map(|equity| ArbiternAccountWalletWithEquity {
                 name: wallet.name,
@@ -1025,10 +1025,14 @@ pub(super) async fn account_equity(
             .unwrap_or(MarketType::Spot),
     );
     let wallets = arbitern_account_wallets(&account);
-    let items =
-        arbitern_wallet_equities_strict(&state.verifier, &route, account.wallet_profile, wallets)
-            .await
-            .map_err(|error| map_account_discovery_error(account.venue, error))?;
+    let items = arbitern_wallet_equities_strict(
+        state.venue_module,
+        &route,
+        account.wallet_profile,
+        wallets,
+    )
+    .await
+    .map_err(|error| map_account_discovery_error(state.venue_module, account.venue, error))?;
     Ok(Json(ArbiternAccountEquityResponse { items }))
 }
 

@@ -9,6 +9,7 @@ use crate::architecture_contract::{PIPELINES, PipelineSpec};
 use anyhow::{Context, Result, anyhow};
 use arb_domain::{MarketChannel, MarketType, PairCatalogEntry, Subscription, TickType, Venue};
 use arb_engine_core::{MarketChangeHub, MarketIngestor, MarketStore, TickStore};
+use arb_ports::ControlMarketQuery;
 use arb_ports::{MarketPipelineControl, PairCatalogError, PairCatalogPort};
 use std::{
     collections::{HashMap, HashSet},
