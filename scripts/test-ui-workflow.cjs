@@ -64,6 +64,8 @@ const EXPECTED_HEDGING_CARD_METRICS = [
   "short.funding_rate_upper",
   "long.funding_rate_lower",
   "short.funding_rate_lower",
+  "long.bid_price",
+  "short.ask_price",
 ];
 
 const jsonHeaders = { "content-type": "application/json; charset=utf-8" };
@@ -687,7 +689,7 @@ async function handleApi(route, state) {
     const requestedMetrics = url.searchParams.getAll("metrics");
     state.hedgingMetricRequests.push(requestedMetrics);
     assert.deepEqual(requestedMetrics, EXPECTED_HEDGING_CARD_METRICS,
-      "strategy list must request the fixed 16 metrics, including ns-to-ms settlement expressions");
+      "strategy list must request the fixed 18 metrics, including ns-to-ms settlement expressions and both-side BBO");
     const query = (url.searchParams.get("search") || "").trim().toLocaleLowerCase();
     const statuses = url.searchParams.getAll("statuses");
     const items = state.hedgings.filter((record) => {
