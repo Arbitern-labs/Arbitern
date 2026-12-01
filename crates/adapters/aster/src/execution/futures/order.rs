@@ -814,6 +814,7 @@ impl AsterFuturesOrderAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arb_adapter_testkit::submit_order_with_client_order_id;
 
     #[test]
     fn hedge_orders_use_position_side_without_reduce_only() {
@@ -847,20 +848,14 @@ mod tests {
             (PositionSide::Short, OrderSide::Buy, true, "BUY", "SHORT"),
         ];
         for (position_side, side, reduce_only, expected_side, expected_position_side) in cases {
-            let mut order = SubmitOrder {
-                order_type: arb_domain::OrderType::Limit,
-                quote_quantity: None,
-                venue: Venue::Aster,
-                market_type: MarketType::Futures,
-                instrument: "BTCUSDT".into(),
-                side,
-                position_side,
-                quantity: Decimal::ONE,
-                limit_price: Decimal::from(100),
-                time_in_force: TimeInForce::Ioc,
-                reduce_only,
-                client_order_id: arb_domain::ClientOrderId::new("aster-hedge-test").unwrap(),
-            };
+            let mut order = submit_order_with_client_order_id(
+                Venue::Aster,
+                MarketType::Futures,
+                "aster-hedge-test",
+            );
+            order.side = side;
+            order.position_side = position_side;
+            order.reduce_only = reduce_only;
             OrderExecutionError::require_hedge_order(&order).unwrap();
             let params = order_params(&order, "1", "100").unwrap();
             assert_eq!(
@@ -892,20 +887,11 @@ mod tests {
 
     #[test]
     fn market_order_params_keep_position_side_without_limit_fields() {
-        let mut order = SubmitOrder {
-            order_type: OrderType::Market,
-            quote_quantity: None,
-            venue: Venue::Aster,
-            market_type: MarketType::Futures,
-            instrument: "BTCUSDT".into(),
-            side: OrderSide::Buy,
-            position_side: PositionSide::Long,
-            quantity: Decimal::ONE,
-            limit_price: Decimal::from(100),
-            time_in_force: TimeInForce::Gtc,
-            reduce_only: false,
-            client_order_id: arb_domain::ClientOrderId::new("aster-market").unwrap(),
-        };
+        let mut order =
+            submit_order_with_client_order_id(Venue::Aster, MarketType::Futures, "aster-market");
+        order.order_type = OrderType::Market;
+        order.position_side = PositionSide::Long;
+        order.time_in_force = TimeInForce::Gtc;
         OrderExecutionError::require_hedge_order(&order).unwrap();
         let params = order_params(&order, "1", "100").unwrap();
         assert!(params.contains(&("type", "MARKET")));
@@ -934,19 +920,14 @@ mod tests {
     #[test]
     fn explicit_leverage_is_used_as_is_and_none_preserves_exchange_state() {
         let mut preparation = PrepareOrder {
-            order: SubmitOrder {
-                order_type: arb_domain::OrderType::Limit,
-                quote_quantity: None,
-                venue: Venue::Aster,
-                market_type: MarketType::Futures,
-                instrument: "BTCUSDT".into(),
-                side: OrderSide::Buy,
-                position_side: PositionSide::Long,
-                quantity: Decimal::ONE,
-                limit_price: Decimal::from(100),
-                time_in_force: TimeInForce::Ioc,
-                reduce_only: false,
-                client_order_id: arb_domain::ClientOrderId::new("aster-lev-test").unwrap(),
+            order: {
+                let mut order = submit_order_with_client_order_id(
+                    Venue::Aster,
+                    MarketType::Futures,
+                    "aster-lev-test",
+                );
+                order.position_side = PositionSide::Long;
+                order
             },
             current_quantity: Decimal::ZERO,
             leverage: Some(Decimal::ONE),

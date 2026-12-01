@@ -1,0 +1,15 @@
+[package]
+name = "arb-adapter-testkit"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+arb-domain.workspace = true
+reqwest.workspace = true
+rust_decimal.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

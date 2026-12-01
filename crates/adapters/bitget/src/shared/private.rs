@@ -107,6 +107,30 @@ impl BitgetPrivateRest {
             self.credentials.api_secret(),
             &format!("{timestamp}{}{request_path}{body}", method.as_str()),
         )?;
+        let response = self
+            .request_builder(
+                method,
+                &request_path,
+                body,
+                timestamp,
+                &signature,
+                extra_headers,
+            )
+            .send()
+            .await
+            .map_err(|error| BitgetPrivateRestError::Transport(error.to_string()))?;
+        BitgetPrivateResponse::from_response(response).await
+    }
+
+    fn request_builder(
+        &self,
+        method: Method,
+        request_path: &str,
+        body: &str,
+        timestamp: u64,
+        signature: &str,
+        extra_headers: &[(&'static str, &'static str)],
+    ) -> reqwest::RequestBuilder {
         let mut request = self
             .client
             .request(method, format!("{BASE_URL}{request_path}"))
@@ -123,11 +147,7 @@ impl BitgetPrivateRest {
         for (name, value) in extra_headers {
             request = request.header(*name, *value);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| BitgetPrivateRestError::Transport(error.to_string()))?;
-        BitgetPrivateResponse::from_response(response).await
+        request
     }
 }
 
@@ -326,6 +346,7 @@ fn unix_millis() -> Result<u64, BitgetPrivateRestError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arb_adapter_testkit::{assert_header_present, assert_header_value, install_tls_provider};
     use arb_domain::{ClientOrderId, MarketType, OrderSide, PositionSide, TimeInForce, Venue};
     use rust_decimal::Decimal;
 
@@ -362,6 +383,18 @@ mod tests {
             sign_payload("secret", "1POST/api/v2/mix/order/place-order{}").unwrap(),
             "Dxy03Dh28nbhf0mE7N+68jOHjkjzTMR7Lx9kb75GdKQ="
         );
+    }
+
+    #[test]
+    fn private_requests_include_the_channel_header() {
+        install_tls_provider();
+        let rest = BitgetPrivateRest::new(BitgetCredentials::new("key", "secret", "pass")).unwrap();
+        let request = rest
+            .request_builder(Method::GET, "/api/v2/account", "", 1, "signature", &[])
+            .build()
+            .unwrap();
+        assert_header_present(request.headers(), BITGET_CHANNEL_HEADER);
+        assert_header_value(request.headers(), BITGET_CHANNEL_HEADER, "n7lmw");
     }
 
     #[test]

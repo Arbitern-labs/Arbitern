@@ -1,6 +1,6 @@
 //! 账户发现、只读验证与产品 Adapter 工厂的应用层路由表。
 //!
-//! 本模块按 Venue 选择身份/钱包能力发现器，并按精确 `Venue + MarketType` 构造账户快照、
+//! 本模块通过 Venue 注册表或旧工厂选择身份/钱包能力发现器，并按精确 `Venue + MarketType` 构造账户快照、
 //! 私有流和下单执行 Port；显式维护的查询绑定不要求双向模式且不进入执行 Registry。受管合约的模式检查通过后才供 `AccountRuntimeManager` 启动产品 Supervisor。它集中约束凭据
 //! 形状和受支持产品，但不保存账户、不持有长期任务，也不把首次产品快照误当成保存门禁；
 //! HTTP 签名、响应解析和协议重连仍由各交易所 Adapter 实现。
@@ -8,11 +8,6 @@
 use crate::{
     account_runtime::AccountExecutionPorts,
     account_store::{AccountWalletProfile, RuntimeAccount},
-};
-use adapter_aster::{
-    AsterConnectionDiagnostics, AsterConnectionDiagnosticsAdapter, AsterCredentials,
-    AsterFuturesAccountAdapter, AsterFuturesOrderAdapter, AsterSpotAccountAdapter,
-    AsterSpotOrderAdapter,
 };
 use adapter_binance::{
     BinanceConnectionDiagnostics, BinanceConnectionDiagnosticsAdapter, BinanceCredentials,
@@ -59,7 +54,11 @@ use arb_domain::{
     ReferenceData, Venue,
 };
 use arb_engine_core::MarketStore;
-use arb_ports::{AccountDataError, AccountEventStreamPort, AccountSnapshotPort};
+pub(crate) use arb_ports::venue_module::AccountWalletEquityKind;
+use arb_ports::{
+    AccountDataError, AccountEventStreamPort, AccountSnapshotPort,
+    venue_module::{AccountFactoryContext, AccountPorts, ExecutionContext, ExecutionPurpose},
+};
 use rust_decimal::Decimal;
 use std::sync::Arc;
 
@@ -218,19 +217,6 @@ pub(crate) struct AccountVerifier {
     market_store: Arc<MarketStore>,
 }
 
-/// `arbitern` account wallet equity closures are product-family specific even when several products
-/// share one logical account identity.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum AccountWalletEquityKind {
-    Futures,
-    Spot,
-    Unified,
-    Stock,
-    CrossExchange,
-    Shared,
-    OnChain,
-}
-
 /// 一个产品运行时所需的快照请求，以及共享同一 Adapter 的两个出站端口。
 pub(crate) struct AccountRuntimePorts {
     /// 仅覆盖当前产品的账户身份和 Instrument 请求。
@@ -250,13 +236,14 @@ impl AccountRuntimePorts {
     where
         T: AccountSnapshotPort + AccountEventStreamPort + 'static,
     {
-        let adapter = Arc::new(adapter);
-        let snapshot_port: Arc<dyn AccountSnapshotPort> = adapter.clone();
-        let stream_port: Arc<dyn AccountEventStreamPort> = adapter;
+        Self::from_ports(request, AccountPorts::from_adapter(adapter))
+    }
+
+    fn from_ports(request: AccountSnapshotRequest, ports: AccountPorts) -> Self {
         Self {
             request,
-            snapshot_port,
-            stream_port,
+            snapshot_port: ports.snapshot,
+            stream_port: ports.stream,
         }
     }
 }
@@ -285,6 +272,16 @@ impl AccountVerifier {
         wallet_profile: AccountWalletProfile,
         kind: AccountWalletEquityKind,
     ) -> Result<Decimal, AccountDataError> {
+        if let Some(module) = crate::venue_registry::venue_module(account.venue) {
+            return module
+                .wallet_equity(
+                    &account.secrets.aster_venue_credentials(),
+                    &account.account_id,
+                    wallet_profile,
+                    kind,
+                )
+                .await;
+        }
         match (account.venue, wallet_profile, kind) {
             (Venue::Binance, profile, AccountWalletEquityKind::Futures) => {
                 BinanceConnectionDiagnosticsAdapter::new(BinanceCredentials::new(
@@ -412,20 +409,6 @@ impl AccountVerifier {
                     account.account_id.clone(),
                 )?
                 .onchain_wallet_equity(&account.account_id)
-                .await
-            }
-            (Venue::Aster, _, AccountWalletEquityKind::Futures) => {
-                AsterConnectionDiagnosticsAdapter::new(AsterCredentials::new(
-                    account.secrets.api_secret.clone(),
-                )?)?
-                .futures_wallet_equity()
-                .await
-            }
-            (Venue::Aster, _, AccountWalletEquityKind::Spot) => {
-                AsterConnectionDiagnosticsAdapter::new(AsterCredentials::new(
-                    account.secrets.api_secret.clone(),
-                )?)?
-                .spot_wallet_equity()
                 .await
             }
             (Venue::Kraken, _, AccountWalletEquityKind::Shared) => {
@@ -560,36 +543,22 @@ impl AccountVerifier {
             .await
     }
 
-    pub(crate) async fn aster_connection_diagnostics(
-        &self,
-        account: &RuntimeAccount,
-    ) -> Result<AsterConnectionDiagnostics, AccountDataError> {
-        if account.venue != Venue::Aster {
-            return Err(AccountDataError::InvalidRequest(
-                "Aster connection diagnostics received another venue".into(),
-            ));
-        }
-        AsterConnectionDiagnosticsAdapter::new(AsterCredentials::new(
-            account.secrets.api_secret.clone(),
-        )?)?
-        .diagnose()
-        .await
-    }
-
     pub(crate) async fn market_metadata_ready(&self, account: &RuntimeAccount) -> bool {
-        // 钱包快照无需受管公共币对。Hyperliquid 的 clearinghouseState 可以独立提供
-        // Futures 余额/风险，且执行 Adapter 自己加载全量 perp 元数据；具体 instrument
-        // 的仓位和下单准入仍由监控元数据决定。其他衍生品继续等待本产品的 Instrument，
-        // 避免用别的 Venue 或 MarketType 的规则启动。
-        if account.venue == Venue::Hyperliquid && account.market_type == MarketType::Futures {
-            return true;
-        }
-        if account.venue == Venue::Aster
-            || matches!(
-                account.market_type,
-                MarketType::Spot | MarketType::CrossMargin | MarketType::Stock
-            )
-        {
+        // Hyperliquid Futures 钱包可独立读取余额和风险，执行端口自行加载 perp 元数据。
+        // 已注册产品自行声明是否需要公共元数据，旧产品沿用应用规则。
+        let can_start_unscoped =
+            crate::venue_registry::product_module(account.venue, account.market_type).map_or_else(
+                || {
+                    (account.venue == Venue::Hyperliquid
+                        && account.market_type == MarketType::Futures)
+                        || matches!(
+                            account.market_type,
+                            MarketType::Spot | MarketType::CrossMargin | MarketType::Stock
+                        )
+                },
+                arb_ports::venue_module::ProductModule::account_startup_without_public_metadata,
+            );
+        if can_start_unscoped {
             return true;
         }
         self.market_store
@@ -616,6 +585,20 @@ impl AccountVerifier {
         // 先取得按产品筛选的请求和 Gate 合约乘数；稳定账户模式来自持久账户库。
         let (request, gate_contracts) = self.runtime_context(account).await?;
         let okx_swap_contracts = self.okx_swap_contracts(account).await?;
+        if let Some(product) =
+            crate::venue_registry::product_module(account.venue, account.market_type)
+        {
+            let ports = product
+                .account(
+                    &account.secrets.aster_venue_credentials(),
+                    account_factory_context(account),
+                )
+                .await?;
+            return match ports {
+                Some(ports) => Ok(AccountRuntimePorts::from_ports(request, ports)),
+                None => unsupported(account),
+            };
+        }
         let binance_portfolio_margin =
             account.wallet_profile == AccountWalletProfile::BinancePortfolio;
         if binance_portfolio_margin
@@ -799,14 +782,6 @@ impl AccountVerifier {
                     kraken_futures_api_secret,
                 ))
             ),
-            (Venue::Aster, MarketType::Futures) => runtime!(
-                request,
-                AsterFuturesAccountAdapter::new(AsterCredentials::new(api_secret)?)
-            ),
-            (Venue::Aster, MarketType::Spot) => runtime!(
-                request,
-                AsterSpotAccountAdapter::new(AsterCredentials::new(api_secret)?)
-            ),
             _ => return unsupported(account),
         })
     }
@@ -853,6 +828,36 @@ impl AccountVerifier {
         let (_, gate_contracts) = self.runtime_context(account).await?;
         let gate_cross_ex_contracts = self.gate_cross_ex_contracts(account).await;
         let okx_swap_contracts = self.okx_swap_contracts(account).await?;
+        let set_balance_policy = |mut ports: AccountExecutionPorts| {
+            // The verified product route selects both the protocol and funds semantics.
+            ports.opening_balance_policy = crate::account_runtime::OpeningBalancePolicy::for_route(
+                account.venue,
+                account.market_type,
+                account.wallet_profile,
+            );
+            ports
+        };
+        if let Some(product) =
+            crate::venue_registry::product_module(account.venue, account.market_type)
+        {
+            let purpose = if recovery_only {
+                ExecutionPurpose::Recovery
+            } else {
+                ExecutionPurpose::Trading
+            };
+            return Ok(product
+                .execution(
+                    &account.secrets.aster_venue_credentials(),
+                    ExecutionContext {
+                        account: account_factory_context(account),
+                        instruments,
+                        purpose,
+                    },
+                )
+                .await?
+                .map(AccountExecutionPorts::from_ports)
+                .map(set_balance_policy));
+        }
         let (api_key, api_secret) = (
             account.secrets.api_key.clone(),
             account.secrets.api_secret.clone(),
@@ -1039,36 +1044,9 @@ impl AccountVerifier {
                     .map_err(order_build_error)?;
                 Some(AccountExecutionPorts::from_adapter_with_history(adapter))
             }
-            (Venue::Aster, MarketType::Futures) => {
-                let adapter = AsterFuturesOrderAdapter::new(AsterCredentials::new(api_secret)?)
-                    .map_err(order_build_error)?;
-                let adapter = if recovery_only {
-                    adapter
-                } else {
-                    adapter.initialize().await.map_err(order_build_error)?
-                };
-                Some(AccountExecutionPorts::from_adapter_with_history(adapter))
-            }
-            (Venue::Aster, MarketType::Spot) => {
-                let adapter = AsterSpotOrderAdapter::new(AsterCredentials::new(api_secret)?)
-                    .map_err(order_build_error)?
-                    .initialize()
-                    .await
-                    .map_err(order_build_error)?;
-                Some(AccountExecutionPorts::from_adapter_with_history(adapter))
-            }
             _ => None,
         };
-        Ok(ports.map(|mut ports| {
-            // The same verified product route selects both the protocol and funds semantics.
-            // Cash absence never grants a margin exemption at execution time.
-            ports.opening_balance_policy = crate::account_runtime::OpeningBalancePolicy::for_route(
-                account.venue,
-                account.market_type,
-                account.wallet_profile,
-            );
-            ports
-        }))
+        Ok(ports.map(set_balance_policy))
     }
 
     async fn gate_cross_ex_contracts(
@@ -1201,6 +1179,14 @@ impl AccountVerifier {
     }
 }
 
+fn account_factory_context(account: &RuntimeAccount) -> AccountFactoryContext<'_> {
+    AccountFactoryContext {
+        account_id: &account.account_id,
+        wallet_profile: account.wallet_profile,
+        metadata: &[],
+    }
+}
+
 // Account adapter construction/initialization must preserve transient rejection classes so the
 // supervisor can back off on read failures. This is pre-submit setup and never authorizes a
 // submit retry or a new client order after an indeterminate submission.
@@ -1250,6 +1236,48 @@ mod tests {
     use crate::account_store::{AccountSecrets, RuntimeAccount};
     use arb_domain::{InstrumentKind, InstrumentMetadata, RiskLimitSource};
     use std::collections::HashSet;
+
+    #[tokio::test]
+    async fn registered_aster_account_and_recovery_bindings_need_no_public_metadata() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let verifier = AccountVerifier::new(Arc::new(MarketStore::new()));
+        let mut account = RuntimeAccount {
+            venue: Venue::Aster,
+            market_type: MarketType::Futures,
+            account_id: "aster-recovery-fixture".into(),
+            wallet_profile: AccountWalletProfile::Standard,
+            secrets: AccountSecrets {
+                api_key: String::new(),
+                api_secret: format!("0x{:064x}", 1),
+                passphrase: None,
+                futures_api_key: None,
+                futures_api_secret: None,
+            },
+        };
+        assert!(verifier.market_metadata_ready(&account).await);
+        let ports = verifier.build_runtime(&account).await.unwrap();
+        assert_eq!(ports.request.account.venue, Venue::Aster);
+        assert_eq!(ports.request.account.account_id, account.account_id);
+        assert!(ports.request.instruments.is_empty());
+
+        let recovery = verifier
+            .build_order_recovery(&account, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(recovery.recovery.is_some());
+        assert!(recovery.history.is_some());
+
+        account.market_type = MarketType::UsdmFutures;
+        assert!(verifier.build_runtime(&account).await.is_err());
+        assert!(
+            verifier
+                .build_order_recovery(&account, &[])
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn recovery_binding_does_not_require_derivative_position_mode_or_market_scope() {

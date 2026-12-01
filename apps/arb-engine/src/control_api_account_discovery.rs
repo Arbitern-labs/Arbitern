@@ -86,33 +86,15 @@ where
     request().await
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct AccountDiscovery {
-    pub(crate) markets: Vec<MarketType>,
-    pub(crate) wallet_profile: AccountWalletProfile,
-    /// 交易所报告的提现或资金划转能力；仅供后台状态和前端安全提示使用。
-    pub(crate) funds_permission_enabled: bool,
-}
-
-impl AccountDiscovery {
-    fn standard(markets: Vec<MarketType>) -> Self {
-        Self {
-            markets,
-            wallet_profile: AccountWalletProfile::Standard,
-            funds_permission_enabled: false,
-        }
-    }
-
-    fn with_funds_permission(mut self, enabled: bool) -> Self {
-        self.funds_permission_enabled = enabled;
-        self
-    }
-}
+pub(crate) use arb_domain::AccountDiscovery;
 
 pub(super) async fn discover_account_routes(
     verifier: &AccountVerifier,
     account: &mut NewAccount,
 ) -> Result<AccountDiscovery, ApiError> {
+    if let Some(module) = crate::venue_registry::venue_module(account.venue) {
+        return discover_registered_routes(module, account).await;
+    }
     // 能力发现决定账户表单最终启用的产品集合；各 Venue 的权限字段含义不同，故保留
     // 分 Venue 函数，不能用一个“是否可交易”布尔值替代产品级语义。
     match account.venue {
@@ -122,7 +104,7 @@ pub(super) async fn discover_account_routes(
         Venue::Bitget => discover_bitget_routes(verifier, account).await,
         Venue::Gate | Venue::GateCrossEx => discover_gate_routes(verifier, account).await,
         Venue::Hyperliquid => discover_hyperliquid_routes(verifier, account).await,
-        Venue::Aster => discover_aster_routes(verifier, account).await,
+        Venue::Aster => unreachable!("Aster discovery is registered"),
         Venue::Kraken => discover_kraken_routes(verifier, account).await,
     }
 }
@@ -176,6 +158,7 @@ pub(super) async fn discover_binance_routes(
         ));
     }
     Ok(AccountDiscovery {
+        exchange_account_id: None,
         markets,
         wallet_profile: if diagnostics.portfolio_margin_retail_enabled {
             AccountWalletProfile::BinancePortfolio
@@ -350,6 +333,7 @@ pub(super) async fn discover_bitget_routes(
         ));
     }
     Ok(AccountDiscovery {
+        exchange_account_id: None,
         markets,
         wallet_profile: match diagnostics.account_mode {
             adapter_bitget::BitgetAccountMode::Classic => AccountWalletProfile::BitgetClassic,
@@ -388,6 +372,7 @@ pub(super) async fn discover_gate_routes(
         ));
     }
     Ok(AccountDiscovery {
+        exchange_account_id: None,
         markets,
         wallet_profile: if diagnostics.unified_account {
             AccountWalletProfile::GateUnified
@@ -470,28 +455,28 @@ pub(super) async fn discover_kraken_routes(
     }
 }
 
-pub(super) async fn discover_aster_routes(
-    verifier: &AccountVerifier,
+async fn discover_registered_routes(
+    module: &dyn arb_ports::venue_module::VenueModule,
     account: &mut NewAccount,
 ) -> Result<AccountDiscovery, ApiError> {
-    let route = account.route(MarketType::Futures);
+    let venue = module.venue();
+    let credentials = account.secrets.aster_venue_credentials();
     match tokio::time::timeout(
         ACCOUNT_VERIFY_TIMEOUT,
-        retry_account_transport(Venue::Aster, "capability_discovery", || {
-            verifier.aster_connection_diagnostics(&route)
+        retry_account_transport(venue, "capability_discovery", || {
+            module.discover(&credentials, &account.exchange_account_id)
         }),
     )
     .await
     {
-        Ok(Ok(diagnostics)) => {
-            account.exchange_account_id = diagnostics.exchange_account_id;
-            Ok(AccountDiscovery::standard(vec![
-                MarketType::Futures,
-                MarketType::Spot,
-            ]))
+        Ok(Ok(mut discovery)) => {
+            if let Some(id) = discovery.exchange_account_id.take() {
+                account.exchange_account_id = id;
+            }
+            Ok(discovery)
         }
-        Ok(Err(error)) => Err(map_account_discovery_error(Venue::Aster, error)),
-        Err(_) => Err(account_discovery_timeout(Venue::Aster)),
+        Ok(Err(error)) => Err(map_account_discovery_error(venue, error)),
+        Err(_) => Err(account_discovery_timeout(venue)),
     }
 }
 

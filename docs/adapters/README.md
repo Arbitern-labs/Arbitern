@@ -215,3 +215,9 @@ OKX Spot 與 Cross Margin 都讀取 `GET /api/v5/market/ticker?instId=...`，每
 - [Aster](aster.md)
 
 資金費跨源身份：Bybit transaction-log `tradeId` = private execution `execId`；Hyperliquid REST/WS 均採用完整 `coin-time`（毫秒）。Binance/OKX/Bitget/Gate/CrossEx 的賬戶 WS 不輸出無可對齊身份的資金費，交由各自 REST history 入賬；餘額和倉位更新保持獨立。詳見[賬戶契約](../account-convergence.md)。
+
+## 註冊 Venue 與產品模塊
+
+以 Aster 爲例，實現 `VenueModule` 和各產品的 `ProductModule`，聲明憑據欄位及產品工廠能力，再把 Venue 模塊加入應用的 `venue_registry`。公開行情產品需要匹配的 `PIPELINES` 規格。對外可註冊的帳戶路由需要對應的私有帳戶及執行工廠，並繼續由 `SUPPORTED_ACCOUNT_ROUTES` 聲明。每個產品工廠建立自己的實例，應用持有運行期依賴和監督任務。
+
+協議測試可用 `arb-adapter-testkit` 共享領域請求構造和協議斷言。脫敏載荷留在其所屬 Adapter。

@@ -7,17 +7,16 @@
 
 use crate::{
     architecture_contract::{
-        ASTER_FUTURES_PIPELINE, ASTER_SPOT_PIPELINE, BINANCE_CROSS_MARGIN_PIPELINE,
-        BINANCE_FUTURES_PIPELINE, BINANCE_SPOT_PIPELINE, BINANCE_STOCK_PIPELINE,
-        BITGET_FUTURES_PIPELINE, BITGET_SPOT_PIPELINE, BYBIT_FUTURES_PIPELINE, BYBIT_SPOT_PIPELINE,
-        GATE_CROSSEX_FUTURES_PIPELINE, GATE_CROSSEX_SPOT_PIPELINE, GATE_FUTURES_PIPELINE,
-        GATE_SPOT_PIPELINE, GATE_STOCK_PIPELINE, HYPERLIQUID_FUTURES_PIPELINE,
-        HYPERLIQUID_SPOT_PIPELINE, KRAKEN_FUTURES_PIPELINE, KRAKEN_SPOT_PIPELINE,
-        OKX_CROSS_MARGIN_PIPELINE, OKX_PIPELINE, OKX_SPOT_PIPELINE, PIPELINES, PipelineSpec,
+        BINANCE_CROSS_MARGIN_PIPELINE, BINANCE_FUTURES_PIPELINE, BINANCE_SPOT_PIPELINE,
+        BINANCE_STOCK_PIPELINE, BITGET_FUTURES_PIPELINE, BITGET_SPOT_PIPELINE,
+        BYBIT_FUTURES_PIPELINE, BYBIT_SPOT_PIPELINE, GATE_CROSSEX_FUTURES_PIPELINE,
+        GATE_CROSSEX_SPOT_PIPELINE, GATE_FUTURES_PIPELINE, GATE_SPOT_PIPELINE, GATE_STOCK_PIPELINE,
+        HYPERLIQUID_FUTURES_PIPELINE, HYPERLIQUID_SPOT_PIPELINE, KRAKEN_FUTURES_PIPELINE,
+        KRAKEN_SPOT_PIPELINE, OKX_CROSS_MARGIN_PIPELINE, OKX_PIPELINE, OKX_SPOT_PIPELINE,
+        PIPELINES, PipelineSpec,
     },
     subscription_registry::{MarketPipelineControl, Route},
 };
-use adapter_aster::{AsterFuturesMarketDataAdapter, AsterSpotMarketDataAdapter};
 use adapter_binance::{
     BinanceCrossMarginMarketDataAdapter, BinanceSpotMarketDataAdapter,
     BinanceUsdmFuturesMarketDataAdapter,
@@ -250,6 +249,28 @@ impl MarketPipelineManager {
         route: Route,
     ) -> Result<(Arc<dyn MarketDataAdapter>, &'static PipelineSpec)> {
         let status = self.status_tx.clone();
+        if let Some(product) = crate::venue_registry::product_module(route.0, route.1) {
+            let spec = PIPELINES
+                .iter()
+                .find(|spec| (spec.venue, spec.market_type) == route)
+                .with_context(|| format!("missing pipeline spec for {}", product.runtime_name()))?;
+            let Some(adapter) = product.market_data(arb_ports::venue_module::MarketDataContext {
+                status,
+                scan_instruments: (route.0 == Venue::GateCrossEx)
+                    .then(|| self.cross_ex_routes.scan_receiver(route.1)),
+            }) else {
+                return unsupported_route(route);
+            };
+            return Ok((adapter, spec));
+        }
+        self.create_legacy_adapter(route, status)
+    }
+
+    fn create_legacy_adapter(
+        &self,
+        route: Route,
+        status: mpsc::Sender<AdapterStatus>,
+    ) -> Result<(Arc<dyn MarketDataAdapter>, &'static PipelineSpec)> {
         let adapter = match route {
             (Venue::Okx, MarketType::Swap) => {
                 adapter!(OkxSwapMarketDataAdapter::new(status), OKX_PIPELINE)
@@ -339,13 +360,6 @@ impl MarketPipelineManager {
                 adapter_kraken::new_spot_market_data_adapter(status),
                 KRAKEN_SPOT_PIPELINE
             ),
-            (Venue::Aster, MarketType::Futures) => adapter!(
-                AsterFuturesMarketDataAdapter::new(status),
-                ASTER_FUTURES_PIPELINE
-            ),
-            (Venue::Aster, MarketType::Spot) => {
-                adapter!(AsterSpotMarketDataAdapter::new(status), ASTER_SPOT_PIPELINE)
-            }
             _ => return unsupported_route(route),
         };
         Ok(adapter)
@@ -486,3 +500,35 @@ async fn ingest_with_cross_ex_routes(
 
 #[cfg(test)]
 mod public_smoke;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arb_engine_core::{MarketChangeHub, TickStore};
+
+    #[test]
+    fn aster_market_routes_are_exclusive_to_the_registry() {
+        let (status, _receiver) = mpsc::channel(1);
+        let manager = MarketPipelineManager::new(
+            status.clone(),
+            CancellationToken::new(),
+            Arc::new(MarketIngestor::new(
+                Arc::new(TickStore::new()),
+                Arc::new(MarketChangeHub::new()),
+            )),
+            Arc::new(MarketStore::new()),
+            Arc::new(CrossExRouteTable::new()),
+        );
+        for market in [MarketType::Spot, MarketType::Futures] {
+            let route = (Venue::Aster, market);
+            let (adapter, spec) = manager.create_adapter(route).unwrap();
+            assert_eq!((adapter.venue(), adapter.market_type()), route);
+            assert_eq!((spec.venue, spec.market_type), route);
+            assert!(
+                manager
+                    .create_legacy_adapter(route, status.clone())
+                    .is_err()
+            );
+        }
+    }
+}

@@ -21,3 +21,6 @@ pub use execution::spot::AsterSpotOrderAdapter;
 pub use market_data::futures::AsterFuturesMarketDataAdapter;
 pub use market_data::spot::AsterSpotMarketDataAdapter;
 pub use shared::private::AsterCredentials;
+
+mod venue_module;
+pub use venue_module::MODULE;

@@ -53,3 +53,9 @@ Binance Spot、Bybit Spot 與 Bybit Futures 共用無狀態協議配置的 WS RP
 LIQ/ADL 的源 Fill、卡片分配與補償命令分別由 Domain 事實、Engine 內存規劃和 Apps 掃描器承載。真實分配寫入不可變賬本並進入 Episode 審計；補償不從 Tick 發起。卡片後臺持久化與查詢掃描並行，二者在同一所有者取消後 join，慢 SQLite 不延遲查單。
 
 全局風險使用獨立 ControlState 配置，Engine 在內存緩存跨卡成本並統一計算有效閾值。整點資金費由 `CardFundingRuntime` 擁有快照、重試和持久化生命週期，Engine 只負責選腿與估算公式，MarketDataAdapter 只解析各交易所歷史 rate/mark。一次性查詢複用既有 Pipeline 工廠，不啓動新行情管線。資金費快照和估算收益屬於可清理投影，真實資金費賬本不使用這些估值。Application 在清庫前 join 估算任務。
+
+## Venue 模塊與產品工廠
+
+應用的靜態 Venue 註冊表向 Aster 試點提供兩級構造入口。Venue 模塊聲明憑據欄位，並返回帳戶身份、產品能力和錢包模式。產品模塊使用運行期的 `(Venue, MarketType)`，提供公開行情、私有帳戶及執行工廠，各能力可以獨立選用。工廠只依賴 Domain 與 Ports 契約。
+
+應用繼續持有配置、帳戶存儲、發現超時和重試、`PipelineSpec`、任務池與取消流程。Gate CrossEx 對外與存儲路由沿用現有運行期身份轉換。`SUPPORTED_ACCOUNT_ROUTES` 仍是對外可註冊帳戶產品的權威清單。執行端口在構造時裝入現有應用包裝器，Tick 直接使用已註冊的執行端口。

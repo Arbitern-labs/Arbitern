@@ -908,32 +908,15 @@ fn event_time_ns(value: &Value) -> Result<i64, AccountDataError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::{AccountInstrumentKey, AccountScope, RiskMetricKind};
+    use arb_adapter_testkit::account_snapshot_request;
+    use arb_domain::RiskMetricKind;
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::{accept_async, connect_async, tungstenite::Message};
 
-    fn request(market_type: MarketType) -> AccountSnapshotRequest {
-        AccountSnapshotRequest {
-            account: AccountScope {
-                venue: Venue::Aster,
-                account_id: "0xabc".into(),
-            },
-            instruments: vec![AccountInstrument {
-                key: AccountInstrumentKey {
-                    market_type,
-                    instrument: "BTCUSDT".into(),
-                },
-                base_asset: "BTC".into(),
-                quote_asset: "USDT".into(),
-                settle_asset: Some("USDT".into()),
-            }],
-        }
-    }
-
     #[test]
     fn empty_futures_scope_does_not_emit_uncovered_positions() {
-        let mut request = request(MarketType::Futures);
+        let mut request = account_snapshot_request(Venue::Aster, MarketType::Futures);
         request.instruments.clear();
         let value = serde_json::json!([
             {"symbol":"BTCUSDT", "positionSide":"LONG", "positionAmt":"2"}
@@ -951,7 +934,12 @@ mod tests {
             "symbol":"BTCUSDT", "positionSide":"SHORT", "positionAmt":"2",
             "entryPrice":"100", "liquidationPrice":"80", "leverage":"5", "updateTime":7
         }]);
-        let positions = parse_futures_positions(&value, &request(MarketType::Futures), 1).unwrap();
+        let positions = parse_futures_positions(
+            &value,
+            &account_snapshot_request(Venue::Aster, MarketType::Futures),
+            1,
+        )
+        .unwrap();
         assert_eq!(positions[0].quantity, Decimal::new(2, 0));
         assert_eq!(positions[0].key.side, PositionSide::Short);
         assert_eq!(positions[0].net_side, None);
@@ -965,7 +953,7 @@ mod tests {
                 "balance": "100",
                 "availableBalance": "12.5"
             }]),
-            &request(MarketType::Futures),
+            &account_snapshot_request(Venue::Aster, MarketType::Futures),
             1,
         )
         .unwrap();
@@ -989,7 +977,12 @@ mod tests {
             {"symbol":"BTCUSDT", "positionSide":"BOTH", "positionAmt":"3", "updateTime":8},
             {"symbol":"BTCUSDT", "positionSide":"BOTH", "positionAmt":"0", "updateTime":9}
         ]);
-        let positions = parse_futures_positions(&value, &request(MarketType::Futures), 1).unwrap();
+        let positions = parse_futures_positions(
+            &value,
+            &account_snapshot_request(Venue::Aster, MarketType::Futures),
+            1,
+        )
+        .unwrap();
         assert_eq!(positions.len(), 3);
         assert_eq!(positions[0].quantity, Decimal::from(2));
         assert_eq!(positions[0].net_side, Some(OrderSide::Sell));
@@ -1007,7 +1000,7 @@ mod tests {
                 "e":"ACCOUNT_UPDATE", "E":10,
                 "a":{"B":[],"P":[{"s":"BTCUSDT","ps":"BOTH","pa":"-2"}]}
             }),
-            &request(MarketType::Futures),
+            &account_snapshot_request(Venue::Aster, MarketType::Futures),
         )
         .unwrap();
         assert!(matches!(
@@ -1021,7 +1014,13 @@ mod tests {
 
     #[test]
     fn rejects_wrong_product_before_network_access() {
-        assert!(validate_request(&request(MarketType::Spot), MarketType::Futures).is_err());
+        assert!(
+            validate_request(
+                &account_snapshot_request(Venue::Aster, MarketType::Spot),
+                MarketType::Futures,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1038,7 +1037,7 @@ mod tests {
         let events = parse_stream_events(
             StreamProfile::Futures,
             &value,
-            &request(MarketType::Futures),
+            &account_snapshot_request(Venue::Aster, MarketType::Futures),
         )
         .unwrap();
         let AccountEvent::Fill(fill) = &events[1] else {
