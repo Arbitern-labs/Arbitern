@@ -397,6 +397,10 @@
 .wbp .sys-code{font-size:12px;word-break:break-all;user-select:all}
 .wbp .sys-token{display:flex;align-items:center;gap:8px;margin-top:8px}
 .wbp .sys-token code{flex:1;min-width:0;padding:6px 8px;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);font-family:var(--font-num);font-size:12px;word-break:break-all;user-select:all}
+.wbp .access-token-scope-option{border-color:var(--line-2);background:var(--panel-2)}
+.wbp .access-token-scope-option strong,.wbp .access-token-scope-list code{color:var(--text)}
+.wbp .access-token-scope-option small{color:var(--text-2)}
+.wbp .access-token-scope-list code{border-color:var(--line-2)}
 .wbp .sys .sgrp table.g .inp{height:26px}
 /* 公式资源沿用原有编辑器：把它用到的旧版 / shadcn 变量映射到工作台主题 */
 .wbp .sys-legacy{--legacy-acc:var(--accent);--legacy-line:var(--line);--legacy-line2:var(--line-2);padding:14px 16px;font-size:12.5px}

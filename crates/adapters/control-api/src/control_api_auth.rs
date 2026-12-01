@@ -10,6 +10,26 @@ use super::{
     Response, Result, Serialize, SocketAddr, State, StatusCode, control_json, env, header,
 };
 
+use arb_ports::AuthPort;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(super) struct ControlAuthState {
+    pub(super) auth_required: bool,
+    pub(super) auth: Arc<dyn AuthPort>,
+    pub(super) ui_preferences: Arc<super::UiPreferences>,
+}
+
+impl From<&ControlApiState> for ControlAuthState {
+    fn from(state: &ControlApiState) -> Self {
+        Self {
+            auth_required: state.auth_required,
+            auth: state.auth.clone(),
+            ui_preferences: state.ui_preferences.clone(),
+        }
+    }
+}
+
 const SESSION_COOKIE: &str = "arbitern_session";
 const CSRF_COOKIE: &str = "arbitern_csrf";
 
@@ -43,11 +63,21 @@ pub(super) struct TotpEnrollmentResponse {
 }
 
 pub(super) async fn require_auth(
-    State(state): State<ControlApiState>,
+    State(state): State<ControlAuthState>,
     request: Request,
     next: Next,
 ) -> Response {
     let path = request.uri().path();
+    if (path == "/api/v1" || path.starts_with("/api/v1/"))
+        && request
+            .headers()
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(super::core_bearer::is_bearer)
+    {
+        return auth_failure_response(AuthFailure::InvalidSession);
+    }
     // 登录页本身也要按所选语言渲染，因此界面语言读取与认证引导路由同样公开；
     // 写入只在全新部署尚未选择语言时公开，之后修改仍需要会话。
     let public = is_public_auth_path(path)

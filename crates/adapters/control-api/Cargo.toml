@@ -35,6 +35,7 @@ adapter-okx.workspace = true
 adapter-hyperliquid.workspace = true
 adapter-sqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true

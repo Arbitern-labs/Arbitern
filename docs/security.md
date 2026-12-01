@@ -23,6 +23,14 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 - [SQLite 賬本](/crates/adapters/sqlite/src/lib.rs)：由事實/控制/Operator 狀態 Port 注入，默認路徑爲控制目錄下 `ledger.sqlite3`；會話和訪問令牌只存 SHA-256 摘要，但通知 `config_json` 包含 webhook、Bark push URL 或 Telegram bot token/chat id 的明文 JSON，因此數據庫、WAL、SHM 與備份必須作爲同一高敏感數據集保護。
 - [通知 HTTP Adapter](/crates/adapters/notification/src/lib.rs)：只接收通過領域校驗的 Lark/Bark/Telegram 配置，統一使用 TLS 與 10 秒客戶端超時；錯誤不回顯請求憑據，但服務商拒絕時會記錄最多 200 字符的響應預覽，因此日誌仍按敏感數據保護。
 
+## 只讀訪問令牌
+
+控制台透過 `/api/v1/tokens` 管理令牌。簽發請求包含 `alias` 及至少一項 `scopes`，目前允許 `read:catalog` 和 `read:markets`。列表與簽發回傳的元資料包含權限，明文只在簽發回應中顯示一次。修改權限需另行簽發並撤銷舊令牌。
+
+`/api/v1` 拒絕 Bearer，包含 TOTP 尚未綁定或應用認證關閉時。控制台沿用既有上游准入，以及 TOTP 綁定後的 Cookie 和寫請求 CSRF。Core v0 的獨立中間件已實作，無效或已撤銷的令牌回傳 401，缺少所需權限回傳 403。正式 `/api/core/v0` 路由留待下一步接入。
+
+SQLite 的 `access_tokens` 建表定義直接增加必要的 `scopes_json` 欄位。P2a 使用新 schema 的資料庫，既有無權限欄位的 ledger 不會自動升級。
+
 ## 密鑰與配置規則
 
 - 禁止把真實祕密寫入源碼、受版本控制配置、測試 fixture、日誌、截圖、文檔或提交歷史。

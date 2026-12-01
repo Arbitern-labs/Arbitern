@@ -3,11 +3,14 @@
 //! 本模块接收令牌管理请求并通过 `AccessTokenStatePort` 读写状态，输出仅在签发时可见的明文或
 //! 脱敏视图；HTTP 鉴权路由、数据库实现、秘密配置和交易所凭据不属于本模块。
 
-use arb_domain::{ACCESS_TOKEN_PREFIX, AccessTokenRecord, AccessTokenView};
+use arb_domain::{ACCESS_TOKEN_PREFIX, AccessTokenRecord, AccessTokenScope, AccessTokenView};
 use arb_ports::{AccessTokenStatePort, OperatorStateError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 use thiserror::Error;
 use tokio::sync::Mutex;
 
@@ -38,15 +41,21 @@ impl AccessTokenService {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid alias, entropy failure or storage conflict.
+    /// Returns an error for invalid metadata, an empty scope set, entropy failure or storage conflict.
     pub async fn issue(
         &self,
         alias: String,
+        scopes: BTreeSet<AccessTokenScope>,
         created_at_ns: i64,
     ) -> Result<IssuedAccessToken, AccessTokenServiceError> {
         if created_at_ns < 0 || alias.is_empty() {
             return Err(AccessTokenServiceError::InvalidRequest(
                 "access token alias and timestamp are required".into(),
+            ));
+        }
+        if scopes.is_empty() {
+            return Err(AccessTokenServiceError::InvalidRequest(
+                "at least one access token scope is required".into(),
             ));
         }
         let mut secret = [0_u8; 32];
@@ -57,6 +66,7 @@ impl AccessTokenService {
         let record = AccessTokenRecord {
             id: URL_SAFE_NO_PAD.encode(identity),
             alias,
+            scopes,
             token_hash: hash_token(&token),
             created_at_ns,
             last_used_at_ns: None,
@@ -240,10 +250,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn issuance_requires_at_least_one_scope() {
+        let state = Arc::new(State::default());
+        let service = AccessTokenService::new(state.clone());
+
+        assert!(matches!(
+            service.issue("agent".into(), BTreeSet::new(), 1).await,
+            Err(AccessTokenServiceError::InvalidRequest(_))
+        ));
+        assert!(state.records.read().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn plaintext_is_returned_once_and_last_used_write_is_throttled() {
         let state = Arc::new(State::default());
         let service = AccessTokenService::new(state.clone());
-        let issued = service.issue("agent".into(), 1).await.unwrap();
+        let issued = service
+            .issue("agent".into(), [AccessTokenScope::ReadMarkets].into(), 1)
+            .await
+            .unwrap();
         assert!(issued.token.starts_with(ACCESS_TOKEN_PREFIX));
         assert!(
             !state.records.read().await[0]

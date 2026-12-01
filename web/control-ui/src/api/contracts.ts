@@ -286,9 +286,13 @@ export type TestNotificationRequest = {
 export interface AccessTokenView {
   id: string;
   alias: string;
+  scopes: AccessTokenScope[];
   createdAt: number;
   lastUsedAt: number | null;
 }
+
+export const ACCESS_TOKEN_SCOPE_VALUES = ["read:markets", "read:catalog"] as const;
+export type AccessTokenScope = typeof ACCESS_TOKEN_SCOPE_VALUES[number];
 
 export interface IssuedAccessTokenView {
   item: AccessTokenView;

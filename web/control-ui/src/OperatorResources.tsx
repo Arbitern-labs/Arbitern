@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type {
+  AccessTokenScope,
   AccessTokenView,
   BarkLevel,
   NotificationChannel,
   NotificationConfig,
   NotificationView,
 } from "./api/contracts";
+import { AccessTokenScopeList, AccessTokenScopeSelector } from "./accessTokenScopes";
 import {
   createNotification,
   deleteNotification,
@@ -373,6 +375,7 @@ export function AccessTokensPanel() {
   const [items, setItems] = useState<AccessTokenView[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
+  const [scopes, setScopes] = useState<AccessTokenScope[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -430,6 +433,7 @@ export function AccessTokensPanel() {
           <fieldset disabled={busy}>
             <label><span>{t("名称")}</span><Input name="alias" defaultValue={selected.alias} required /></label>
             <dl className="detail-list">
+              <div><dt>{t("权限")}</dt><dd><AccessTokenScopeList scopes={selected.scopes} /></dd></div>
               <div><dt>{t("创建时间")}</dt><dd>{formatMilliseconds(selected.createdAt)}</dd></div>
               <div><dt>{t("最近使用")}</dt><dd>{selected.lastUsedAt === null ? t("尚未使用") : formatMilliseconds(selected.lastUsedAt)}</dd></div>
             </dl>
@@ -460,7 +464,7 @@ export function AccessTokensPanel() {
 
   return (
     <div className="operator-resource">
-      <p>{t("出于现有客户端兼容性，访问令牌仍以")} <code>arbitern_</code>  {t("开头；明文只在签发时显示一次，服务端只保存 SHA-256 摘要。")}</p>
+      <p>{t("访问令牌预留给未来的只读 Core API；该 API 尚未启用。令牌以 arbitern_ 开头，明文只在签发时显示一次，服务端只保存摘要。")}</p>
       {issuedToken ? (
         <div className="token-reveal" role="status">
           <strong>{t("立即复制并妥善保存")}</strong>
@@ -480,7 +484,7 @@ export function AccessTokensPanel() {
             {items.map((item) => (
               <li key={item.id}>
                 <button type="button" onClick={() => setSelectedId(item.id)}>
-                  <span><strong>{item.alias}</strong><small>{t("创建于")} {formatMilliseconds(item.createdAt)}</small></span>
+                  <span><strong>{item.alias}</strong><small>{t("创建于")} {formatMilliseconds(item.createdAt)}</small><AccessTokenScopeList scopes={item.scopes} /></span>
                   <output>{item.lastUsedAt === null ? t("未使用") : t("已使用")}</output>
                 </button>
               </li>
@@ -494,10 +498,15 @@ export function AccessTokensPanel() {
           event.preventDefault();
           const form = event.currentTarget;
           const alias = String(new FormData(form).get("alias") ?? "");
+          if (scopes.length === 0) {
+            setError(t("至少选择一项。"));
+            return;
+          }
           void run(async () => {
-            const issued = await issueAccessToken(alias);
+            const issued = await issueAccessToken(alias, scopes);
             setItems((current) => [issued.item, ...current]);
             setIssuedToken(issued.token);
+            setScopes([]);
             form.reset();
           });
         }}
@@ -506,9 +515,11 @@ export function AccessTokensPanel() {
         <div className="section-heading-row"><h4>{t("签发令牌")}</h4><span>{t("明文仅显示一次")}</span></div>
         <fieldset disabled={busy}>
           <label><span>{t("名称")}</span><Input name="alias" placeholder={t("例如 Agent 主机")} required /></label>
+          <div className="account-form__field"><span>{t("权限")}</span><AccessTokenScopeSelector scopes={scopes} onChange={setScopes} disabled={busy} /></div>
+          <p className="form-hint">{t("至少选择一项。")}</p>
           {error ? <div className="form-error" role="alert">{error}</div> : null}
           {notice ? <p className="form-message">{notice}</p> : null}
-          <Button className="submit-button" size="sm" type="submit">{busy ? t("正在签发…") : t("签发访问令牌")}</Button>
+          <Button className="submit-button" size="sm" type="submit" disabled={scopes.length === 0}>{busy ? t("正在签发…") : t("签发访问令牌")}</Button>
         </fieldset>
       </form>
       <p className="detail-notice">{t("PWA 固定通过本机 loopback 控制面直接访问，当前控制面不以访问令牌恢复浏览器认证门禁。")}</p>

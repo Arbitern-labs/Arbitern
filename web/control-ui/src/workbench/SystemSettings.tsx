@@ -8,7 +8,7 @@ import {
   saveUiLanguage, startFactoryReset, getTradingReset, updateCardGlobalSettings, updateNotification, type SetupStatus, type TotpEnrollment,
   listRecords,
 } from "../api/control-api";
-import type { AccessTokenView, CardGlobalRiskSettings, ControlBootstrap, NotificationChannel, NotificationView } from "../api/contracts";
+import type { AccessTokenScope, AccessTokenView, CardGlobalRiskSettings, ControlBootstrap, NotificationChannel, NotificationView } from "../api/contracts";
 import {
   CARD_GLOBAL_RISK_FIELDS, DEFAULT_CARD_GLOBAL_SETTINGS, exportControlSnapshot, normalizeCardGlobalSettings, validDecimalInput,
 } from "../App";
@@ -21,6 +21,7 @@ import { copyText } from "./clipboard";
 import { SGrp, SItem, Tgl } from "./settingsKit";
 import { currentLanguage, LANGUAGES, t, type Language } from "../i18n";
 import { clearHistoryCache } from "../spreadHistoryCache";
+import { AccessTokenScopeList, AccessTokenScopeSelector } from "../accessTokenScopes";
 
 export type SystemPage = "risk" | "totp" | "notify" | "tokens" | "history" | "about" | "formula";
 export const SYSTEM_PAGES: Array<[SystemPage, string]> = [
@@ -263,6 +264,7 @@ function Tokens({ ask }: { ask: Ask }) {
   const [items, setItems] = useState<AccessTokenView[] | null>(null);
   const [issued, setIssued] = useState<string | null>(null);
   const [alias, setAlias] = useState("");
+  const [scopes, setScopes] = useState<AccessTokenScope[]>([]);
   const [rename, setRename] = useState<{ id: string; alias: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Status>(null);
@@ -276,7 +278,7 @@ function Tokens({ ask }: { ask: Ask }) {
     try { await work(); } catch (r: unknown) { setNote({ text: message(r, t("访问令牌操作失败")), bad: true }); } finally { setBusy(false); }
   };
   return <>
-    <Head title={t("访问令牌")} desc={t("给自动化程序（如 AI Agent）调用控制接口用。令牌以 arbitern_ 开头，明文只在签发时显示一次，服务端只保存摘要。")} />
+    <Head title={t("访问令牌")} desc={t("访问令牌预留给未来的只读 Core API；该 API 尚未启用。令牌以 arbitern_ 开头，明文只在签发时显示一次，服务端只保存摘要。")} />
     <Note s={note} />
     {issued ? (
       <div className="pnote" role="status" style={{ marginBottom: 14 }}>
@@ -287,10 +289,11 @@ function Tokens({ ask }: { ask: Ask }) {
       </div>) : null}
     <SGrp title={t("已签发")} side={<small>{items?.length ?? 0}  {t("个")}</small>}>
       {items == null ? <div className="sys-empty">{t("正在读取…")}</div> : !items.length ? <div className="sys-empty">{t("还没有签发过令牌")}</div> : (
-        <table className="g"><thead><tr><th>{t("名称")}</th><th>{t("创建时间")}</th><th>{t("最近使用")}</th><th className="r" /></tr></thead>
+        <table className="g"><thead><tr><th>{t("名称")}</th><th>{t("权限")}</th><th>{t("创建时间")}</th><th>{t("最近使用")}</th><th className="r" /></tr></thead>
           <tbody>{items.map((x) => (
             <tr key={x.id}>
               <td>{rename?.id === x.id ? <TextInp value={rename.alias} onChange={(v) => setRename({ id: x.id, alias: v })} autoFocus /> : x.alias}</td>
+              <td><AccessTokenScopeList scopes={x.scopes} /></td>
               <td className="num">{formatMilliseconds(x.createdAt)}</td>
               <td className="num">{x.lastUsedAt == null ? <span className="mute">{t("未使用")}</span> : formatMilliseconds(x.lastUsedAt)}</td>
               <td className="r"><span className="sys-acts">
@@ -310,9 +313,14 @@ function Tokens({ ask }: { ask: Ask }) {
     <SGrp title={t("签发新令牌")}>
       <SItem label={t("名称")} desc={t("写清楚给哪个程序或主机用，例如 Agent 主机")}>
         <TextInp value={alias} onChange={setAlias} />
-        <button type="button" className="btn primary sm" disabled={busy || !alias.trim()} onClick={() => void run(async () => {
-          const r = await issueAccessToken(alias.trim());
-          setItems((cur) => [r.item, ...(cur ?? [])]); setIssued(r.token); setAlias("");
+      </SItem>
+      <SItem label={t("权限")} desc={t("至少选择一项。")}>
+        <AccessTokenScopeSelector scopes={scopes} onChange={setScopes} disabled={busy} />
+      </SItem>
+      <SItem label="">
+        <button type="button" className="btn primary sm" disabled={busy || !alias.trim() || scopes.length === 0} onClick={() => void run(async () => {
+          const r = await issueAccessToken(alias.trim(), scopes);
+          setItems((cur) => [r.item, ...(cur ?? [])]); setIssued(r.token); setAlias(""); setScopes([]);
         })}>{t("签发")}</button></SItem>
     </SGrp>
   </>;
