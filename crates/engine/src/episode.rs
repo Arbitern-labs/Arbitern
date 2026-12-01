@@ -1435,7 +1435,9 @@ async fn asset_in_quote(
     now_ns: i64,
 ) -> Option<Decimal> {
     if asset.eq_ignore_ascii_case(&pair.quote_asset)
-        || (venue == arb_domain::Venue::Gate && matches!(asset, "POINT" | "GT"))
+        || arb_domain::venue_execution_policy(venue)
+            .fee_assets_as_quote
+            .contains(&asset)
     {
         return Some(amount);
     }

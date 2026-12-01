@@ -446,7 +446,7 @@ impl RepairCoordinator {
                     .is_some_and(|owner| owner.hedging == h.id)
                 {
                     if pending.started_at.elapsed()
-                        < arb_engine_core::card_order_check_delay(leg.market_type)
+                        < arb_engine_core::card_order_check_delay(leg.venue, leg.market_type)
                     {
                         return Ok(None);
                     }

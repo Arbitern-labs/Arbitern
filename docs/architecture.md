@@ -30,7 +30,7 @@ AccountMirror 保存精確賬戶產品的權威倉位、餘額、風險、訂單
 
 修復器不按全局目標創建普通策略批次，只執行凍結的 LIQ/ADL 剩餘腿補償及明確 close-only/reduce-only。人工全平（只減倉、目標 0）優先由此 owner 獨佔執行：Tick 不再重調原開倉，兩腿獨立減倉，後臺撤查本卡原單；舊開倉 pending 不阻塞已確認持倉，未知平倉僅阻止本腿重複發單。全平期間保護卡片分賬免受延遲 reset，風險補償不能停用或重複處理同一卡片。合約真實倉位已由外部平倉歸零但分賬殘留時，僅在人工全平的掛單檢查與新 REST 空倉覈驗後，複用持久 reset 清理本卡分賬並停用；不將未歸屬成交強行分配給卡片。缺少源時間 BBO、賬戶事實、產品能力或可執行數量時保持阻塞。卡片 reset 延遲 2.5 秒，只改變賬務投影並保留真實訂單、成交、倉位、賬本和 Episode。
 
-跨賬號請求限流在內存中按 Venue/產品共享 key：Spot/Futures 爲 10/1000ms，Binance Stock 爲 2/1000ms，Gate CrossEx 共用 key。風險一次恢復可以 supersede 舊 pending 並清除 stopTrade/singleLeg；舊 ID 仍由原單查詢和賬本關聯，控制 active/update 不會清除 stopTrade。
+跨賬號請求限流的分桶與上限取自 Domain 的 `ProductExecutionPolicy`，內存以 (Venue, bucket) 共享 key：Spot/Futures 爲 10/1000ms，Binance Stock 爲 2/1000ms，Gate CrossEx 共用 key。風險一次恢復可以 supersede 舊 pending 並清除 stopTrade/singleLeg；舊 ID 仍由原單查詢和賬本關聯，控制 active/update 不會清除 stopTrade。
 
 ## 時鐘與行情
 
@@ -42,7 +42,7 @@ AccountMirror 保存精確賬戶產品的權威倉位、餘額、風險、訂單
 
 風險和止損配置通過控制面進入共享卡片狀態；Adapter 只提供統一風險事實，不決定訂單。
 
-Gate CrossEx 查詢年齡和重查間隔使用 600ms，其餘產品爲 4.8 秒。
+原單查詢年齡與重查間隔取自 Domain 的 `ProductExecutionPolicy`。Gate CrossEx 使用 600ms，其餘產品爲 4.8 秒。
 
 ## 卡片控制的分層
 
