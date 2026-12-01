@@ -552,24 +552,13 @@ fn rejected_control(value: &Value) -> Option<AccountDataError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::{AccountInstrument, AccountInstrumentKey, AccountScope, Venue};
+    use arb_domain::{AccountScope, Venue};
 
     fn request() -> AccountSnapshotRequest {
-        AccountSnapshotRequest {
-            account: AccountScope {
-                venue: Venue::Bybit,
-                account_id: "main".into(),
-            },
-            instruments: vec![AccountInstrument {
-                key: AccountInstrumentKey {
-                    market_type: MarketType::UsdmFutures,
-                    instrument: "BTCUSDT".into(),
-                },
-                base_asset: "BTC".into(),
-                quote_asset: "USDT".into(),
-                settle_asset: Some("USDT".into()),
-            }],
-        }
+        let mut request =
+            arb_adapter_testkit::account_snapshot_request(Venue::Bybit, MarketType::UsdmFutures);
+        request.account.account_id = "main".into();
+        request
     }
 
     #[test]

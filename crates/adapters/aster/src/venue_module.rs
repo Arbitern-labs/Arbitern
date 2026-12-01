@@ -7,12 +7,13 @@ use crate::{
     AsterSpotAccountAdapter, AsterSpotMarketDataAdapter, AsterSpotOrderAdapter,
 };
 use arb_domain::{AccountDiscovery, AccountWalletProfile, MarketType, Venue};
+use arb_ports::venue_module::{DiscoveryErrorMessage, exchange_code, safe_exchange_message};
 use arb_ports::{
     AccountDataError, MarketDataAdapter,
     venue_module::{
         AccountFactoryContext, AccountPorts, AccountWalletEquityKind, CredentialField,
-        CredentialSchema, ExecutionContext, ExecutionPorts, ExecutionPurpose, MarketDataContext,
-        ProductCapabilities, ProductModule, VenueCredentials, VenueModule,
+        CredentialSchema, DiscoveryError, ExecutionContext, ExecutionPorts, ExecutionPurpose,
+        MarketDataContext, ProductCapabilities, ProductModule, VenueCredentials, VenueModule,
     },
 };
 use async_trait::async_trait;
@@ -58,6 +59,10 @@ impl VenueModule for AsterVenueModule {
         &SCHEMA
     }
 
+    fn pair_catalog(&self) -> Arc<dyn arb_ports::PairCatalogPort> {
+        Arc::new(crate::AsterPairCatalogAdapter::new())
+    }
+
     fn products(&self) -> &'static [&'static dyn ProductModule] {
         PRODUCTS
     }
@@ -65,12 +70,32 @@ impl VenueModule for AsterVenueModule {
     async fn discover(
         &self,
         values: &VenueCredentials,
-        _account_id_hint: &str,
-    ) -> Result<AccountDiscovery, AccountDataError> {
+    ) -> Result<AccountDiscovery, DiscoveryError> {
         AsterConnectionDiagnosticsAdapter::new(credentials(values)?)?
             .diagnose()
             .await
             .map(discovery)
+            .map_err(Into::into)
+    }
+
+    fn account_error_message(&self, error: &AccountDataError) -> Option<DiscoveryErrorMessage> {
+        Some(match error {
+            AccountDataError::Rejected { code, message, .. } => {
+                DiscoveryErrorMessage::unprocessable(
+                    "aster_wallet_rejected",
+                    format!(
+                        "Aster API Wallet 验证被拒绝（{}）：{}。请确认填写的是 arbitern 使用的同一个 API Wallet 私钥，并确认该钱包仍被交易账户授权。",
+                        exchange_code(code),
+                        safe_exchange_message(message)
+                    ),
+                )
+            }
+            AccountDataError::Authentication(_) => DiscoveryErrorMessage::unprocessable(
+                "aster_private_key_invalid",
+                "Aster API Wallet 私钥无法解析或签名：必须是 0x 开头的 32 字节 secp256k1 私钥，且不能包含空格。",
+            ),
+            _ => return None,
+        })
     }
 
     async fn wallet_equity(

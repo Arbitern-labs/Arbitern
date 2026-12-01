@@ -127,29 +127,16 @@ async fn discover_cases() -> (Vec<RouteCase>, Vec<PairCatalogEntry>) {
     discover_for(
         &mut cases,
         (Venue::Binance, MarketType::Stock),
-        discover_catalog_entry(
-            adapter_binance::BinancePairCatalogAdapter::new(),
-            MarketType::Stock,
-            "AAPL",
-        ),
+        discover_catalog_entry(catalog(Venue::Binance), MarketType::Stock, "AAPL"),
     )
     .await;
     discover_for(
         &mut cases,
         (Venue::Gate, MarketType::Stock),
-        discover_catalog_entry(
-            adapter_gate::GatePairCatalogAdapter::new(),
-            MarketType::Stock,
-            "AAPL_USD",
-        ),
+        discover_catalog_entry(catalog(Venue::Gate), MarketType::Stock, "AAPL_USD"),
     )
     .await;
-    match discover_catalog_entries(
-        adapter_gate::GateCrossExPairCatalogAdapter::new(),
-        MarketType::Futures,
-    )
-    .await
-    {
+    match discover_catalog_entries(catalog(Venue::GateCrossEx), MarketType::Futures).await {
         Ok(entries) => {
             cross_ex_entries = entries;
             for market_type in [MarketType::Futures, MarketType::Spot] {
@@ -176,11 +163,7 @@ async fn discover_cases() -> (Vec<RouteCase>, Vec<PairCatalogEntry>) {
     discover_for(
         &mut cases,
         (Venue::Hyperliquid, MarketType::Spot),
-        discover_catalog_entry(
-            adapter_hyperliquid::HyperliquidPairCatalogAdapter::new(),
-            MarketType::Spot,
-            "PURR/USDC",
-        ),
+        discover_catalog_entry(catalog(Venue::Hyperliquid), MarketType::Spot, "PURR/USDC"),
     )
     .await;
     (cases, cross_ex_entries)
@@ -197,14 +180,17 @@ async fn discover_for(
     }
 }
 
-async fn discover_catalog_entry<A>(
-    adapter: A,
+fn catalog(venue: Venue) -> Arc<dyn PairCatalogPort> {
+    crate::venue_registry::venue_module(venue)
+        .unwrap()
+        .pair_catalog()
+}
+
+async fn discover_catalog_entry(
+    adapter: Arc<dyn PairCatalogPort>,
     market_type: MarketType,
     preferred_instrument: &'static str,
-) -> Result<PairCatalogEntry, String>
-where
-    A: PairCatalogPort,
-{
+) -> Result<PairCatalogEntry, String> {
     let entries = discover_catalog_entries(adapter, market_type).await?;
     entries
         .iter()
@@ -218,13 +204,10 @@ where
         .ok_or_else(|| format!("catalog has no {market_type:?} instrument"))
 }
 
-async fn discover_catalog_entries<A>(
-    adapter: A,
+async fn discover_catalog_entries(
+    adapter: Arc<dyn PairCatalogPort>,
     market_type: MarketType,
-) -> Result<Vec<PairCatalogEntry>, String>
-where
-    A: PairCatalogPort,
-{
+) -> Result<Vec<PairCatalogEntry>, String> {
     let scope = adapter
         .scopes()
         .iter()

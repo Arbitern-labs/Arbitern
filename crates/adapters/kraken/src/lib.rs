@@ -17,3 +17,6 @@ pub use market_data::{
     spot::{KrakenSpotMarketDataAdapter, new as new_spot_market_data_adapter},
 };
 pub use shared::credentials::KrakenCredentials;
+
+mod venue_module;
+pub use venue_module::MODULE;

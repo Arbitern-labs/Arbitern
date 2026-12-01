@@ -703,20 +703,16 @@ mod tests {
         position_side: PositionSide,
         reduce_only: bool,
     ) -> SubmitOrder {
-        SubmitOrder {
-            order_type: arb_domain::OrderType::Limit,
-            quote_quantity: None,
-            venue: Venue::Okx,
+        let mut order = arb_adapter_testkit::submit_order_with_client_order_id(
+            Venue::Okx,
             market_type,
-            instrument: "BTC-USDT-SWAP".into(),
-            side,
-            position_side,
-            quantity: Decimal::ONE,
-            limit_price: Decimal::from(100),
-            time_in_force: TimeInForce::Ioc,
-            reduce_only,
-            client_order_id: arb_domain::ClientOrderId::new("okxOrderTest").unwrap(),
-        }
+            "okxOrderTest",
+        );
+        order.instrument = "BTC-USDT-SWAP".into();
+        order.side = side;
+        order.position_side = position_side;
+        order.reduce_only = reduce_only;
+        order
     }
 
     #[test]

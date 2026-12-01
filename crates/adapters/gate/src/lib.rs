@@ -50,3 +50,9 @@ pub use market_data::gate::stock::{
     GateStockMarketDataAdapter, new as new_stock_market_data_adapter,
 };
 pub use shared::private::{GateContractSpec, GateCredentials, GateCrossExContractSpec};
+
+mod venue_module;
+pub use venue_module::MODULE;
+
+mod cross_ex_venue_module;
+pub use cross_ex_venue_module::MODULE as CROSS_EX_MODULE;

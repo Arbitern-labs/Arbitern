@@ -18,6 +18,15 @@ Private WS/REST ─→ AccountSupervisor ─→ AccountMirror ─→ Ledger/Epis
 
 Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴異步 I/O 或交易所。Ports 表達快照、私有流、歷史和執行能力。Engine 負責行情狀態、策略數學、數量和方向、訂單身份及純內存收斂。Adapters 只處理外部協議、認證、簽名、原生單位和產品生命週期。Apps 負責裝配、Supervisor、配置和停機 join。
 
+## Venue 與產品構造
+
+應用的靜態 `venue_registry` 統一提供八所與 Gate CrossEx 的公開行情、私有帳戶、
+執行／恢復、帳戶發現、錢包權益和交易對目錄。對外支持清單由 `PIPELINES` 和
+`SUPPORTED_ACCOUNT_ROUTES` 定義，內部帳戶工廠可涵蓋額外產品。應用傳入已按產品篩選的
+元數據與憑據，Adapter 配置各自的合約單位、帳戶模式與初始化步驟。Gate CrossEx 保留外部
+`Gate/CrossExSpot`、`Gate/CrossExFutures` 與運行期 `GateCrossEx/Spot`、`GateCrossEx/Futures`
+的身份映射，每條 CrossEx 行情管線從共享路由表獲得自己的掃描集合接收端。
+
 ## 正常 Tick
 
 每個 Hedging Worker 訂閱兩腿行情 Watch。兩腿更新後讀取內存快照，按 source time、BBO、賬戶狀態、風險和當前信號取得精確兩腿組合鎖；Tick→place 不讀 ControlStatePort、SQLite 或日誌隊列，也不創建修復任務。SF/FF/FS/SS、FR/SR 的數量規劃在 Engine 分開實現，SF/SS 的 AB/pre-trade 與 Gate/Bitget 產品 pre-trade 通過共享執行端口進入原生 Adapter。

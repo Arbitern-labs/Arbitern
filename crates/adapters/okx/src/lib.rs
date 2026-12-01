@@ -23,3 +23,6 @@ pub use market_data::cross_margin::{
 pub use market_data::spot::{OkxSpotMarketDataAdapter, new as new_spot_market_data_adapter};
 pub use market_data::swap::{OkxError, OkxSwapMarketDataAdapter};
 pub use shared::credentials::OkxCredentials;
+
+mod venue_module;
+pub use venue_module::MODULE;

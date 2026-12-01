@@ -6,28 +6,12 @@
 //! 不决定订阅 owner，也不保存业务行情历史。规则、表单、分钟历史与溢价/已结算费率历史的一次性 REST 查询复用此工厂，但不启动物理管线。
 
 use crate::{
-    architecture_contract::{
-        BINANCE_CROSS_MARGIN_PIPELINE, BINANCE_FUTURES_PIPELINE, BINANCE_SPOT_PIPELINE,
-        BINANCE_STOCK_PIPELINE, BITGET_FUTURES_PIPELINE, BITGET_SPOT_PIPELINE,
-        BYBIT_FUTURES_PIPELINE, BYBIT_SPOT_PIPELINE, GATE_CROSSEX_FUTURES_PIPELINE,
-        GATE_CROSSEX_SPOT_PIPELINE, GATE_FUTURES_PIPELINE, GATE_SPOT_PIPELINE, GATE_STOCK_PIPELINE,
-        HYPERLIQUID_FUTURES_PIPELINE, HYPERLIQUID_SPOT_PIPELINE, KRAKEN_FUTURES_PIPELINE,
-        KRAKEN_SPOT_PIPELINE, OKX_CROSS_MARGIN_PIPELINE, OKX_PIPELINE, OKX_SPOT_PIPELINE,
-        PIPELINES, PipelineSpec,
-    },
+    architecture_contract::{PIPELINES, PipelineSpec},
     subscription_registry::{MarketPipelineControl, Route},
 };
-use adapter_binance::{
-    BinanceCrossMarginMarketDataAdapter, BinanceSpotMarketDataAdapter,
-    BinanceUsdmFuturesMarketDataAdapter,
-};
 use adapter_gate::CrossExRouteTable;
-use adapter_okx::{
-    OkxSwapMarketDataAdapter, new_cross_margin_market_data_adapter as new_okx_cross_margin_adapter,
-    new_spot_market_data_adapter as new_okx_spot_adapter,
-};
 use anyhow::{Context, Result};
-use arb_domain::{InstrumentMetadata, KlinePoint, MarketFrame, MarketType, Subscription, Venue};
+use arb_domain::{InstrumentMetadata, KlinePoint, MarketFrame, Subscription, Venue};
 use arb_engine_core::{MarketIngestor, MarketStore};
 use arb_ports::{AdapterCommand, AdapterStatus, MarketDataAdapter};
 use async_trait::async_trait;
@@ -39,12 +23,6 @@ type AdapterRunResult = std::result::Result<(), Box<dyn Error + Send + Sync>>;
 
 struct InitialPipelineState {
     subscriptions: HashSet<Subscription>,
-}
-
-macro_rules! adapter {
-    ($value:expr, $spec:expr) => {
-        (Arc::new($value) as Arc<dyn MarketDataAdapter>, &$spec)
-    };
 }
 
 /// 一条物理行情管线的应用级生命周期：一个 Adapter Producer 和唯一实时 Consumer。
@@ -243,126 +221,29 @@ impl MarketPipelineManager {
         .await
     }
 
-    /// 集中维护受支持路由到具体 Adapter 工厂的唯一映射。
+    /// 统一通过产品工厂和管线规格创建公开行情端口。
     fn create_adapter(
         &self,
         route: Route,
     ) -> Result<(Arc<dyn MarketDataAdapter>, &'static PipelineSpec)> {
-        let status = self.status_tx.clone();
-        if let Some(product) = crate::venue_registry::product_module(route.0, route.1) {
-            let spec = PIPELINES
-                .iter()
-                .find(|spec| (spec.venue, spec.market_type) == route)
-                .with_context(|| format!("missing pipeline spec for {}", product.runtime_name()))?;
-            let Some(adapter) = product.market_data(arb_ports::venue_module::MarketDataContext {
-                status,
-                scan_instruments: (route.0 == Venue::GateCrossEx)
-                    .then(|| self.cross_ex_routes.scan_receiver(route.1)),
-            }) else {
-                return unsupported_route(route);
-            };
-            return Ok((adapter, spec));
-        }
-        self.create_legacy_adapter(route, status)
-    }
-
-    fn create_legacy_adapter(
-        &self,
-        route: Route,
-        status: mpsc::Sender<AdapterStatus>,
-    ) -> Result<(Arc<dyn MarketDataAdapter>, &'static PipelineSpec)> {
-        let adapter = match route {
-            (Venue::Okx, MarketType::Swap) => {
-                adapter!(OkxSwapMarketDataAdapter::new(status), OKX_PIPELINE)
-            }
-            (Venue::Okx, MarketType::Spot) => {
-                adapter!(new_okx_spot_adapter(status), OKX_SPOT_PIPELINE)
-            }
-            (Venue::Okx, MarketType::CrossMargin) => adapter!(
-                new_okx_cross_margin_adapter(status),
-                OKX_CROSS_MARGIN_PIPELINE
-            ),
-            (Venue::Binance, MarketType::Spot) => {
-                adapter!(
-                    BinanceSpotMarketDataAdapter::new(status),
-                    BINANCE_SPOT_PIPELINE
-                )
-            }
-            (Venue::Binance, MarketType::CrossMargin) => adapter!(
-                BinanceCrossMarginMarketDataAdapter::new(status),
-                BINANCE_CROSS_MARGIN_PIPELINE
-            ),
-            (Venue::Binance, MarketType::UsdmFutures) => adapter!(
-                BinanceUsdmFuturesMarketDataAdapter::new(status),
-                BINANCE_FUTURES_PIPELINE
-            ),
-            (Venue::Binance, MarketType::Stock) => adapter!(
-                adapter_binance::new_stock_market_data_adapter(status),
-                BINANCE_STOCK_PIPELINE
-            ),
-            (Venue::Bybit, MarketType::Futures) => adapter!(
-                adapter_bybit::new_futures_market_data_adapter(status),
-                BYBIT_FUTURES_PIPELINE
-            ),
-            (Venue::Bybit, MarketType::Spot) => adapter!(
-                adapter_bybit::new_spot_market_data_adapter(status),
-                BYBIT_SPOT_PIPELINE
-            ),
-            (Venue::Bitget, MarketType::Futures) => adapter!(
-                adapter_bitget::new_futures_market_data_adapter(status),
-                BITGET_FUTURES_PIPELINE
-            ),
-            (Venue::Bitget, MarketType::Spot) => adapter!(
-                adapter_bitget::new_spot_market_data_adapter(status),
-                BITGET_SPOT_PIPELINE
-            ),
-            (Venue::Gate, MarketType::Futures) => adapter!(
-                adapter_gate::new_futures_market_data_adapter(status),
-                GATE_FUTURES_PIPELINE
-            ),
-            (Venue::Gate, MarketType::Spot) => {
-                adapter!(
-                    adapter_gate::new_spot_market_data_adapter(status),
-                    GATE_SPOT_PIPELINE
-                )
-            }
-            (Venue::Gate, MarketType::Stock) => adapter!(
-                adapter_gate::new_stock_market_data_adapter(status),
-                GATE_STOCK_PIPELINE
-            ),
-            (Venue::GateCrossEx, MarketType::Futures) => adapter!(
-                adapter_gate::new_cross_ex_futures_market_data_adapter_with_scan(
-                    status,
-                    self.cross_ex_routes.scan_receiver(MarketType::Futures),
-                ),
-                GATE_CROSSEX_FUTURES_PIPELINE
-            ),
-            (Venue::GateCrossEx, MarketType::Spot) => adapter!(
-                adapter_gate::new_cross_ex_spot_market_data_adapter_with_scan(
-                    status,
-                    self.cross_ex_routes.scan_receiver(MarketType::Spot),
-                ),
-                GATE_CROSSEX_SPOT_PIPELINE
-            ),
-            (Venue::Hyperliquid, MarketType::Futures) => adapter!(
-                adapter_hyperliquid::new_futures_market_data_adapter(status),
-                HYPERLIQUID_FUTURES_PIPELINE
-            ),
-            (Venue::Hyperliquid, MarketType::Spot) => adapter!(
-                adapter_hyperliquid::new_spot_market_data_adapter(status),
-                HYPERLIQUID_SPOT_PIPELINE
-            ),
-            (Venue::Kraken, MarketType::Futures) => adapter!(
-                adapter_kraken::new_futures_market_data_adapter(status),
-                KRAKEN_FUTURES_PIPELINE
-            ),
-            (Venue::Kraken, MarketType::Spot) => adapter!(
-                adapter_kraken::new_spot_market_data_adapter(status),
-                KRAKEN_SPOT_PIPELINE
-            ),
-            _ => return unsupported_route(route),
+        let Some(product) = crate::venue_registry::product_module(route.0, route.1) else {
+            return unsupported_route(route);
         };
-        Ok(adapter)
+        if !product.capabilities().market_data {
+            return unsupported_route(route);
+        }
+        let spec = PIPELINES
+            .iter()
+            .find(|spec| (spec.venue, spec.market_type) == route)
+            .with_context(|| format!("missing pipeline spec for {}", product.runtime_name()))?;
+        let Some(adapter) = product.market_data(arb_ports::venue_module::MarketDataContext {
+            status: self.status_tx.clone(),
+            scan_instruments: (route.0 == Venue::GateCrossEx)
+                .then(|| self.cross_ex_routes.scan_receiver(route.1)),
+        }) else {
+            return unsupported_route(route);
+        };
+        Ok((adapter, spec))
     }
 }
 
@@ -507,10 +388,10 @@ mod tests {
     use arb_engine_core::{MarketChangeHub, TickStore};
 
     #[test]
-    fn aster_market_routes_are_exclusive_to_the_registry() {
+    fn every_pipeline_uses_the_registered_product_factory() {
         let (status, _receiver) = mpsc::channel(1);
         let manager = MarketPipelineManager::new(
-            status.clone(),
+            status,
             CancellationToken::new(),
             Arc::new(MarketIngestor::new(
                 Arc::new(TickStore::new()),
@@ -519,16 +400,12 @@ mod tests {
             Arc::new(MarketStore::new()),
             Arc::new(CrossExRouteTable::new()),
         );
-        for market in [MarketType::Spot, MarketType::Futures] {
-            let route = (Venue::Aster, market);
+        for expected in &PIPELINES {
+            let route = (expected.venue, expected.market_type);
             let (adapter, spec) = manager.create_adapter(route).unwrap();
             assert_eq!((adapter.venue(), adapter.market_type()), route);
             assert_eq!((spec.venue, spec.market_type), route);
-            assert!(
-                manager
-                    .create_legacy_adapter(route, status.clone())
-                    .is_err()
-            );
+            assert_eq!(spec.runtime_name, expected.runtime_name);
         }
     }
 }

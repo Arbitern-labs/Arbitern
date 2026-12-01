@@ -16,6 +16,9 @@ use arb_domain::{
 use arb_engine_core::{
     ExchangeEventHub, MarketChangeHub, MarketStore, RuntimeHedgingStore, TickStore,
 };
+use arb_ports::venue_module::{
+    AccountFactoryContext, ExecutionContext, ExecutionPurpose, VenueCredentials,
+};
 use arb_ports::{OrderExecutionError, OrderExecutionPort, OrderPreparationPort};
 use async_trait::async_trait;
 use rust_decimal::Decimal;
@@ -1251,16 +1254,31 @@ async fn crossex_cash_lookup_uses_adapter_namespace_and_never_another_wallet() {
         unreachable!()
     };
     let accounts = AccountMirror::new(mpsc::channel(8).0);
+    // Only the pure identity mapping is called; fixture credentials stay offline.
+    let preparation = crate::venue_registry::product_module(leg.venue, leg.market_type)
+        .unwrap()
+        .execution(
+            &VenueCredentials::new([
+                ("api_key", "fixture-key".into()),
+                ("api_secret", "fixture-secret".into()),
+            ]),
+            ExecutionContext {
+                account: AccountFactoryContext {
+                    account_id: &leg.account_id,
+                    wallet_profile: arb_domain::AccountWalletProfile::Standard,
+                    metadata: &[],
+                },
+                instruments: &[],
+                purpose: ExecutionPurpose::Trading,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .prepare;
     let ports = AccountExecutionPorts {
         order_latency: Arc::default(),
-        // Only the pure identity mapping is called; no private endpoint or real credentials.
-        preparation: Arc::new(
-            adapter_gate::GateCrossExSpotOrderAdapter::new(adapter_gate::GateCredentials::new(
-                "fixture-key",
-                "fixture-secret",
-            ))
-            .unwrap(),
-        ),
+        preparation,
         execution: Arc::new(PaperExecutionPort {
             label: "unused",
             submissions: mpsc::unbounded_channel().0,

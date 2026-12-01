@@ -4,10 +4,7 @@
 //! 不连接真实交易所，也不承担生产运行时装配或实盘验收。
 
 use super::account_discovery::{
-    binance_markets_from_diagnostics, binance_permission_summary, bybit_markets_from_diagnostics,
-    gate_markets_from_diagnostics, okx_markets_from_diagnostics,
-    retry_account_transport_with_delays, transport_failure_reason,
-    validate_supported_account_route,
+    retry_discovery_transport, transport_failure_reason, validate_supported_account_route,
 };
 use super::*;
 
@@ -948,7 +945,7 @@ fn health_reports_account_sync_blockers_without_the_obsolete_wiring_blocker() {
 #[tokio::test]
 async fn account_verification_retries_transport_failures_within_the_request() {
     let attempts = Arc::new(AtomicU64::new(0));
-    let result = retry_account_transport_with_delays(
+    let result = retry_discovery_transport(
         Venue::Binance,
         "test",
         {
@@ -957,7 +954,7 @@ async fn account_verification_retries_transport_failures_within_the_request() {
                 let attempt = attempts.fetch_add(1, Ordering::Relaxed);
                 async move {
                     if attempt < 2 {
-                        Err(AccountDataError::Transport("connection reset".into()))
+                        Err(AccountDataError::Transport("connection reset".into()).into())
                     } else {
                         Ok(7_u8)
                     }
@@ -976,7 +973,7 @@ async fn account_verification_retries_transport_failures_within_the_request() {
 #[tokio::test]
 async fn account_verification_does_not_retry_exchange_rejections() {
     let attempts = Arc::new(AtomicU64::new(0));
-    let error = retry_account_transport_with_delays(
+    let error = retry_discovery_transport(
         Venue::Binance,
         "test",
         {
@@ -984,11 +981,14 @@ async fn account_verification_does_not_retry_exchange_rejections() {
             move || {
                 attempts.fetch_add(1, Ordering::Relaxed);
                 async {
-                    Err::<(), _>(AccountDataError::Rejected {
-                        status: 401,
-                        code: "-2015".into(),
-                        message: "rejected".into(),
-                    })
+                    Err::<(), _>(
+                        AccountDataError::Rejected {
+                            status: 401,
+                            code: "-2015".into(),
+                            message: "rejected".into(),
+                        }
+                        .into(),
+                    )
                 }
             }
         },
@@ -997,7 +997,10 @@ async fn account_verification_does_not_retry_exchange_rejections() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, AccountDataError::Rejected { .. }));
+    assert!(matches!(
+        error,
+        arb_ports::venue_module::DiscoveryError::Account(AccountDataError::Rejected { .. })
+    ));
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
 }
 
@@ -1321,19 +1324,6 @@ fn supported_account_routes_match_the_current_strategy_legs() {
 }
 
 #[test]
-fn gate_permission_mapping_can_represent_no_write_capability() {
-    let markets = gate_markets_from_diagnostics(&adapter_gate::GateConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        unified_account: false,
-        futures_trade: false,
-        spot_trade: false,
-        stock_trade: false,
-        cross_exchange_enabled: false,
-    });
-    assert!(markets.is_empty());
-}
-
-#[test]
 fn hedging_insert_checks_supported_market_without_overriding_user_direction() {
     let unavailable_account_is_still_structurally_valid = HedgingLeg {
         venue: Venue::Okx,
@@ -1350,32 +1340,6 @@ fn hedging_insert_checks_supported_market_without_overriding_user_direction() {
         account_id: "binance-main".into(),
     };
     assert!(validate_hedging_leg(&stock_short).is_ok());
-}
-
-#[test]
-fn bybit_contract_permission_discovers_only_linear_products() {
-    let markets = bybit_markets_from_diagnostics(&adapter_bybit::BybitConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        read_only: false,
-        contract_trade: true,
-        derivatives_trade: false,
-        spot_trade: false,
-        withdraw_enabled: false,
-    });
-    assert_eq!(markets, vec![MarketType::Futures]);
-}
-
-#[test]
-fn bybit_spot_permission_does_not_invent_a_margin_product() {
-    let markets = bybit_markets_from_diagnostics(&adapter_bybit::BybitConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        read_only: false,
-        contract_trade: false,
-        derivatives_trade: false,
-        spot_trade: true,
-        withdraw_enabled: false,
-    });
-    assert_eq!(markets, vec![MarketType::Spot]);
 }
 
 #[test]
@@ -1437,117 +1401,6 @@ fn hyperliquid_discovery_errors_identify_the_actual_wallet_problem() {
         },
     );
     assert!(unapproved.message.contains("不是有效的已授权 API Wallet"));
-}
-
-#[test]
-fn binance_classic_discovery_matches_arbitern_api_restriction_flags() {
-    let diagnostics = adapter_binance::BinanceConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        api_permissions: Some(adapter_binance::BinanceApiPermissions {
-            enable_margin: false,
-            enable_spot_and_margin_trading: true,
-            enable_futures: true,
-        }),
-        enable_withdrawals: Some(false),
-        portfolio_margin_retail_enabled: false,
-    };
-
-    let markets = binance_markets_from_diagnostics(&diagnostics);
-    assert_eq!(
-        markets,
-        vec![MarketType::UsdmFutures, MarketType::Spot, MarketType::Stock,]
-    );
-}
-
-#[test]
-fn binance_portfolio_margin_matches_arbitern_product_discovery() {
-    let diagnostics = adapter_binance::BinanceConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        api_permissions: None,
-        enable_withdrawals: None,
-        portfolio_margin_retail_enabled: true,
-    };
-
-    let markets = binance_markets_from_diagnostics(&diagnostics);
-    assert_eq!(
-        markets,
-        vec![MarketType::UsdmFutures, MarketType::Spot, MarketType::Stock,]
-    );
-    assert!(binance_permission_summary(&diagnostics).contains("统一账户✓"));
-}
-
-#[test]
-fn binance_classic_stock_is_always_discovered_like_arbitern() {
-    let diagnostics = adapter_binance::BinanceConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        api_permissions: Some(adapter_binance::BinanceApiPermissions {
-            enable_margin: false,
-            enable_spot_and_margin_trading: false,
-            enable_futures: false,
-        }),
-        enable_withdrawals: Some(false),
-        portfolio_margin_retail_enabled: false,
-    };
-
-    let markets = binance_markets_from_diagnostics(&diagnostics);
-    assert_eq!(markets, vec![MarketType::Stock]);
-}
-
-#[test]
-fn okx_account_level_controls_swap_without_inventing_margin() {
-    let spot_only = adapter_okx::OkxConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        can_trade: true,
-        can_withdraw: false,
-        account_level: "1".into(),
-    };
-    assert_eq!(
-        okx_markets_from_diagnostics(&spot_only).unwrap(),
-        vec![MarketType::Spot]
-    );
-
-    let unified = adapter_okx::OkxConnectionDiagnostics {
-        account_level: "3".into(),
-        ..spot_only
-    };
-    assert_eq!(
-        okx_markets_from_diagnostics(&unified).unwrap(),
-        vec![MarketType::Swap, MarketType::Spot]
-    );
-}
-
-#[test]
-fn okx_unknown_account_level_fails_closed() {
-    let unknown = adapter_okx::OkxConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        can_trade: true,
-        can_withdraw: false,
-        account_level: "future-value".into(),
-    };
-    let error = okx_markets_from_diagnostics(&unknown).unwrap_err();
-    assert_eq!(error.code, "okx_account_level_unsupported");
-}
-
-#[test]
-fn gate_discovery_returns_all_arbitern_products_under_one_account() {
-    let standard = gate_markets_from_diagnostics(&adapter_gate::GateConnectionDiagnostics {
-        exchange_account_id: "42".into(),
-        unified_account: true,
-        futures_trade: true,
-        spot_trade: true,
-        stock_trade: true,
-        cross_exchange_enabled: true,
-    });
-    assert_eq!(
-        standard,
-        vec![
-            MarketType::Futures,
-            MarketType::Spot,
-            MarketType::Stock,
-            MarketType::CrossExFutures,
-            MarketType::CrossExSpot,
-        ]
-    );
 }
 
 #[test]

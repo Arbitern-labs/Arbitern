@@ -28,3 +28,6 @@ pub use market_data::spot::BinanceSpotMarketDataAdapter;
 pub use market_data::stock::{BinanceStockMarketDataAdapter, new as new_stock_market_data_adapter};
 pub use market_data::usdm_futures::BinanceUsdmFuturesMarketDataAdapter;
 pub use shared::private::BinanceCredentials;
+
+mod venue_module;
+pub use venue_module::MODULE;

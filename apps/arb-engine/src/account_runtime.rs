@@ -119,6 +119,7 @@ impl AccountExecutionPorts {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn from_adapter_with_history<T>(adapter: T) -> Self
     where
         T: OrderPreparationPort

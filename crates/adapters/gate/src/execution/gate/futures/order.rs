@@ -849,20 +849,17 @@ mod tests {
     use super::*;
 
     fn hedge_order(side: OrderSide, position_side: PositionSide, reduce_only: bool) -> SubmitOrder {
-        SubmitOrder {
-            order_type: arb_domain::OrderType::Limit,
-            quote_quantity: None,
-            venue: Venue::Gate,
-            market_type: MarketType::Futures,
-            instrument: "BTC_USDT".into(),
-            side,
-            position_side,
-            reduce_only,
-            quantity: Decimal::new(2, 2),
-            limit_price: Decimal::from(100),
-            time_in_force: arb_domain::TimeInForce::Ioc,
-            client_order_id: arb_domain::ClientOrderId::new("hedge-test").unwrap(),
-        }
+        let mut order = arb_adapter_testkit::submit_order_with_client_order_id(
+            Venue::Gate,
+            MarketType::Futures,
+            "hedge-test",
+        );
+        order.instrument = "BTC_USDT".into();
+        order.side = side;
+        order.position_side = position_side;
+        order.quantity = Decimal::new(2, 2);
+        order.reduce_only = reduce_only;
+        order
     }
 
     #[test]

@@ -27,3 +27,6 @@ pub use market_data::{
     spot::{BitgetSpotMarketDataAdapter, new as new_spot_market_data_adapter},
 };
 pub use shared::private::BitgetCredentials;
+
+mod venue_module;
+pub use venue_module::MODULE;
