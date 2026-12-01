@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// 卡片执行诊断的日志事件标识，由生产者和保留期清理共用。
 pub const HEDGING_DIAGNOSTIC_LOG_EVENT: &str = "hedging.diagnostic";
@@ -304,11 +305,20 @@ impl NotificationUpdate {
     }
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Deserialize, Serialize)]
+pub enum AccessTokenScope {
+    #[serde(rename = "read:catalog")]
+    ReadCatalog,
+    #[serde(rename = "read:markets")]
+    ReadMarkets,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct AccessTokenRecord {
     pub id: String,
     pub alias: String,
     pub token_hash: String,
+    pub scopes: BTreeSet<AccessTokenScope>,
     pub created_at_ns: i64,
     pub last_used_at_ns: Option<i64>,
 }
@@ -318,6 +328,7 @@ impl AccessTokenRecord {
     pub fn is_valid(&self) -> bool {
         valid_id(&self.id)
             && valid_alias(&self.alias)
+            && !self.scopes.is_empty()
             && self.token_hash.len() == 64
             && self.token_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
             && self.created_at_ns >= 0
@@ -331,6 +342,7 @@ impl AccessTokenRecord {
         AccessTokenView {
             id: self.id.clone(),
             alias: self.alias.clone(),
+            scopes: self.scopes.clone(),
             created_at: self.created_at_ns / 1_000_000,
             last_used_at: self.last_used_at_ns.map(|timestamp| timestamp / 1_000_000),
         }
@@ -341,6 +353,7 @@ impl AccessTokenRecord {
 pub struct AccessTokenView {
     pub id: String,
     pub alias: String,
+    pub scopes: BTreeSet<AccessTokenScope>,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
     #[serde(rename = "lastUsedAt")]
@@ -459,6 +472,7 @@ mod tests {
             id: "token-1".into(),
             alias: "agent".into(),
             token_hash: "a".repeat(64),
+            scopes: [AccessTokenScope::ReadMarkets].into(),
             created_at_ns: 1,
             last_used_at_ns: None,
         };
@@ -486,6 +500,7 @@ mod tests {
             id: "token-1".into(),
             alias: "agent".into(),
             token_hash: "a".repeat(64),
+            scopes: [AccessTokenScope::ReadMarkets].into(),
             created_at_ns: 1_234_000_000,
             last_used_at_ns: Some(2_345_000_000),
         }
@@ -495,6 +510,7 @@ mod tests {
             serde_json::json!({
                 "id": "token-1",
                 "alias": "agent",
+                "scopes": ["read:markets"],
                 "createdAt": 1_234,
                 "lastUsedAt": 2_345
             })

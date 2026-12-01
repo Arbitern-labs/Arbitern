@@ -20,18 +20,20 @@ impl AccessTokenStatePort for SqlitePersistenceAdapter {
                 "access token is invalid".into(),
             ));
         }
+        let scopes_json = serde_json::to_string(&token.scopes).map_err(operator_storage_error)?;
         self.with_operator_connection(move |connection| {
             connection
                 .execute(
                     "INSERT INTO access_tokens
-                     (id, alias, token_hash, created_at_ns, last_used_at_ns)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                     (id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     params![
                         token.id,
                         token.alias,
                         token.token_hash,
                         token.created_at_ns,
                         token.last_used_at_ns,
+                        scopes_json,
                     ],
                 )
                 .map(|_| ())
@@ -46,7 +48,7 @@ impl AccessTokenStatePort for SqlitePersistenceAdapter {
         self.with_operator_connection(|connection| {
             let mut statement = connection
                 .prepare(
-                    "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns
+                    "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json
                      FROM access_tokens ORDER BY created_at_ns DESC, id DESC",
                 )
                 .map_err(operator_storage_error)?;
@@ -71,7 +73,7 @@ impl AccessTokenStatePort for SqlitePersistenceAdapter {
         self.with_operator_connection(move |connection| {
             connection
                 .query_row(
-                    "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns
+                    "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json
                      FROM access_tokens WHERE token_hash = ?1 LIMIT 1",
                     params![token_hash],
                     decode_access_token_row,

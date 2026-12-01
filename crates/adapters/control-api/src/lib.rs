@@ -215,6 +215,7 @@ use accounts_api::{
 
 #[path = "control_api_auth.rs"]
 mod auth_api;
+pub mod core_bearer;
 pub use auth_api::control_bind_address;
 #[cfg(test)]
 use auth_api::*;
@@ -822,7 +823,10 @@ fn build_router(state: ControlApiState, ui_directory: PathBuf) -> Router {
         trading_reset_api::mutation_guard,
     ))
     .layer(DefaultBodyLimit::max(32 * 1_024))
-    .layer(middleware::from_fn_with_state(state.clone(), require_auth))
+    .layer(middleware::from_fn_with_state(
+        auth_api::ControlAuthState::from(&state),
+        require_auth,
+    ))
     // ServeDir 的 not_found_service 会返回 index 内容但保留 404 状态；显式注册调试页，
     // 保证直接输入地址、刷新和 PWA 安装后的导航都得到可缓存的 200 响应。
     .route_service("/debug/adapters", ServeFile::new(index.clone()))

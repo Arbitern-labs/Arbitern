@@ -126,6 +126,7 @@ pub(super) async fn issue_access_token(
         .access_tokens
         .issue(
             request.alias,
+            request.scopes,
             unix_timestamp_ns().map_err(ApiError::internal)?,
         )
         .await
@@ -226,6 +227,7 @@ pub(super) enum NotificationTestTarget {
 #[serde(deny_unknown_fields)]
 pub(super) struct IssueAccessTokenRequest {
     alias: String,
+    scopes: std::collections::BTreeSet<arb_domain::AccessTokenScope>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -238,4 +240,30 @@ pub(super) struct RenameAccessTokenRequest {
 pub(super) struct IssuedAccessTokenView {
     item: AccessTokenView,
     token: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IssueAccessTokenRequest;
+    use arb_domain::AccessTokenScope;
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn token_issuance_decodes_only_declared_scopes() {
+        let request = from_value::<IssueAccessTokenRequest>(json!({
+            "alias": "agent",
+            "scopes": ["read:markets", "read:catalog", "read:markets"]
+        }))
+        .unwrap();
+        assert_eq!(
+            request.scopes,
+            [AccessTokenScope::ReadCatalog, AccessTokenScope::ReadMarkets].into()
+        );
+        for invalid in [
+            json!({"alias": "agent"}),
+            json!({"alias": "agent", "scopes": ["write:markets"]}),
+        ] {
+            assert!(from_value::<IssueAccessTokenRequest>(invalid).is_err());
+        }
+    }
 }

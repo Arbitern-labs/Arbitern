@@ -468,6 +468,140 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    async fn send_auth_request(
+        router: &axum::Router,
+        request: axum::http::request::Builder,
+    ) -> axum::response::Response {
+        use tower::ServiceExt as _;
+
+        router
+            .clone()
+            .oneshot(request.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn scoped_bearer_and_control_session_are_isolated() {
+        use crate::{
+            UiPreferences,
+            auth_api::{ControlAuthState, require_auth},
+            core_bearer::{CoreBearerAuth, require_core_bearer},
+        };
+        use adapter_sqlite::SqlitePersistenceAdapter;
+        use arb_domain::{AccessTokenScope, AccessTokenView};
+        use arb_engine_core::{AccessTokenService, unix_timestamp_ns};
+        use axum::{
+            Extension, Router,
+            body::to_bytes,
+            http::{Method, Request, StatusCode, header},
+            middleware,
+            routing::get,
+        };
+
+        const CONTROL: &str = "/api/v1/tokens";
+        const MARKETS: &str = "/api/core/v0/markets";
+        const CATALOG: &str = "/api/core/v0/catalog";
+
+        let directory = test_directory();
+        let auth = Arc::new(AuthService::load(&directory).unwrap());
+        let preferences = Arc::new(UiPreferences::load(&directory, false).unwrap());
+        let tokens = Arc::new(AccessTokenService::new(Arc::new(
+            SqlitePersistenceAdapter::open(directory.join("ledger.sqlite3")).unwrap(),
+        )));
+        let issued = tokens
+            .issue(
+                "test-client".into(),
+                [AccessTokenScope::ReadMarkets].into(),
+                unix_timestamp_ns().unwrap(),
+            )
+            .await
+            .unwrap();
+        let control_route = |auth_required| {
+            Router::new()
+                .route(
+                    CONTROL,
+                    get(|| async { StatusCode::NO_CONTENT })
+                        .post(|| async { StatusCode::NO_CONTENT }),
+                )
+                .layer(middleware::from_fn_with_state(
+                    ControlAuthState {
+                        auth_required,
+                        auth: auth.clone(),
+                        ui_preferences: preferences.clone(),
+                    },
+                    require_auth,
+                ))
+        };
+        let core_route = |path, required_scope| {
+            Router::new()
+                .route(path, get(|Extension(identity): Extension<AccessTokenView>| async move {
+                    identity.id
+                }))
+                .route_layer(middleware::from_fn_with_state(
+                    CoreBearerAuth { tokens: tokens.clone(), required_scope },
+                    require_core_bearer,
+                ))
+        };
+        let router = control_route(true)
+            .merge(core_route(MARKETS, AccessTokenScope::ReadMarkets))
+            .merge(core_route(CATALOG, AccessTokenScope::ReadCatalog));
+        let auth_off = control_route(false);
+        let get_request = |uri| Request::builder().uri(uri);
+        let post_control = || Request::builder().method(Method::POST).uri(CONTROL);
+        let bearer = format!("Bearer {}", issued.token);
+        let with_bearer =
+            |request: axum::http::request::Builder| request.header(header::AUTHORIZATION, &bearer);
+
+        for app in [&router, &auth_off] {
+            let response = send_auth_request(app, get_request(CONTROL)).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            for request in [get_request(CONTROL), post_control()] {
+                let response = send_auth_request(app, with_bearer(request)).await;
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            }
+        }
+
+        let (secret, _) = auth.begin_totp_setup().await.unwrap();
+        let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, &secret).unwrap();
+        let session = auth
+            .confirm_totp_setup(&current_totp_code(&secret))
+            .await
+            .unwrap();
+        let cookie = format!("arbitern_session={}", session.session_token);
+        let with_cookie =
+            |request: axum::http::request::Builder| request.header(header::COOKIE, &cookie);
+        for (request, expected) in [
+            (with_bearer(post_control()), StatusCode::UNAUTHORIZED),
+            (with_cookie(get_request(CONTROL)), StatusCode::NO_CONTENT),
+            (with_cookie(post_control()), StatusCode::UNAUTHORIZED),
+            (
+                with_cookie(post_control()).header("x-csrf-token", &session.csrf_token),
+                StatusCode::NO_CONTENT,
+            ),
+            (with_cookie(get_request(MARKETS)), StatusCode::UNAUTHORIZED),
+            (
+                get_request(MARKETS).header(header::AUTHORIZATION, "Bearer arbitern_invalid"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (with_bearer(get_request(CATALOG)), StatusCode::FORBIDDEN),
+        ] {
+            assert_eq!(send_auth_request(&router, request).await.status(), expected);
+        }
+
+        let response = send_auth_request(&router, with_bearer(get_request(MARKETS))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 128).await.unwrap();
+        assert_eq!(body.as_ref(), issued.item.id.as_bytes());
+
+        tokens.revoke(&issued.item.id).await.unwrap();
+        let response = send_auth_request(&router, with_bearer(get_request(MARKETS))).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[tokio::test]
     async fn totp_can_be_skipped_and_removed() {
         let directory = test_directory();

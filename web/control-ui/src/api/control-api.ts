@@ -46,6 +46,7 @@ import type {
   EpisodeView,
   ExecutionApiLatencyResponse,
   AccessTokenView,
+  AccessTokenScope,
   CreateNotificationRequest,
   IssuedAccessTokenView,
   NotificationView,
@@ -934,8 +935,8 @@ export async function listAccessTokens(signal?: AbortSignal): Promise<AccessToke
   return (await getJson<{ items: AccessTokenView[] }>(`${API_BASE}/tokens`, signal)).items;
 }
 
-export async function issueAccessToken(alias: string): Promise<IssuedAccessTokenView> {
-  return writeJson(`${API_BASE}/tokens`, "POST", { alias });
+export async function issueAccessToken(alias: string, scopes: AccessTokenScope[]): Promise<IssuedAccessTokenView> {
+  return writeJson(`${API_BASE}/tokens`, "POST", { alias, scopes });
 }
 
 export async function renameAccessToken(id: string, alias: string): Promise<void> {

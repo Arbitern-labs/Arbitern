@@ -507,6 +507,13 @@ fn decode_access_token_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccessTo
         token_hash: row.get(2)?,
         created_at_ns: row.get(3)?,
         last_used_at_ns: row.get(4)?,
+        scopes: serde_json::from_str(row.get_ref(5)?.as_str()?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                5,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
     })
 }
 
@@ -3511,6 +3518,7 @@ mod tests {
             id: "reset-token".into(),
             alias: "reset token".into(),
             token_hash: "b".repeat(64),
+            scopes: [arb_domain::AccessTokenScope::ReadMarkets].into(),
             created_at_ns: 1,
             last_used_at_ns: None,
         };
@@ -5590,6 +5598,11 @@ mod tests {
             id: "token-one".into(),
             alias: "agent".into(),
             token_hash: "a".repeat(64),
+            scopes: [
+                arb_domain::AccessTokenScope::ReadCatalog,
+                arb_domain::AccessTokenScope::ReadMarkets,
+            ]
+            .into(),
             created_at_ns: 1_000,
             last_used_at_ns: None,
         };
@@ -5612,6 +5625,7 @@ mod tests {
             .unwrap();
         let listed = adapter.list_access_tokens().await.unwrap();
         assert_eq!(listed[0].alias, "renamed-agent");
+        assert_eq!(listed[0].scopes, token.scopes);
         assert_eq!(listed[0].last_used_at_ns, Some(61_000_000_000));
 
         adapter.revoke_access_token(&token.id).await.unwrap();

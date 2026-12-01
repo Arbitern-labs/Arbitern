@@ -234,6 +234,7 @@ CREATE TABLE IF NOT EXISTS access_tokens (
     id               TEXT PRIMARY KEY,
     alias            TEXT NOT NULL UNIQUE,
     token_hash       TEXT NOT NULL UNIQUE,
+    scopes_json      TEXT NOT NULL,
     created_at_ns    INTEGER NOT NULL CHECK (created_at_ns >= 0),
     last_used_at_ns  INTEGER CHECK (last_used_at_ns IS NULL OR last_used_at_ns >= created_at_ns)
 );
