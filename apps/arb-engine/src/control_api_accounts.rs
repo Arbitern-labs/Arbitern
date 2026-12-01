@@ -3,15 +3,18 @@
 //! 接收账户配置/查询请求，验证失败也加密保存凭据并返回诊断，只有验证成功才启动产品运行时；交易所能力发现委托
 //! `account_discovery`，本模块不实现私有流协议、仓位收敛或下单执行。
 
+use crate::account_discovery::{
+    discover_account_routes, discover_creation_routes, rediscovered_account_markets,
+};
+
 use super::{
-    ACCOUNT_CREATE_WALLET_EQUITY_TIMEOUT, AccountBalance, AccountDataError, AccountDiscovery,
-    AccountOrderUpdate, AccountPosition, AccountRuntimeView, AccountScope, AccountSecrets,
-    AccountVerificationStatus, AccountVerifier, AccountView, AccountWalletEquityKind,
-    AccountWalletProfile, ApiError, ControlApiState, Decimal, Deserialize, HashSet, IntoResponse,
-    Json, JsonRejection, MarketType, NewAccount, Path, Query, ResourceItems, Result,
-    SUPPORTED_ACCOUNT_ROUTES, Serialize, State, StatusCode, Venue, arbitern_formula_market_id,
-    arbitern_formula_market_route, control_json, discover_account_routes, join_all,
-    map_account_discovery_error, normalized_decimal_json, now_rfc3339,
+    ACCOUNT_CREATE_WALLET_EQUITY_TIMEOUT, AccountBalance, AccountDataError, AccountOrderUpdate,
+    AccountPosition, AccountRuntimeView, AccountScope, AccountSecrets, AccountVerificationStatus,
+    AccountVerifier, AccountView, AccountWalletEquityKind, AccountWalletProfile, ApiError,
+    ControlApiState, Decimal, Deserialize, HashSet, IntoResponse, Json, JsonRejection, MarketType,
+    NewAccount, Path, Query, ResourceItems, Result, SUPPORTED_ACCOUNT_ROUTES, Serialize, State,
+    StatusCode, Venue, arbitern_formula_market_id, arbitern_formula_market_route, control_json,
+    join_all, map_account_discovery_error, normalized_decimal_json, now_rfc3339,
     validate_supported_account_routes,
 };
 
@@ -100,7 +103,7 @@ pub(super) async fn create_account_inner(
     let original_account = account.clone();
     let discovery = match discover_creation_routes(&mut account).await {
         Ok(discovery) => discovery,
-        Err(error) => return save_unverified_account(state, original_account, error).await,
+        Err(error) => return save_unverified_account(state, original_account, error.into()).await,
     };
     let wallet_plans =
         arbitern_account_wallets_for(account.venue, &discovery.markets, discovery.wallet_profile);
@@ -245,44 +248,6 @@ async fn save_unverified_account(
     })
 }
 
-pub(super) fn initially_enabled_account_markets(
-    venue: Venue,
-    requested: Vec<MarketType>,
-    discovered: &[MarketType],
-) -> Vec<MarketType> {
-    // Hyperliquid 的 create 只发现 API Wallet 可交易的产品。没有显式选择时保持账户
-    // Ready 但不启动账户快照/私有流；用户之后可在账户设置中从 availableMarkets 启用。
-    if venue == Venue::Hyperliquid {
-        requested
-    } else {
-        discovered.to_vec()
-    }
-}
-
-pub(crate) fn rediscovered_account_markets(
-    venue: Venue,
-    previous_exchange_id: &str,
-    requested: Vec<MarketType>,
-    discovered: &[MarketType],
-) -> Vec<MarketType> {
-    // 旧记录保留既有迁移语义；新失败记录首次验证成功时采用对应 Venue 的创建规则。
-    if previous_exchange_id.is_empty() {
-        initially_enabled_account_markets(venue, requested, discovered)
-    } else {
-        discovered.to_vec()
-    }
-}
-
-pub(super) async fn discover_creation_routes(
-    account: &mut NewAccount,
-) -> Result<AccountDiscovery, ApiError> {
-    let requested = account.enabled_markets.clone();
-    let discovery = discover_account_routes(account).await?;
-    account.enabled_markets =
-        initially_enabled_account_markets(account.venue, requested, &discovery.markets);
-    Ok(discovery)
-}
-
 pub(super) async fn update_arbitern_account(
     State(state): State<ControlApiState>,
     Path(exchange_account_id): Path<String>,
@@ -369,6 +334,7 @@ pub(super) async fn refresh_account_discovery_inner(
     let discovery = match discover_account_routes(&mut runtime_account).await {
         Ok(discovery) => discovery,
         Err(error) => {
+            let error = ApiError::from(error);
             if !had_runtime {
                 state
                     .account_runtimes

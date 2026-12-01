@@ -6,7 +6,6 @@
 //! 本模块不下单、不改策略状态，也不进入行情或 Tick 热路径：信号下单拦截由 Hedging Tick 前置检查
 //! 负责，卡片提示由控制 API 直接读取 `MarketStore` 生成。
 
-use crate::hedging_runtime::{market_type_label, venue_label};
 use arb_domain::{HedgingLeg, InstrumentMetadata, InstrumentTradingStatus, ReferenceData};
 use arb_engine_core::{MarketStore, NotificationService, RuntimeHedgingStore};
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -99,8 +98,8 @@ fn strategy_names(
 fn instrument_label(metadata: &InstrumentMetadata) -> String {
     format!(
         "{} {} {}",
-        venue_label(metadata.venue),
-        market_type_label(metadata.venue, metadata.market_type),
+        metadata.venue.label(),
+        metadata.market_type.label(metadata.venue),
         metadata.instrument
     )
 }

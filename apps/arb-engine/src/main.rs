@@ -6,6 +6,7 @@
 //! 由 `application`、`dynamic_config` 与 `runtime_status` 承担。
 
 mod account_bootstrap;
+mod account_discovery;
 mod account_runtime;
 mod account_store;
 mod account_verifier;

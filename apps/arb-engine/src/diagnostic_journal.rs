@@ -7,13 +7,13 @@
 //! start/end 来回刷屏。本模块不参与 Tick→place 热路径、不改变诊断本身或任何交易状态；
 //! 行情暂缺与组合锁忙碌属于正常波动，不记录。
 
+use arb_domain::HEDGING_DIAGNOSTIC_LOG_EVENT;
+
 use crate::{hedging_runtime::HedgingRuntime, runtime_support::wait_or_cancel};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-/// 卡片执行诊断日志的精确 event；控制面按它和卡片 ID（trace）查询。
-pub(crate) const DIAGNOSTIC_EVENT: &str = "hedging.diagnostic";
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// 诊断消失后需连续缺席的时长才记结束。
 const END_AFTER_ABSENT: Duration = Duration::from_secs(10);
@@ -134,14 +134,14 @@ impl RunningDiagnosticJournal {
                 for transition in journal.transitions(current) {
                     match transition {
                         Transition::Start { id, code, message } => tracing::warn!(
-                            event = DIAGNOSTIC_EVENT,
+                            event = HEDGING_DIAGNOSTIC_LOG_EVENT,
                             trace = id,
                             code,
                             state = "start",
                             "{message}"
                         ),
                         Transition::End { id, code, message } => tracing::info!(
-                            event = DIAGNOSTIC_EVENT,
+                            event = HEDGING_DIAGNOSTIC_LOG_EVENT,
                             trace = id,
                             code,
                             state = "end",

@@ -3,9 +3,7 @@
 //! 将脱敏请求和临时状态送入父模块边界，以断言验证协议及状态结果；
 //! 不连接真实交易所，也不承担生产运行时装配或实盘验收。
 
-use super::account_discovery::{
-    retry_discovery_transport, transport_failure_reason, validate_supported_account_route,
-};
+use super::account_discovery_api::validate_supported_account_route;
 use super::*;
 
 use arb_domain::{KlineSeries, MarketFrame, PairId, TradingMode};
@@ -332,22 +330,6 @@ fn invalid_credential_formats_can_be_saved_for_all_eight_venues() {
             "alias":"debug-account", "credential":{"venue":"bybit","apiKey":api_key,"apiSecret":api_secret},
         })).unwrap().into_new_account().is_err());
     }
-}
-
-#[test]
-fn first_verification_keeps_hyperliquid_opt_in_without_changing_legacy_migration() {
-    let discovered = vec![MarketType::Futures, MarketType::Spot];
-    assert!(
-        rediscovered_account_markets(Venue::Hyperliquid, "", Vec::new(), &discovered).is_empty()
-    );
-    assert_eq!(
-        rediscovered_account_markets(Venue::Hyperliquid, "legacy-id", Vec::new(), &discovered),
-        discovered
-    );
-    assert_eq!(
-        rediscovered_account_markets(Venue::Okx, "", Vec::new(), &[MarketType::Spot]),
-        vec![MarketType::Spot]
-    );
 }
 
 #[test]
@@ -942,81 +924,6 @@ fn health_reports_account_sync_blockers_without_the_obsolete_wiring_blocker() {
     );
 }
 
-#[tokio::test]
-async fn account_verification_retries_transport_failures_within_the_request() {
-    let attempts = Arc::new(AtomicU64::new(0));
-    let result = retry_discovery_transport(
-        Venue::Binance,
-        "test",
-        {
-            let attempts = Arc::clone(&attempts);
-            move || {
-                let attempt = attempts.fetch_add(1, Ordering::Relaxed);
-                async move {
-                    if attempt < 2 {
-                        Err(AccountDataError::Transport("connection reset".into()).into())
-                    } else {
-                        Ok(7_u8)
-                    }
-                }
-            }
-        },
-        &[Duration::ZERO, Duration::ZERO],
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(result, 7);
-    assert_eq!(attempts.load(Ordering::Relaxed), 3);
-}
-
-#[tokio::test]
-async fn account_verification_does_not_retry_exchange_rejections() {
-    let attempts = Arc::new(AtomicU64::new(0));
-    let error = retry_discovery_transport(
-        Venue::Binance,
-        "test",
-        {
-            let attempts = Arc::clone(&attempts);
-            move || {
-                attempts.fetch_add(1, Ordering::Relaxed);
-                async {
-                    Err::<(), _>(
-                        AccountDataError::Rejected {
-                            status: 401,
-                            code: "-2015".into(),
-                            message: "rejected".into(),
-                        }
-                        .into(),
-                    )
-                }
-            }
-        },
-        &[Duration::ZERO, Duration::ZERO],
-    )
-    .await
-    .unwrap_err();
-
-    assert!(matches!(
-        error,
-        arb_ports::venue_module::DiscoveryError::Account(AccountDataError::Rejected { .. })
-    ));
-    assert_eq!(attempts.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn transport_failure_reasons_are_safe_and_actionable() {
-    assert_eq!(
-        transport_failure_reason("invalid JSON: error decoding response body for url"),
-        "响应体被截断或不是交易所 JSON"
-    );
-    assert_eq!(
-        transport_failure_reason("dns lookup failed"),
-        "DNS/Fake-IP 解析失败"
-    );
-    assert_eq!(transport_failure_reason("request timed out"), "连接超时");
-}
-
 #[test]
 fn control_host_is_always_loopback_only() {
     assert_eq!(
@@ -1340,18 +1247,6 @@ fn hedging_insert_checks_supported_market_without_overriding_user_direction() {
         account_id: "binance-main".into(),
     };
     assert!(validate_hedging_leg(&stock_short).is_ok());
-}
-
-#[test]
-fn hyperliquid_discovery_does_not_auto_enable_account_products() {
-    let discovered = vec![MarketType::Futures, MarketType::Spot];
-    assert!(
-        initially_enabled_account_markets(Venue::Hyperliquid, Vec::new(), &discovered).is_empty()
-    );
-    assert_eq!(
-        initially_enabled_account_markets(Venue::Binance, Vec::new(), &discovered),
-        discovered
-    );
 }
 
 #[test]

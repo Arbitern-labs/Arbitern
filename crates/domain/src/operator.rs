@@ -6,6 +6,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// 卡片执行诊断的日志事件标识，由生产者和保留期清理共用。
+pub const HEDGING_DIAGNOSTIC_LOG_EVENT: &str = "hedging.diagnostic";
+
 pub const ACCESS_TOKEN_PREFIX: &str = "arbitern_";
 
 pub const ALL_OPERATOR_LOG_LEVELS: [OperatorLogLevel; 6] = [

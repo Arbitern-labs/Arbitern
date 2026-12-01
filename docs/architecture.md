@@ -27,6 +27,11 @@ Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴�
 `Gate/CrossExSpot`、`Gate/CrossExFutures` 與運行期 `GateCrossEx/Spot`、`GateCrossEx/Futures`
 的身份映射，每條 CrossEx 行情管線從共享路由表獲得自己的掃描集合接收端。
 
+啓動恢復和控制 API 共用 `account_discovery`，經 `VenueModule` 執行賬戶發現、傳輸重試與身份回填，
+並共用首次驗證和舊記錄再發現的市場啓用規則。控制 API 負責請求市場列表的校驗與 HTTP 狀態碼映射，
+啓動恢復直接取得可記錄的診斷訊息。通知所用的交易所和產品標籤，以及診斷生產者和保留期清理共用的
+事件標識，由 Domain 定義。
+
 ## 正常 Tick
 
 每個 Hedging Worker 訂閱兩腿行情 Watch。兩腿更新後讀取內存快照，按 source time、BBO、賬戶狀態、風險和當前信號取得精確兩腿組合鎖；Tick→place 不讀 ControlStatePort、SQLite 或日誌隊列，也不創建修復任務。SF/FF/FS/SS、FR/SR 的數量規劃在 Engine 分開實現，SF/SS 的 AB/pre-trade 與 Gate/Bitget 產品 pre-trade 通過共享執行端口進入原生 Adapter。

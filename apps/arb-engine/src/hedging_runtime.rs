@@ -25,7 +25,7 @@ use anyhow::{Context, Result, anyhow};
 use arb_domain::{
     AccountPosition, AccountScope, ExchangeAlertStage, FuturesRatioConfig, HedgingLeg,
     HedgingRecord, HedgingStatus, InstrumentMetadata, InstrumentTradingStatus, MarketType,
-    PairCatalogEntry, PairMarketKind, PositionSide, Venue, is_position_cycle_strategy, market_pair,
+    PairCatalogEntry, PairMarketKind, PositionSide, is_position_cycle_strategy, market_pair,
     market_pair_id, product_execution_policy, venue_execution_policy,
 };
 #[cfg(test)]
@@ -4339,41 +4339,11 @@ fn hedging_pair_id(leg: &HedgingLeg) -> arb_domain::PairId {
 fn notification_leg_label(leg: &HedgingLeg) -> String {
     format!(
         "{} · {} · {} · {}",
-        venue_label(leg.venue),
-        market_type_label(leg.venue, leg.market_type),
+        leg.venue.label(),
+        leg.market_type.label(leg.venue),
         leg.instrument,
         leg.account_id
     )
-}
-
-/// 生成稳定的中文产品标签，仅用于操作通知，不参与领域身份或路由。
-pub(crate) const fn venue_label(venue: Venue) -> &'static str {
-    match venue {
-        Venue::Binance => "Binance",
-        Venue::Okx => "OKX",
-        Venue::Bybit => "Bybit",
-        Venue::Bitget => "Bitget",
-        Venue::Gate => "Gate",
-        Venue::GateCrossEx => "Gate CrossEx",
-        Venue::Hyperliquid => "Hyperliquid",
-        Venue::Aster => "Aster",
-        Venue::Kraken => "Kraken",
-    }
-}
-
-pub(crate) const fn market_type_label(venue: Venue, market_type: MarketType) -> &'static str {
-    match (venue, market_type) {
-        (Venue::Hyperliquid, MarketType::Futures) | (_, MarketType::Swap) => "永续合约",
-        (_, MarketType::Spot) => "现货",
-        (_, MarketType::CrossMargin) => "全仓杠杆",
-        (_, MarketType::Futures) => "期货",
-        (_, MarketType::UsdmFutures) => "U 本位合约",
-        (_, MarketType::CoinmFutures) => "暂不支持的币本位合约",
-        (_, MarketType::Stock) => "股票合约",
-        (_, MarketType::CrossExFutures) => "CrossEx 合约",
-        (_, MarketType::CrossExSpot) => "CrossEx 现货",
-        (_, MarketType::Options) => "期权",
-    }
 }
 
 #[cfg(test)]

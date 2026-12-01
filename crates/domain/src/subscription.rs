@@ -28,6 +28,23 @@ pub enum MarketType {
 }
 
 impl MarketType {
+    /// 面向操作者的产品标签，按交易所区分永续产品。
+    #[must_use]
+    pub const fn label(self, venue: Venue) -> &'static str {
+        match (venue, self) {
+            (Venue::Hyperliquid, Self::Futures) | (_, Self::Swap) => "永续合约",
+            (_, Self::Spot) => "现货",
+            (_, Self::CrossMargin) => "全仓杠杆",
+            (_, Self::Futures) => "期货",
+            (_, Self::UsdmFutures) => "U 本位合约",
+            (_, Self::CoinmFutures) => "暂不支持的币本位合约",
+            (_, Self::Stock) => "股票合约",
+            (_, Self::CrossExFutures) => "CrossEx 合约",
+            (_, Self::CrossExSpot) => "CrossEx 现货",
+            (_, Self::Options) => "期权",
+        }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
