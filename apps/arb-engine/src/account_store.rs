@@ -70,18 +70,7 @@ impl AccountView {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AccountWalletProfile {
-    #[default]
-    Standard,
-    BinanceClassic,
-    BinancePortfolio,
-    BitgetClassic,
-    BitgetUnified,
-    GateClassic,
-    GateUnified,
-}
+pub(crate) use arb_domain::AccountWalletProfile;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,6 +99,13 @@ pub(crate) struct AccountSecrets {
 }
 
 impl AccountSecrets {
+    pub(crate) fn aster_venue_credentials(&self) -> arb_ports::venue_module::VenueCredentials {
+        arb_ports::venue_module::VenueCredentials::new([(
+            "api_private_key",
+            self.api_secret.clone(),
+        )])
+    }
+
     /// 校验凭据长度和 Venue 特定必填项，不判断密钥格式或进行网络验证。
     ///
     /// 这是进入持久化和 Adapter 构造前的边界检查；真实权限、账户模式与
@@ -207,11 +203,7 @@ impl NewAccount {
         wallet_profile: AccountWalletProfile,
     ) -> RuntimeAccount {
         // 每个产品拿到自己的不可变路由快照，避免运行中共享可变配置。
-        let (venue, market_type) = match (self.venue, market_type) {
-            (Venue::Gate, MarketType::CrossExFutures) => (Venue::GateCrossEx, MarketType::Futures),
-            (Venue::Gate, MarketType::CrossExSpot) => (Venue::GateCrossEx, MarketType::Spot),
-            route => route,
-        };
+        let (venue, market_type) = runtime_product_identity(self.venue, market_type);
         RuntimeAccount {
             venue,
             market_type,
@@ -219,6 +211,17 @@ impl NewAccount {
             wallet_profile,
             secrets: self.secrets.clone(),
         }
+    }
+}
+
+pub(crate) const fn runtime_product_identity(
+    venue: Venue,
+    market_type: MarketType,
+) -> (Venue, MarketType) {
+    match (venue, market_type) {
+        (Venue::Gate, MarketType::CrossExFutures) => (Venue::GateCrossEx, MarketType::Futures),
+        (Venue::Gate, MarketType::CrossExSpot) => (Venue::GateCrossEx, MarketType::Spot),
+        route => route,
     }
 }
 

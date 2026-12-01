@@ -441,6 +441,7 @@ impl AsterSpotOrderAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arb_adapter_testkit::submit_order_with_client_order_id;
 
     #[test]
     fn parses_arbitern_terminal_spot_order_for_poll_confirmation() {
@@ -475,40 +476,18 @@ mod tests {
 
     #[test]
     fn order_params_include_client_id() {
-        let order = SubmitOrder {
-            order_type: arb_domain::OrderType::Limit,
-            quote_quantity: None,
-            venue: Venue::Aster,
-            market_type: MarketType::Spot,
-            instrument: "BTCUSDT".into(),
-            side: OrderSide::Buy,
-            position_side: arb_domain::PositionSide::OneWay,
-            quantity: Decimal::ONE,
-            limit_price: Decimal::from(100),
-            time_in_force: TimeInForce::Ioc,
-            reduce_only: false,
-            client_order_id: arb_domain::ClientOrderId::new("aster-spot-client").unwrap(),
-        };
+        let order =
+            submit_order_with_client_order_id(Venue::Aster, MarketType::Spot, "aster-spot-client");
         let params = order_params(&order, "1", "100");
         assert!(params.contains(&("newClientOrderId", "aster-spot-client")));
     }
 
     #[test]
     fn market_order_params_omit_price_and_time_in_force() {
-        let order = SubmitOrder {
-            order_type: OrderType::Market,
-            quote_quantity: None,
-            venue: Venue::Aster,
-            market_type: MarketType::Spot,
-            instrument: "BTCUSDT".into(),
-            side: OrderSide::Buy,
-            position_side: arb_domain::PositionSide::OneWay,
-            quantity: Decimal::ONE,
-            limit_price: Decimal::from(100),
-            time_in_force: TimeInForce::Gtc,
-            reduce_only: false,
-            client_order_id: arb_domain::ClientOrderId::new("aster-market").unwrap(),
-        };
+        let mut order =
+            submit_order_with_client_order_id(Venue::Aster, MarketType::Spot, "aster-market");
+        order.order_type = OrderType::Market;
+        order.time_in_force = TimeInForce::Gtc;
         let params = order_params(&order, "1", "100");
         assert!(params.contains(&("type", "MARKET")));
         assert!(params.contains(&("quantity", "1")));

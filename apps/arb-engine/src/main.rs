@@ -37,6 +37,7 @@ mod subscription_registry;
 mod test_support;
 mod trade_trace;
 mod trading_reset;
+mod venue_registry;
 
 use anyhow::Result;
 use application::Application;

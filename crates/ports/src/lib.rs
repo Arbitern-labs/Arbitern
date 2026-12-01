@@ -40,3 +40,4 @@ pub use persistence::{
     RestartRecovery,
 };
 pub use spread_history::{SpreadHistoryError, SpreadHistoryPort};
+pub mod venue_module;

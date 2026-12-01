@@ -7,6 +7,7 @@ name = "adapter-aster"
 version = "0.1.0"
 dependencies = [
  "adapter-polling",
+ "arb-adapter-testkit",
  "arb-domain",
  "arb-ports",
  "async-trait",
@@ -57,6 +58,7 @@ name = "adapter-bitget"
 version = "0.1.0"
 dependencies = [
  "adapter-polling",
+ "arb-adapter-testkit",
  "arb-domain",
  "arb-ports",
  "async-trait",
@@ -309,6 +311,17 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
+name = "arb-adapter-testkit"
+version = "0.1.0"
+dependencies = [
+ "arb-domain",
+ "reqwest",
+ "rust_decimal",
+ "rustls",
+ "serde_json",
+]
 
 [[package]]
 name = "arb-domain"

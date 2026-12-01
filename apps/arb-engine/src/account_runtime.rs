@@ -127,23 +127,25 @@ impl AccountExecutionPorts {
             + ExecutionHistoryPort
             + 'static,
     {
-        let adapter = Arc::new(adapter);
-        let preparation: Arc<dyn OrderPreparationPort> = adapter.clone();
+        Self::from_ports(arb_ports::venue_module::ExecutionPorts::from_adapter(
+            adapter,
+        ))
+    }
+
+    pub(crate) fn from_ports(ports: arb_ports::venue_module::ExecutionPorts) -> Self {
         let order_latency = Arc::new(Mutex::new(None));
         // Return the raw submit result; background recovery owns every query/cancel wait.
         let execution: Arc<dyn OrderExecutionPort> = Arc::new(MeasuredOrderExecution {
-            inner: adapter.clone(),
+            inner: ports.submit,
             latest: Arc::clone(&order_latency),
         });
-        let recovery: Arc<dyn OrderRecoveryPort> = adapter.clone();
-        let history: Arc<dyn ExecutionHistoryPort> = adapter;
         Self {
             order_latency,
-            preparation,
+            preparation: ports.prepare,
             execution,
-            recovery: Some(recovery),
+            recovery: Some(ports.recovery),
             supervisor: None,
-            history: Some(history),
+            history: Some(ports.history),
             health: None,
             managed_instruments: None,
             opening_balance_policy: OpeningBalancePolicy::CashAvailable,

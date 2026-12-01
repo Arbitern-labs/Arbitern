@@ -17,6 +17,7 @@ pub use card_funding::{CardFundingCard, CardFundingLeg, CardFundingSnapshot};
 pub use card_risk::CardGlobalSettings;
 
 mod account;
+mod account_discovery;
 mod account_risk;
 mod capabilities;
 mod catalog;
@@ -102,6 +103,7 @@ pub use account::{
     MarginAssetState, MarginMode, PositionKey, PositionMode, TradeFill, account_risks,
     clamp_probability, reciprocal_probability,
 };
+pub use account_discovery::{AccountDiscovery, AccountWalletProfile};
 pub use account_risk::{RiskMetric, RiskMetricKind};
 pub use capabilities::{
     CashBuyMultiplier, MarketCapabilities, ProductExecutionPolicy, RateBucket, RateLimitPolicy,

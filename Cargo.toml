@@ -13,6 +13,7 @@ members = [
     "crates/adapters/gate",
     "crates/adapters/hyperliquid",
     "crates/adapters/aster",
+    "crates/adapters/testkit",
     "crates/adapters/kraken",
     "crates/adapters/sqlite",
     "crates/adapters/notification",
@@ -43,6 +44,7 @@ adapter-bitget = { path = "crates/adapters/bitget" }
 adapter-gate = { path = "crates/adapters/gate" }
 adapter-hyperliquid = { path = "crates/adapters/hyperliquid" }
 adapter-aster = { path = "crates/adapters/aster" }
+arb-adapter-testkit = { path = "crates/adapters/testkit" }
 adapter-kraken = { path = "crates/adapters/kraken" }
 adapter-sqlite = { path = "crates/adapters/sqlite" }
 adapter-notification = { path = "crates/adapters/notification" }
