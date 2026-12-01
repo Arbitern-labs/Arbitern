@@ -7,6 +7,7 @@ use arb_domain::{
     MarketChannel, MarketFrame, MarketType, PairCatalogEntry, PairId, Subscription, TickType,
     Venue, market_pair_id,
 };
+use arb_ports::DerivedMarketRouter;
 use std::{
     collections::{HashMap, HashSet},
     sync::RwLock,
@@ -209,6 +210,16 @@ impl CrossExRouteTable {
         let mut native = state.native_subscriptions.get(&pair_id)?.clone();
         native.channel = subscription.channel;
         Some(native)
+    }
+}
+
+impl DerivedMarketRouter for CrossExRouteTable {
+    fn reconcile(&self, entries: &[PairCatalogEntry]) -> Vec<PairCatalogEntry> {
+        Self::reconcile(self, entries)
+    }
+
+    fn route(&self, frame: MarketFrame) -> Vec<MarketFrame> {
+        Self::route(self, frame)
     }
 }
 

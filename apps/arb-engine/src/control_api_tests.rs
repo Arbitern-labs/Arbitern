@@ -5,11 +5,10 @@
 
 use super::account_discovery_api::validate_supported_account_route;
 use super::*;
-
 use arb_domain::{KlineSeries, MarketFrame, PairId, TradingMode};
 use arb_engine_core::{
     FreshBboSnapshot, FreshPairBboSnapshot, MarketStore, PairBboSnapshotError,
-    PairStrategyEvaluation, PairStrategySpec, PairTradeDirection,
+    PairStrategyEvaluation, PairStrategySpec, PairTradeDirection, SubscriptionRegistry,
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -36,7 +35,7 @@ async fn execution_latency_without_orders_has_no_fabricated_samples() {
 }
 
 #[async_trait::async_trait]
-impl crate::subscription_registry::MarketPipelineControl for TestPipelineControl {
+impl arb_ports::MarketPipelineControl for TestPipelineControl {
     fn supports(&self, route: (Venue, MarketType)) -> bool {
         self.routes.contains(&route)
     }

@@ -1,19 +1,18 @@
-//! 生产行情 Adapter 工厂、按需管线生命周期与统一实时消费路径。
+//! 生产行情 Adapter 工厂、按需管线装配与生命周期。
 //!
 //! `MarketPipelineManager` 把受支持的 `PipelineSpec` 映射到具体 Adapter，并根据 configured、
 //! watched owner 的合并结果启动、更新或停止物理路由。每条活动管线严格拥有一个
-//! Producer 和一个 Consumer，所有帧都经共享 `MarketIngestor` 提交。这里不解析交易所消息、
-//! 不决定订阅 owner，也不保存业务行情历史。规则、表单、分钟历史与溢价/已结算费率历史的一次性 REST 查询复用此工厂，但不启动物理管线。
+//! Producer 和一个 Engine Consumer，由这里持有任务句柄。一次性 REST 查询复用此工厂。
+//! 协议解析、订阅 owner 决策、行情帧消费与历史存储分别由 Adapter 或 Engine 负责。
 
-use crate::{
-    architecture_contract::{PIPELINES, PipelineSpec},
-    subscription_registry::{MarketPipelineControl, Route},
-};
+use crate::architecture_contract::{PIPELINES, PipelineSpec};
 use adapter_gate::CrossExRouteTable;
 use anyhow::{Context, Result};
-use arb_domain::{InstrumentMetadata, KlinePoint, MarketFrame, Subscription, Venue};
-use arb_engine_core::{MarketIngestor, MarketStore};
-use arb_ports::{AdapterCommand, AdapterStatus, MarketDataAdapter};
+use arb_domain::{InstrumentMetadata, KlinePoint, Subscription, Venue};
+use arb_engine_core::{MarketIngestor, MarketStore, consume_ticks};
+use arb_ports::{
+    AdapterCommand, AdapterStatus, MarketDataAdapter, MarketPipelineControl, MarketRoute as Route,
+};
 use async_trait::async_trait;
 use std::{collections::HashMap, collections::HashSet, error::Error, sync::Arc};
 use tokio::{sync::Mutex, sync::mpsc, task::JoinHandle};
@@ -30,7 +29,7 @@ pub(crate) struct RunningPipeline {
     spec: &'static PipelineSpec,
     command_tx: mpsc::Sender<AdapterCommand>,
     adapter_task: JoinHandle<AdapterRunResult>,
-    consumer_task: JoinHandle<Result<()>>,
+    consumer_task: JoinHandle<()>,
 }
 
 impl RunningPipeline {
@@ -55,7 +54,7 @@ impl RunningPipeline {
         adapter_result.map_err(|error| anyhow::anyhow!(error.to_string()))?;
         self.consumer_task
             .await
-            .with_context(|| format!("{} Tick 消费任务异常退出", self.spec.runtime_name))??;
+            .with_context(|| format!("{} Tick 消费任务异常退出", self.spec.runtime_name))?;
         Ok(())
     }
 }
@@ -115,28 +114,6 @@ impl MarketPipelineManager {
             () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
             result = tokio::time::timeout(std::time::Duration::from_secs(10), adapter.fetch_rest_snapshot(subscription)) => {
                 result.context("REST snapshot timed out")?.map_err(|error| anyhow::anyhow!(error.to_string()))
-            }
-        }
-    }
-
-    pub(crate) async fn fetch_funding_quote(
-        &self,
-        subscription: &Subscription,
-        target_ns: i64,
-    ) -> Result<Option<arb_domain::FundingRateQuote>> {
-        let request = if subscription.venue == Venue::GateCrossEx {
-            let Some(native) = self.cross_ex_routes.native_subscription(subscription) else {
-                return Ok(None);
-            };
-            native
-        } else {
-            subscription.clone()
-        };
-        let (adapter, _) = self.create_adapter((request.venue, request.market_type))?;
-        tokio::select! {
-            () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
-            result = tokio::time::timeout(std::time::Duration::from_secs(10), adapter.fetch_funding_quote(&request, target_ns)) => {
-                result.context("funding history timed out")?.map_err(anyhow::Error::from_boxed)
             }
         }
     }
@@ -247,6 +224,31 @@ impl MarketPipelineManager {
     }
 }
 
+#[async_trait]
+impl arb_ports::FundingQuotePort for MarketPipelineManager {
+    async fn fetch_funding_quote(
+        &self,
+        subscription: &Subscription,
+        target_ns: i64,
+    ) -> Result<Option<arb_domain::FundingRateQuote>> {
+        let request = if subscription.venue == Venue::GateCrossEx {
+            let Some(native) = self.cross_ex_routes.native_subscription(subscription) else {
+                return Ok(None);
+            };
+            native
+        } else {
+            subscription.clone()
+        };
+        let (adapter, _) = self.create_adapter((request.venue, request.market_type))?;
+        tokio::select! {
+            () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(10), adapter.fetch_funding_quote(&request, target_ns)) => {
+                result.context("funding history timed out")?.map_err(anyhow::Error::from_boxed)
+            }
+        }
+    }
+}
+
 fn unsupported_route<T>(route: Route) -> Result<T> {
     anyhow::bail!("尚未支持行情管线 {}:{}", route.0.as_str(), route.1.as_str())
 }
@@ -295,6 +297,8 @@ impl MarketPipelineControl for MarketPipelineManager {
     }
 }
 
+/// 核对身份并取得唯一 Receiver，提交初始订阅，再启动同受全局取消控制的两个任务。
+/// App 持有两者的句柄，停机先请求 Producer 退出，再等待 Consumer 排空。
 async fn start_pipeline(
     adapter: Arc<dyn MarketDataAdapter>,
     spec: &'static PipelineSpec,
@@ -338,46 +342,8 @@ async fn start_pipeline(
     })
 }
 
-/// 消费一条物理管线的定长实时帧，并通过统一 Ingestor 执行“先 Store、后通知”。
-async fn consume_ticks(
-    mut receiver: mpsc::Receiver<MarketFrame>,
-    ingestor: Arc<MarketIngestor>,
-    cross_ex_routes: Arc<CrossExRouteTable>,
-    shutdown: CancellationToken,
-) -> Result<()> {
-    loop {
-        tokio::select! {
-            () = shutdown.cancelled() => {
-                // 停止接纳新帧，再应用所有已经成功提交到队列的帧，保留正常退出的排空语义。
-                receiver.close();
-                while let Some(frame) = receiver.recv().await {
-                    ingest_with_cross_ex_routes(&ingestor, &cross_ex_routes, frame).await;
-                }
-                break;
-            },
-            result = receiver.recv() => match result {
-                Some(frame) => {
-                    ingest_with_cross_ex_routes(&ingestor, &cross_ex_routes, frame).await;
-                }
-                None => break,
-            }
-        }
-    }
-
-    Ok(())
-}
-
-async fn ingest_with_cross_ex_routes(
-    ingestor: &MarketIngestor,
-    cross_ex_routes: &CrossExRouteTable,
-    frame: MarketFrame,
-) {
-    let derived = cross_ex_routes.route(frame);
-    let _ = ingestor.handle(frame).await;
-    for frame in derived {
-        let _ = ingestor.handle(frame).await;
-    }
-}
+#[cfg(test)]
+mod catalog_tests;
 
 #[cfg(test)]
 mod public_smoke;
@@ -407,5 +373,43 @@ mod tests {
             assert_eq!((spec.venue, spec.market_type), route);
             assert_eq!(spec.runtime_name, expected.runtime_name);
         }
+    }
+
+    #[tokio::test]
+    async fn checked_in_empty_startup_config_starts_no_pipeline() {
+        use crate::config::MarketDataConfig;
+        use arb_engine_core::SubscriptionRegistry;
+
+        let (status, _receiver) = mpsc::channel(1);
+        let ticks = Arc::new(TickStore::new());
+        let changes = Arc::new(MarketChangeHub::new());
+        let markets = Arc::new(MarketStore::new());
+        let manager = Arc::new(MarketPipelineManager::new(
+            status,
+            CancellationToken::new(),
+            Arc::new(MarketIngestor::new(ticks.clone(), changes.clone())),
+            markets.clone(),
+            Arc::new(CrossExRouteTable::new()),
+        ));
+        let registry = SubscriptionRegistry::new(
+            PIPELINES.iter().map(|spec| (spec.venue, spec.market_type)),
+            manager.clone(),
+            ticks,
+            changes,
+            markets,
+        )
+        .unwrap();
+        let config =
+            MarketDataConfig::from_slice_for_test(include_bytes!("../../../configs/markets.json"))
+                .unwrap();
+
+        let configured_routes = registry
+            .replace_configured(config.subscriptions_by_route())
+            .await
+            .unwrap();
+
+        assert_eq!(config.market_count(), 0);
+        assert_eq!(configured_routes, 0);
+        assert_eq!(manager.active_count().await, 0);
     }
 }

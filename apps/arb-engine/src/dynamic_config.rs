@@ -5,13 +5,10 @@
 //! 非法变更都保留上一份有效配置和现有 Adapter。这里不重载 `strategy.json`、账户或秘密，
 //! 也不直接构造行情管线。
 
-use crate::{
-    config::{FixedPairStrategyDescriptor, MarketDataConfig, RegisteredBboMarket},
-    subscription_registry::SubscriptionRegistry,
-};
+use crate::config::{FixedPairStrategyDescriptor, MarketDataConfig, RegisteredBboMarket};
 use anyhow::{Result, bail};
 use arb_domain::MarketChannel;
-use arb_engine_core::PairCatalogStore;
+use arb_engine_core::{PairCatalogStore, SubscriptionRegistry};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{sync::RwLock, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -95,7 +92,7 @@ pub(crate) fn start_market_config_reloader(
                     if candidate == current {
                         continue;
                     }
-                    match subscriptions.replace_configured(&candidate).await {
+                    match subscriptions.replace_configured(candidate.subscriptions_by_route()).await {
                         Ok(route_count) => {
                             pair_catalog
                                 .seed_if_missing(candidate.pair_catalog_seed())

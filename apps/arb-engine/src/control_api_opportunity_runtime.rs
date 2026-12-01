@@ -6,8 +6,8 @@ use super::{
     MarketChangeHub, MarketConfigSnapshot, MarketType, Mutex, OpportunityDefinitionView, Ordering,
     PairCatalogEntry, PairCatalogStore, PairDefinition, PairDefinitionKind, PairDefinitionLeg,
     PairStrategySpec, PairStrategyState, PairStrategyWorker, ProjectionDescriptor,
-    RegisteredBboMarket, RegisteredMarketView, Result, SubscriptionRegistry, TickStore,
-    map_control_state_error, unix_timestamp_ns, watch,
+    RegisteredBboMarket, RegisteredMarketView, Result, TickStore, map_control_state_error,
+    unix_timestamp_ns, watch,
 };
 
 /// 动态监控/策略的运行时编排器。持久化定义是事实来源，tasks 只保存每个定义的
@@ -18,7 +18,7 @@ pub(super) struct OpportunityRuntime {
     market_changes: Arc<MarketChangeHub>,
     market_config: Arc<MarketConfigSnapshot>,
     pair_catalog: Arc<PairCatalogStore>,
-    subscriptions: Arc<SubscriptionRegistry>,
+    subscriptions: Arc<dyn arb_ports::SubscriptionCoordinator>,
     opportunity_ids: Mutex<HashSet<String>>,
     next_monitor_id: AtomicU64,
     pub(super) tasks: Mutex<HashMap<String, RunningOpportunityTasks>>,
@@ -57,7 +57,7 @@ impl OpportunityRuntime {
         market_changes: Arc<MarketChangeHub>,
         market_config: Arc<MarketConfigSnapshot>,
         pair_catalog: Arc<PairCatalogStore>,
-        subscriptions: Arc<SubscriptionRegistry>,
+        subscriptions: Arc<dyn arb_ports::SubscriptionCoordinator>,
         initial_opportunity_id: Option<String>,
         fixed_strategy_shutdown: CancellationToken,
         control_state: Arc<dyn ControlStatePort>,

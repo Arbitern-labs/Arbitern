@@ -12,6 +12,7 @@ mod card;
 mod card_books;
 mod card_forced_close;
 mod card_funding;
+mod card_funding_runtime;
 mod card_price_alert;
 mod card_rebalance;
 mod episode;
@@ -22,12 +23,14 @@ mod hedging_strategy;
 mod instrument_status_runtime;
 mod ledger;
 mod market_change;
+mod market_frame_consumer;
 mod market_ingestor;
 mod market_store;
 mod notification;
 mod opportunity;
 mod order_confirmation;
 mod pair_catalog;
+mod pair_catalog_runtime;
 mod pair_execution;
 mod pair_strategy;
 mod position_convergence;
@@ -40,6 +43,7 @@ mod spread_math;
 mod stable_fx;
 mod stable_fx_runtime;
 mod strategy_positions;
+mod subscription_registry;
 mod threshold_notification;
 mod tick_store;
 mod trading_mode;
@@ -64,6 +68,7 @@ pub use card::{CardAbPending, CardPendingAction, CardState, card_pretrade_rebala
 pub use card_books::CardBooks;
 pub use card_forced_close::{CardForcedClose, CardForcedCloses};
 pub use card_funding::{card_funding_profit, card_funding_snapshot};
+pub use card_funding_runtime::CardFundingRuntime;
 pub use card_price_alert::{
     CardPriceAlertEvent, CardPriceAlertInput, CardPriceAlertState, card_price_change_percent,
     evaluate_card_price_alerts,
@@ -95,6 +100,7 @@ pub use hedging_strategy::{
 pub use instrument_status_runtime::InstrumentStatusRuntime;
 pub use ledger::{BackfillReport, LedgerService, LedgerServiceError};
 pub use market_change::{CommittedMarketFrame, MarketChangeHub, MarketUpdate};
+pub use market_frame_consumer::consume_ticks;
 pub use market_ingestor::MarketIngestor;
 pub use market_store::{HISTORICAL_RATE_SERIES_LIMIT, KLINE_SERIES_LIMIT, MarketKey, MarketStore};
 pub use notification::{NotificationSendReport, NotificationService, NotificationServiceError};
@@ -106,6 +112,10 @@ pub use order_confirmation::{
     ArbiternNoopOrderPreparation, CARD_ORDER_CHECK_DELAY, card_order_check_delay,
 };
 pub use pair_catalog::{PairCatalogPage, PairCatalogStore};
+pub use pair_catalog_runtime::{
+    RunningDerivedMarketRouting, RunningPairCatalog, RunningWatchedScope,
+    start_derived_market_routing, start_pair_catalog_refresh, start_watched_scope_reconciliation,
+};
 pub use pair_execution::{
     PairBalance, PairLegLockKey, PairLockRegistry, PairLockToken, PairRepairMode, PairRepairTarget,
     assess_pair_balance,
@@ -127,7 +137,7 @@ pub use position_ladder::{
     position_batch_signal, position_batch_signal_with_close_tier,
 };
 pub use runtime_hedging::{RuntimeHedgingStore, SharedRuntimeHedgingRecord};
-pub use runtime_support::{WorkerBackoff, unix_timestamp_ns, wait_or_cancel};
+pub use runtime_support::{WorkerBackoff, unix_timestamp_ms, unix_timestamp_ns, wait_or_cancel};
 pub use spread_history::{SpreadKeyPointDetector, build_spread_history_sample};
 pub use spread_history_runtime::SpreadHistoryRuntime;
 pub use spread_math::symmetric_spread_bps;
@@ -139,6 +149,7 @@ pub use stable_fx_runtime::{
     RunningStableFx, fx_watch_entries, hedging_quote_fx, start_stable_fx_refresh,
 };
 pub use strategy_positions::StrategyPositions;
+pub use subscription_registry::SubscriptionRegistry;
 pub use threshold_notification::threshold_notification_messages;
 pub use tick_store::{
     DEFAULT_MARKET_FRESHNESS_NS, FreshBboSnapshot, FreshPairBboSnapshot, LatestTickValue,

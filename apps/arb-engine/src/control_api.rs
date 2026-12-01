@@ -20,7 +20,6 @@ use crate::{
     log_runtime::OperatorLogEmitter,
     market_pipeline_runtime::MarketPipelineManager,
     runtime_support::{now_rfc3339, random_resource_id, timestamp_ns_rfc3339, unix_timestamp_ns},
-    subscription_registry::SubscriptionRegistry,
 };
 use anyhow::{Context, Result};
 use arb_domain::{
@@ -55,6 +54,7 @@ use arb_ports::{
     ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort, LoginSession,
     NotificationDeliveryError, NotificationStatePort, OperatorLogStatePort, OperatorStateError,
     PersistedLedgerEvent, PersistencePort, SpreadHistoryError, SpreadHistoryPort,
+    SubscriptionCoordinator,
     account_repository::{AccountSecrets, AccountVerificationStatus, AccountView, NewAccount},
 };
 use axum::{
@@ -277,7 +277,7 @@ const CONTROL_RECORD_LIMIT: u32 = 200;
 /// Handler 共享的只读/服务句柄集合；所有可变业务状态仍由各自的 Engine 服务串行化。
 struct ControlApiState {
     trading_reset: Arc<crate::trading_reset::TradingReset>,
-    subscriptions: Arc<SubscriptionRegistry>,
+    subscriptions: Arc<dyn SubscriptionCoordinator>,
     auth: Arc<dyn AuthPort>,
     auth_required: bool,
     projection: Arc<ControlProjection>,
@@ -333,7 +333,7 @@ pub(crate) struct ControlApiDependencies {
     pub(crate) pair_catalog: Arc<PairCatalogStore>,
     pub(crate) market_stats: Arc<crate::market_stats::MarketStatsService>,
     pub(crate) market_pipelines: Arc<MarketPipelineManager>,
-    pub(crate) subscriptions: Arc<SubscriptionRegistry>,
+    pub(crate) subscriptions: Arc<dyn SubscriptionCoordinator>,
     pub(crate) market_store: Arc<MarketStore>,
     pub(crate) account_mirror: Arc<AccountMirror>,
     pub(crate) account_execution: Arc<AccountExecutionRegistry>,

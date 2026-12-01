@@ -8,7 +8,9 @@ mod auth;
 mod catalog;
 mod control_state;
 mod episode_state;
+mod funding_quote;
 mod market_data;
+mod market_routing;
 mod operator;
 mod order_execution;
 mod persistence;
@@ -27,9 +29,13 @@ pub use catalog::{
 };
 pub use control_state::{ControlStateError, ControlStatePort};
 pub use episode_state::{EpisodeStateError, EpisodeStatePort};
+pub use funding_quote::FundingQuotePort;
 pub use market_data::{
     AdapterCommand, AdapterState, AdapterStatus, MarketDataAdapter, MarketStoreWriter,
     RateHistoryKind, RateHistoryUnsupported,
+};
+pub use market_routing::{
+    DerivedMarketRouter, MarketPipelineControl, MarketRoute, SubscriptionCoordinator,
 };
 pub use operator::{
     AccessTokenStatePort, NotificationDeliveryError, NotificationDeliveryPort,

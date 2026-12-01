@@ -120,7 +120,7 @@ OKX 私有 REST 時間戳（2026-09-21）：賬戶發現、賬戶同步、歷史
 
 用戶在 [市場配置](/configs/markets.json) 中獨立聲明每個需要採集的 Venue、market_type、原生 instrument 和頻道。`market_type` 是行情 API 路由，不是交易腿：`okx/swap`、`okx/spot`、`okx/cross_margin`、`binance/spot`、`binance/cross_margin` 和 `binance/usdm_futures` 分別路由到獨立 Adapter。Binance 和 OKX 的 Spot/Cross Margin 公共價格均使用各自 Spot API 家族，但每條產品線維護獨立市場身份、訂閱、實時 MPSC 與 Consumer；最終按不同 PairId 匯入共享 Store。
 
-所有實時 WS/REST 結果歸一化爲 `MarketFrame[192B]` 後進入所屬活動 Adapter 容量 8192 的有界 MPSC；同一市場內同級 Producer 共享 Sender，只有一個 Consumer 取得 Receiver。每條活動路由的 Consumer 調用同一個進程級 MarketIngestor，後者等待 TickStore 提交後才向 `watch<MarketUpdate>` 發佈 PairId 與最新版本。低頻 `ReferenceData` 由參考 Producer 通過 Ports 層 `MarketStoreWriter` 直接寫入同一個 MarketStore。MarketStore 對 K 線/歷史費率分別執行 100/20 上限和從新到舊排序。完整性邊界和後續 SPSC 計劃見 [實時行情隊列演進計劃](/docs/realtime-queue-plan.md)。
+所有實時 WS/REST 結果歸一化爲 `MarketFrame[192B]` 後進入所屬活動 Adapter 容量 8192 的有界 MPSC；同一市場內同級 Producer 共享 Sender，只有一個 Consumer 取得 Receiver。每條活動路由由 Engine Consumer 消費，通過同步內存路由查找派生幀，再經同一個進程級 MarketIngestor 依序提交原生幀與派生幀。MarketIngestor 等待 TickStore 提交後才向 `watch<MarketUpdate>` 發佈 PairId 與最新版本。低頻 `ReferenceData` 由參考 Producer 通過 Ports 層 `MarketStoreWriter` 直接寫入同一個 MarketStore。MarketStore 對 K 線/歷史費率分別執行 100/20 上限和從新到舊排序。完整性邊界和後續 SPSC 計劃見 [實時行情隊列演進計劃](/docs/realtime-queue-plan.md)。
 
 USDⓈ-M 表示以 USDT、USDC 等穩定幣作爲保證金和結算資產的 Binance 合約產品線。Coin-M/inverse 暫不在任何交易所的產品範圍內，OKX Swap 目錄也過濾 `ctType=inverse`。Cross Margin 沒有獨立的公共價格市場，BBO/latest/volume 仍來自各交易所 Spot API；當前只有 Binance 下一小時借幣利率進入已裝配的只讀簽名邊界，OKX 借貸利率尚未接入。餘額/倉位 REST 快照、私有 WS 和賬戶綁定訂單執行已進入賬戶運行時；實際可借額度、借入和歸還仍未接入。實時幀的 `PairId` 同時包含 venue、market_type 和 instrument 的穩定哈希，因此同名 symbol 不會跨市場覆蓋。
 

@@ -469,7 +469,7 @@ fn cleanup_metadata_error(error: anyhow::Error) -> AccountDataError {
 }
 
 struct CleanupMarkets {
-    subscriptions: Arc<crate::subscription_registry::SubscriptionRegistry>,
+    subscriptions: Arc<dyn arb_ports::SubscriptionCoordinator>,
     ticks: Arc<arb_engine_core::TickStore>,
     metadata: Arc<MarketStore>,
 }
