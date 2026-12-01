@@ -62,7 +62,7 @@ v0.1.94 修復清理中的 Binance Stock `REST snapshot has no positive last pri
 - [應用初始化](/apps/arb-engine/src/application.rs)：一次性讀取並校驗配置、創建共享狀態、恢復賬戶及裝配各運行時。
 - [動態配置](/apps/arb-engine/src/dynamic_config.rs)：每秒檢查 `markets.json`，以 last-known-good 語義更新配置 owner 與活動行情路由。
 - [運行狀態](/apps/arb-engine/src/runtime_status.rs)：固定策略 Worker、預熱狀態、Adapter 狀態觀測、Ctrl-C/Unix SIGTERM 等運行期行爲。
-- [賬戶啓動恢復](/apps/arb-engine/src/account_bootstrap.rs) / [Episode 運行時](/apps/arb-engine/src/episode_runtime.rs) / [行情管線運行時](/apps/arb-engine/src/market_pipeline_runtime.rs)：賬戶持久能力恢復（舊遷移記錄才重發現）、Episode 後臺週期及按 owner 啓停的行情 Producer/Consumer 生命週期。
+- [賬戶啓動恢復](/apps/arb-engine/src/account_bootstrap.rs) / [Episode 運行時](/crates/engine/src/episode_runtime.rs) / [行情管線運行時](/apps/arb-engine/src/market_pipeline_runtime.rs)：賬戶持久能力恢復（舊遷移記錄才重發現）、Episode 後臺週期及按 owner 啓停的行情 Producer/Consumer 生命週期。
 - [市場配置](/configs/markets.json) / [配置說明](/docs/configuration.md)：需要採集的 Venue、market_type、原生 instrument 與訂閱頻道。
 - [固定監控配置](/configs/strategy.json)：`null` 表示關閉，也可配置一個 opportunity ID 與兩條已註冊 BBO 市場腿。
 - [OKX Swap 行情生命週期](/crates/adapters/okx/src/market_data/swap/market_data.rs)

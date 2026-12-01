@@ -20,8 +20,6 @@ use crate::{
     log_runtime::OperatorLogEmitter,
     market_pipeline_runtime::MarketPipelineManager,
     runtime_support::{now_rfc3339, random_resource_id, timestamp_ns_rfc3339, unix_timestamp_ns},
-    spread_history_runtime::SpreadHistoryRuntime,
-    stable_fx_runtime::{RunningStableFx, start_stable_fx_refresh},
     subscription_registry::SubscriptionRegistry,
 };
 use anyhow::{Context, Result};
@@ -49,8 +47,8 @@ use arb_engine_core::{
     FormulaMetricValue, FormulaMetrics, FormulaRuntimeInput, LedgerService, MarketChangeHub,
     MarketKey, MarketStore, NotificationService, NotificationServiceError, OpportunityFormulas,
     PairCatalogStore, PairStrategySpec, PairStrategyState, PairStrategyWorker, PairTradeDirection,
-    RuntimeHedgingStore, StableFxStore, TickStore, arbitern_evaluation_error,
-    build_formula_context,
+    RunningStableFx, RuntimeHedgingStore, SpreadHistoryRuntime, StableFxStore, TickStore,
+    arbitern_evaluation_error, build_formula_context, start_stable_fx_refresh,
 };
 use arb_ports::{
     AccountDataError, AccountRepositoryPort, AuthFailure, AuthPort, AuthenticatedSession,

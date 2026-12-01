@@ -17,7 +17,6 @@ use crate::{
     runtime_support::{
         WorkerBackoff, execution_client_order_id, unix_timestamp_ns, wait_or_cancel,
     },
-    stable_fx_runtime::hedging_quote_fx,
     subscription_registry::SubscriptionRegistry,
     trade_trace::{TradeTraceLog, classify_operation},
 };
@@ -40,8 +39,8 @@ use arb_engine_core::{
     SharedRuntimeHedgingRecord, SpreadBatchInput, SpreadThresholdCyclePhase, StableFxStore,
     StrategistMarketInput, TickStore, amount_order_size, common_lot_step,
     futures_ratio_amount_input, futures_ratio_close_batch, futures_ratio_open_batch,
-    futures_ratio_quotes, plan_leg, position_batch_signal_with_close_tier, spread_order_batch,
-    threshold_notification_messages,
+    futures_ratio_quotes, hedging_quote_fx, plan_leg, position_batch_signal_with_close_tier,
+    spread_order_batch, threshold_notification_messages,
 };
 use arb_ports::ControlStatePort;
 use rust_decimal::Decimal;

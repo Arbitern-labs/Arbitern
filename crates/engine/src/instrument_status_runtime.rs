@@ -6,20 +6,25 @@
 //! 本模块不下单、不改策略状态，也不进入行情或 Tick 热路径：信号下单拦截由 Hedging Tick 前置检查
 //! 负责，卡片提示由控制 API 直接读取 `MarketStore` 生成。
 
+use crate::{MarketStore, NotificationService, RuntimeHedgingStore};
 use arb_domain::{HedgingLeg, InstrumentMetadata, InstrumentTradingStatus, ReferenceData};
-use arb_engine_core::{MarketStore, NotificationService, RuntimeHedgingStore};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+// 保留原有日志过滤目标和未指定 event 的默认标识。
+const LOG_TARGET: &str = "arb_engine::instrument_status_runtime";
+
 const SCAN_INTERVAL: Duration = Duration::from_secs(60);
 
-pub(crate) struct InstrumentStatusRuntime {
+/// 品种状态巡检的任务句柄。
+pub struct InstrumentStatusRuntime {
     task: JoinHandle<()>,
 }
 
 impl InstrumentStatusRuntime {
-    pub(crate) fn start(
+    #[must_use]
+    pub fn start(
         markets: Arc<MarketStore>,
         hedgings: Arc<RuntimeHedgingStore>,
         notifications: Arc<NotificationService>,
@@ -58,7 +63,7 @@ impl InstrumentStatusRuntime {
         }
     }
 
-    pub(crate) async fn join(self) {
+    pub async fn join(self) {
         let _ = self.task.await;
     }
 }
@@ -150,7 +155,7 @@ async fn report(notifications: &NotificationService, report: StatusReport) {
         lines,
     } = report;
     if halted {
-        tracing::warn!(
+        tracing::warn!(target: LOG_TARGET,
             event = "instrument.halted",
             venue = metadata.venue.as_str(),
             market_type = metadata.market_type.as_str(),
@@ -160,7 +165,7 @@ async fn report(notifications: &NotificationService, report: StatusReport) {
             lines.join(" ")
         );
     } else {
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             event = "instrument.resumed",
             venue = metadata.venue.as_str(),
             market_type = metadata.market_type.as_str(),
@@ -172,7 +177,7 @@ async fn report(notifications: &NotificationService, report: StatusReport) {
     }
     // 未配置渠道时只记日志；投递失败不影响巡检，下一次状态变化仍会再次发送。
     if let Err(error) = notifications.send(lines).await {
-        tracing::warn!(%error, "合约交易状态通知发送失败");
+        tracing::warn!(target: LOG_TARGET, %error, "合约交易状态通知发送失败");
     }
 }
 

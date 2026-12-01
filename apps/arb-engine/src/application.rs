@@ -25,7 +25,6 @@ use crate::{
         ControlApiDependencies, RunningControlApi, control_bind_address, start_control_api,
     },
     dynamic_config::{MarketConfigSnapshot, RunningDynamicConfig, start_market_config_reloader},
-    episode_runtime::EpisodeRuntime,
     log_runtime,
     market_pipeline_runtime::MarketPipelineManager,
     pair_catalog_runtime::{
@@ -40,9 +39,10 @@ use adapter_notification::NotificationHttpAdapter;
 use adapter_sqlite::{SqlitePersistenceAdapter, SqliteSpreadHistoryAdapter};
 use anyhow::{Context, Result};
 use arb_engine_core::{
-    AccessTokenService, AccountMirror, EpisodeProjector, EpisodeReconciler, EpisodeSettler,
-    ExchangeEventHub, LedgerService, MarketChangeHub, MarketIngestor, MarketStore,
-    NotificationService, PairCatalogStore, RuntimeHedgingStore, TickStore,
+    AccessTokenService, AccountMirror, EpisodeProjector, EpisodeReconciler, EpisodeRuntime,
+    EpisodeSettler, ExchangeEventHub, InstrumentStatusRuntime, LedgerService, MarketChangeHub,
+    MarketIngestor, MarketStore, NotificationService, PairCatalogStore, RoundStop,
+    RuntimeHedgingStore, TickStore,
 };
 use arb_ports::{AccountRepositoryPort, account_repository::AccountView};
 use arb_ports::{AdapterStatus, PairCatalogStatePort};
@@ -86,7 +86,7 @@ pub(crate) struct Application {
     log_task: JoinHandle<()>,
     clock_calibration: RunningClockCalibration,
     funding_runtime: crate::card_funding_runtime::CardFundingRuntime,
-    instrument_status: crate::instrument_status_runtime::InstrumentStatusRuntime,
+    instrument_status: InstrumentStatusRuntime,
 }
 
 struct LoadedConfiguration {
@@ -575,7 +575,7 @@ async fn start_domain_services(
         Arc::clone(&state.market_store),
         Arc::clone(&state.tick_store),
     ));
-    let round_stop = Arc::new(crate::episode_runtime::RoundStop::new(
+    let round_stop = Arc::new(RoundStop::new(
         state.persistence.clone(),
         state.persistence.clone(),
         Arc::clone(&state.runtime_hedgings),
@@ -637,10 +637,7 @@ async fn start_control_services(
     markets: &MarketServices,
     runtime: &mut RuntimeServices,
     config: &LoadedConfiguration,
-) -> Result<(
-    RunningControlApi,
-    crate::instrument_status_runtime::InstrumentStatusRuntime,
-)> {
+) -> Result<(RunningControlApi, InstrumentStatusRuntime)> {
     // 通知服务属于控制面依赖，只有前述业务状态已就绪后才创建。
     let configured_public_url = configured_public_url()?;
     let notification_public_url = configured_public_url.clone().unwrap_or_else(|| {
@@ -654,7 +651,7 @@ async fn start_control_services(
     ));
     let access_tokens = Arc::new(AccessTokenService::new(state.persistence.clone()));
     // 订阅品种停止交易/恢复交易的巡检与提醒复用同一通知服务。
-    let instrument_status = crate::instrument_status_runtime::InstrumentStatusRuntime::start(
+    let instrument_status = InstrumentStatusRuntime::start(
         Arc::clone(&state.market_store),
         Arc::clone(&state.runtime_hedgings),
         Arc::clone(&notification_service),
