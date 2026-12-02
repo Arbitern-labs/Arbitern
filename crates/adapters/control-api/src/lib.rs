@@ -1001,5 +1001,6 @@ mod tests;
 #[path = "test_support.rs"]
 mod test_support;
 
-#[cfg(test)]
-mod test_control_router;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_control_router;

@@ -331,7 +331,6 @@ dependencies = [
 name = "arb-control-api"
 version = "0.1.0"
 dependencies = [
- "adapter-sqlite",
  "aes-gcm",
  "anyhow",
  "arb-domain",
@@ -394,6 +393,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64",
+ "futures-util",
  "getrandom 0.3.4",
  "hex",
  "reqwest",
@@ -403,6 +403,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
  "tracing-subscriber",

@@ -351,7 +351,12 @@ async fn control_pair_quotes_require_a_session_and_reject_bearer() {
         ticks,
         markets,
         subscriptions,
-        (tokens, crate::test_support::control_state()),
+        crate::test_control_router::RouterFixtureControl {
+            access_tokens: tokens,
+            control_state: crate::test_support::control_state(),
+            event_stream: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        },
     );
     let uri = format!("/api/v1/markets/pair-quotes?symbol={CONTRACT}&symbol={SPOT}");
     let cookie = format!("arbitern_session={}", session.session_token);

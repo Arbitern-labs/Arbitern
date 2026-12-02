@@ -52,3 +52,13 @@
 | 409 | `card_closing`、`rebalance_already_queued`、`card_command_unavailable`、`reset_in_progress` | 目前卡片或全賬戶清理狀態不允許受理。 |
 
 命令和控制台寫入共用全賬戶 reset 准入。控制台與背景設定寫入推進同一 SQLite 版本。設定變動保存在控制面。本階段直接使用新建表定義。
+
+## 整合客戶端
+
+從倉庫根目錄重跑 HTTP／WebSocket 整合測試。
+
+```bash
+CARGO_BUILD_JOBS=1 cargo test -p arb-engine --test core_v1_client
+```
+
+測試在本機隨機端口啓動真實控制路由，以臨時 SQLite 保存令牌、卡片和命令回執。它驗證原鍵重試、過期版本、授權拒絕、斷線回放及停牌／恢復通知。執行結果和品種狀態轉換在事件發佈邊界模擬。
