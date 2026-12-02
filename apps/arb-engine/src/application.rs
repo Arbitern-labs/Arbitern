@@ -54,7 +54,7 @@ use arb_ports::{AdapterStatus, MarketPipelineControl, PairCatalogStatePort};
 use std::{
     env,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -668,15 +668,15 @@ async fn start_control_services(
         state.persistence.clone(),
         notification_delivery,
     ));
-    let mut access_tokens = AccessTokenService::new(state.persistence.clone());
-    if let Some(path) = std::env::var_os("ARBITERN_DEPLOYMENT_BEARER_FILE") {
-        match std::fs::read_to_string(path) {
-            Ok(secret) => access_tokens = access_tokens.with_deployment_bearer(&secret)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("读取部署令牌文件失败"),
-        }
-    }
-    let access_tokens = Arc::new(access_tokens);
+    let access_tokens = Arc::new(crate::deployment_identities::load(
+        AccessTokenService::new(state.persistence.clone()),
+        std::env::var_os("ARBITERN_DEPLOYMENT_BEARER_FILE")
+            .as_deref()
+            .map(Path::new),
+        std::env::var_os("ARBITERN_DEPLOYMENT_IDENTITIES_FILE")
+            .as_deref()
+            .map(Path::new),
+    )?);
     // 在品種巡檢和策略恢復之前裝配事件隊列。全局取消通知分發器，控制面先停止流會話。
     let (event_dispatcher, event_publisher, event_stream) =
         arb_engine_core::core_events::EventDispatcher::start(state.shutdown.child_token())?;

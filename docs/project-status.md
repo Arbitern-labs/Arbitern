@@ -1,5 +1,7 @@
 # 項目狀態
 
+P4a 接入多個具名只讀部署身份。每個身份從獨立祕密文件載入，使用各自的 scope 及卡片／品種授權，機會插件沿用原有文件入口。見 [具名部署身份](./deployment.md#具名部署身份)。
+
 P3d 將目錄及行情的五個 REST 端點和 BBO WebSocket 升至 Core v1，機會插件同步切換，v0 掛載移除。v1 的讀取、租約、事件及卡片命令合同已凍結。見 [Core API v1](./core-api-v1.md)。
 
 P3c 整合客戶端經本機 HTTP／WebSocket 驗證卡片 ETag、SQLite 命令回執、授權及事件回放與續接。測試使用真實控制路由，並在事件發佈邊界模擬執行結果及品種狀態轉換。見 [Core API v1](./core-api-v1.md)。

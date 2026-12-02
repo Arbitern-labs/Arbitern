@@ -1,7 +1,7 @@
 //! 控制面访问令牌的签发、摘要校验、元数据变更与撤销通知。
 //!
 //! 管理请求通过 `AccessTokenStatePort` 读写状态，签发时返回一次明文，验证时返回脱敏身份。
-//! 同一验证入口也接收启动时注入的只读部署身份，其摘要只驻留内存。持久撤销后通知流式消费者。
+//! 同一验证入口也接收启动时注入的只读具名部署身份，其摘要只驻留内存。持久撤销后通知流式消费者。
 //! 文件读取、HTTP 鉴权、会话和数据库实现由调用者负责。
 
 use arb_domain::{
@@ -14,11 +14,12 @@ use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
 };
-use subtle::ConstantTimeEq;
+use subtle::{ConditionallySelectable, ConstantTimeEq};
 use thiserror::Error;
 use tokio::sync::{Mutex, broadcast};
 
-const DEPLOYMENT_ID: &str = "deployment:opportunities";
+const DEPLOYMENT_ID_PREFIX: &str = "deployment:";
+const OPPORTUNITIES: &str = "opportunities";
 
 pub const ACCESS_TOKEN_LAST_USED_THROTTLE_NS: i64 = 60_000_000_000;
 
@@ -31,7 +32,7 @@ pub struct IssuedAccessToken {
 #[derive(Clone)]
 pub struct AccessTokenService {
     state: Arc<dyn AccessTokenStatePort>,
-    deployment: Option<AccessTokenRecord>,
+    deployment: Arc<Vec<AccessTokenRecord>>,
     last_used_writes: Arc<Mutex<HashMap<String, i64>>>,
     revocations: broadcast::Sender<String>,
 }
@@ -41,7 +42,7 @@ impl AccessTokenService {
     pub fn new(state: Arc<dyn AccessTokenStatePort>) -> Self {
         Self {
             state,
-            deployment: None,
+            deployment: Arc::default(),
             last_used_writes: Arc::new(Mutex::new(HashMap::new())),
             revocations: broadcast::channel(64).0,
         }
@@ -52,7 +53,51 @@ impl AccessTokenService {
     /// # Errors
     ///
     /// Returns an error when the bearer is malformed.
-    pub fn with_deployment_bearer(mut self, token: &str) -> Result<Self, AccessTokenServiceError> {
+    pub fn with_deployment_bearer(self, token: &str) -> Result<Self, AccessTokenServiceError> {
+        self.register_deployment_identity(
+            OPPORTUNITIES,
+            token,
+            [AccessTokenScope::ReadMarkets, AccessTokenScope::ReadCatalog].into(),
+            AccessTokenGrant::default(),
+        )
+    }
+
+    /// Registers a named, process-local read identity with explicit subject grants.
+    ///
+    /// # Errors
+    ///
+    /// Rejects reserved or invalid names, invalid permissions, malformed tokens and duplicates.
+    pub fn with_deployment_identity(
+        self,
+        name: &str,
+        token: &str,
+        scopes: BTreeSet<AccessTokenScope>,
+        grants: AccessTokenGrant,
+    ) -> Result<Self, AccessTokenServiceError> {
+        if name == OPPORTUNITIES
+            || name.is_empty()
+            || !name.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+            })
+            || scopes.is_empty()
+            || scopes.contains(&AccessTokenScope::CommandCards)
+            || !grants.command_card_ids.is_empty()
+            || !grants.is_valid()
+        {
+            return Err(AccessTokenServiceError::InvalidRequest(
+                "invalid deployment identity name or permissions".into(),
+            ));
+        }
+        self.register_deployment_identity(name, token, scopes, grants)
+    }
+
+    fn register_deployment_identity(
+        mut self,
+        name: &str,
+        token: &str,
+        scopes: BTreeSet<AccessTokenScope>,
+        grants: AccessTokenGrant,
+    ) -> Result<Self, AccessTokenServiceError> {
         let token = token.trim();
         if token
             .strip_prefix(ACCESS_TOKEN_PREFIX)
@@ -63,12 +108,21 @@ impl AccessTokenService {
                 "invalid deployment bearer format".into(),
             ));
         }
-        self.deployment = Some(AccessTokenRecord {
-            id: DEPLOYMENT_ID.into(),
-            alias: "opportunities".into(),
-            scopes: [AccessTokenScope::ReadMarkets, AccessTokenScope::ReadCatalog].into(),
-            grants: AccessTokenGrant::default(),
-            token_hash: hash_token(token),
+        let id = format!("{DEPLOYMENT_ID_PREFIX}{name}");
+        let token_hash = hash_token(token);
+        if self.deployment.iter().any(|record| {
+            record.id == id || bool::from(record.token_hash.as_bytes().ct_eq(token_hash.as_bytes()))
+        }) {
+            return Err(AccessTokenServiceError::InvalidRequest(
+                "duplicate deployment identity name or bearer".into(),
+            ));
+        }
+        Arc::make_mut(&mut self.deployment).push(AccessTokenRecord {
+            id,
+            alias: name.into(),
+            scopes,
+            grants,
+            token_hash,
             created_at_ns: 0,
             last_used_at_ns: None,
         });
@@ -155,8 +209,15 @@ impl AccessTokenService {
             return Ok(None);
         }
         let hash = hash_token(token);
-        if let Some(record) = &self.deployment
-            && bool::from(record.token_hash.as_bytes().ct_eq(hash.as_bytes()))
+        // Compare every fixed-length digest before branching on the result.
+        let mut matched = u64::MAX;
+        for (index, record) in (0_u64..).zip(self.deployment.iter()) {
+            let equal = record.token_hash.as_bytes().ct_eq(hash.as_bytes());
+            matched = u64::conditional_select(&matched, &index, equal);
+        }
+        if let Some(record) = usize::try_from(matched)
+            .ok()
+            .and_then(|index| self.deployment.get(index))
         {
             return Ok(Some(record.public_view()));
         }
@@ -207,11 +268,11 @@ impl AccessTokenService {
         id: &str,
         scope: AccessTokenScope,
     ) -> Result<bool, AccessTokenServiceError> {
-        if id == DEPLOYMENT_ID {
+        if id.starts_with(DEPLOYMENT_ID_PREFIX) {
             return Ok(self
                 .deployment
-                .as_ref()
-                .is_some_and(|record| record.scopes.contains(&scope)));
+                .iter()
+                .any(|record| record.id == id && record.scopes.contains(&scope)));
         }
         Ok(self
             .state

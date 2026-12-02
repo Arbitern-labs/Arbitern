@@ -260,3 +260,32 @@ docker compose up --build -d
 `arb-supervisor` 監督 Node 服務，探測本機 `/healthz`，在子進程退出或失去響應時按有界指數退避重啓。探測反映進程活性。Compose 管理容器本身。插件獨立卷掛載在 `/var/lib/arbitern-plugins/opportunities`，factory reset 只清理 Core 控制目錄。工作臺端置頂保存在插件專屬瀏覽器儲存。
 
 更新或回滾時，切換插件鏡像 tag 和相應清單版本，重建插件服務並保留卷。停用時移除清單項目及 Compose 插件服務。撤銷時移除部署祕密注入並重新建立 Core 容器，舊 Bearer 立即無法再建立連線。P2f 負責切換舊機會入口及清理原機會源。
+
+
+### 具名部署身份
+
+需要額外只讀身份時，把 JSON 清單以唯讀方式掛入 Core，並將 `ARBITERN_DEPLOYMENT_IDENTITIES_FILE` 設爲清單路徑。每項須明列 `name`、`secretFile`、`scopes` 和 `grants`。
+
+```json
+[
+  {
+    "name": "notifications",
+    "secretFile": "/run/secrets/notifications_bearer",
+    "scopes": ["read:events", "read:cards"],
+    "grants": {
+      "cardIds": ["example-card"],
+      "symbolKeys": ["binance:spot:BTCUSDT"]
+    }
+  },
+  {
+    "name": "history",
+    "secretFile": "/run/secrets/history_bearer",
+    "scopes": ["read:catalog"],
+    "grants": {}
+  }
+]
+```
+
+名稱使用小寫 ASCII 字母、數字、連字符及下劃線，`opportunities` 保留給原有入口。相對 `secretFile` 從清單所在目錄解析。每個身份使用獨立文件及隨機值，格式與機會插件相同。Core 讀取全部部署文件，每個插件只需掛載自己的 bearer。空的授權清單不授予任何卡片或品種事件。公開目錄和行情仍按 v1 的 `read:catalog` 及 `read:markets` 授權。部署身份只接受只讀 scope，卡片命令仍由控制台簽發的令牌授權。
+
+未設清單環境變量時，Core 可以在沒有任何部署祕密文件的情況下啓動。既有 Compose 機會插件繼續使用 `ARBITERN_DEPLOYMENT_BEARER_FILE`。顯式配置的清單或其中的祕密文件若缺失、無效，或身份名稱／bearer 重複，Core 啓動失敗。更新授權、輪換或撤銷後重啓 Core，並在輪換時同步更新對應插件的文件。
