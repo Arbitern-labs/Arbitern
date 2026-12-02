@@ -1557,6 +1557,9 @@ async function assertWorkbenchTokens(page, state) {
   });
   await assertVisible(settings.getByRole("row").filter({ hasText: "Events fixture" }).getByText("card-b"), "issued grant");
   await button(settings, "我已保存").click();
+  // Remount Settings on the next visit so it reads the account flow's fixtures.
+  await workbenchTab(page, "自选").click();
+  await settings.waitFor({ state: "detached" });
 }
 
 async function assertWorkbenchAccount(page, state) {
@@ -1923,6 +1926,9 @@ async function assertXsecPairQuotes(page, state) {
 const HISTORY_ORIGIN = "http://localhost:8790";
 
 async function assertHistoryPluginOutage(page, state) {
+  // Earlier strategy flows cover the original BTC watch in the same direction.
+  const watch = opportunityFrom(MARKETS[1], MARKETS[0], "opp-history");
+  state.opportunities = [...state.opportunities, watch];
   state.historyPluginEnabled = true;
   await page.reload({ waitUntil: "domcontentloaded" });
   await button(page, "稍后设置").click();
@@ -1943,11 +1949,10 @@ async function assertHistoryPluginOutage(page, state) {
     };
   });
   await workbenchTab(page, "自选").click();
-  await page.locator('[data-card="w:opp-existing"] article').click();
+  await page.locator(`[data-card="w:${watch.id}"] article`).click();
   await waitForCount(() => state.historyPluginFailures ?? 0, 1, "unreachable history plugin");
   const detail = page.getByRole("region", { name: "价差详情" });
   await assertVisible(detail.locator(".wb-chart canvas").first(), "live chart without historical points");
-  const watch = state.opportunities.find((row) => row.id === "opp-existing");
   state.opportunities = state.opportunities.map((row) => row === watch ? { ...watch, gross_spread_bps: "543" } : row);
   broadcast(state);
   await page.waitForFunction(() => window.historyChartLabels.has("+5.43%"));
