@@ -29,6 +29,8 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 
 `/api/v1` 拒絕 Bearer，包含 TOTP 尚未綁定或應用認證關閉時。控制台沿用既有上游准入，以及 TOTP 綁定後的 Cookie 和寫請求 CSRF。`/api/core/v0` 的只讀 REST 和行情 WebSocket 使用獨立的 Bearer 鑑權。缺少、無效或已撤銷的令牌回傳 401，缺少所需 scope 回傳 403。兩個 scope 的品種授權集合均為當前公開目錄。行情流以令牌 ID 限制連線及品種，撤銷後即取消已有流。見 [Core v0 行情 WebSocket](./control-api.md#core-v0-行情-websocket)。
 
+Core 啓動時可從 `ARBITERN_DEPLOYMENT_BEARER_FILE` 載入一個部署身份。內存只保存其摘要，權限固定爲 `read:catalog` 及 `read:markets`，通過既有令牌驗證、身份查詢和 WS 配額。這個身份不進入 SQLite 或 `/api/v1/tokens`。文件缺席的 Core 實例會拒絕舊令牌。部署身份只由部署配置管理，控制目錄的 factory reset 不會改變它。
+
 插件面板以 `sandbox="allow-scripts"` 建立 opaque origin。能力以部署清單與宿主白名單的交集爲準，重載及卸載時撤銷舊通道。插件儲存與控制台狀態分開，控制台 Cookie、CSRF 和 Core Bearer 均不透過通道傳送。`watch.add` 只在工作臺確認方向後由宿主送出控制台寫入。部署與協議見 [工作臺插件面板](deployment.md#工作臺插件面板)。
 
 

@@ -242,3 +242,21 @@ Swarm 沿原配置單副本 stop-first 更新完成；服務健康，6 個賬戶
 | `storage.get` | `{key}`，回傳字串或 `null` |
 | `storage.set` | `{key,value}`，值為字串。每個插件 ID 的序列化資料共限 16 KiB |
 | `watch.add` | `{long,short}`，值為不同的 `venue:market_type:instrument`。宿主查目錄、展示方向並等待確認，成功回傳 `{opportunity_id}` |
+
+### 機會插件預裝
+
+Compose 預裝 `arbitern-opportunities:0.1.0`，獨立構建 React 面板及 Node 服務。預設在本機以 `http://127.0.0.1:8787` 打開工作臺，Compose 掛載的清單指向 `http://localhost:8788/`。跨主機部署時，以 `ARBITERN_PLUGIN_REGISTRY_FILE` 提供清單，將入口改爲瀏覽器可達的專用 HTTPS 主機，並把該主機代理至機會服務。版本須與插件面板一致。Core 的單 Dockerfile 部署繼續使用空清單，平台可選配同一鑑權及清單。
+
+首次部署生成 32 字節隨機值的無填充 Base64URL，加 `arbitern_` 前綴並存成單行。下列命令寫入 Compose 預設文件，終端不顯示祕密。兩個容器皆以 UID 10001 讀取該文件。以其他檔案注入時，設置 `ARBITERN_DEPLOYMENT_BEARER_SOURCE`。
+
+```sh
+(umask 077; set -C; printf 'arbitern_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > opportunities.key)
+sudo chown 10001:10001 opportunities.key
+docker compose up --build -d
+```
+
+面板 iframe 以無憑據 fetch 讀取同一插件服務的公開榜單及詳情，對工作臺只使用 MessagePort 的儲存和加入自選操作。插件後端持有唯一的部署 Bearer，經 Core v0 目錄與規格覈對候選。外部比較價按 USDT／標的排名，資金費差按兩腿各自除以週期再折算 8 小時。詳情單獨顯示 Core 原生報價及資金費，缺少新鮮盤口時只爲所選兩腿中缺失的品種取得最長 1.8 秒的租約。上游價差榜失敗回傳 502，資金費榜失敗時仍顯示價差榜及其可用費率。
+
+`arb-supervisor` 監督 Node 服務，探測本機 `/healthz`，在子進程退出或失去響應時按有界指數退避重啓。探測反映進程活性。Compose 管理容器本身。插件獨立卷掛載在 `/var/lib/arbitern-plugins/opportunities`，factory reset 只清理 Core 控制目錄。工作臺端置頂保存在插件專屬瀏覽器儲存。
+
+更新或回滾時，切換插件鏡像 tag 和相應清單版本，重建插件服務並保留卷。停用時移除清單項目及 Compose 插件服務。撤銷時移除部署祕密注入並重新建立 Core 容器，舊 Bearer 立即無法再建立連線。P2f 負責切換舊機會入口及清理原機會源。

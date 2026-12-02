@@ -7,3 +7,6 @@
 /web/control-ui/dist/
 .gstack/
 /.claude/worktrees/
+/plugins/opportunities/node_modules/
+/plugins/opportunities/dist/
+/opportunities.key

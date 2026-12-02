@@ -264,6 +264,31 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    #[test]
+    fn factory_reset_preserves_separate_plugin_volume() {
+        let root =
+            std::env::temp_dir().join(format!("arbitern-factory-plugin-{}", std::process::id()));
+        let control = root.join("data");
+        let plugin = root.join("var/lib/arbitern-plugins/opportunities");
+        std::fs::create_dir_all(&control).unwrap();
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("marker"), b"plugin").unwrap();
+        std::fs::write(control.join("ledger.sqlite3"), b"control").unwrap();
+        std::fs::write(
+            control.join("trading-reset.json"),
+            br#"{"phase":"factory","message":"","results":[]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            super::apply_pending_factory_reset(&control).unwrap(),
+            Some(vec![])
+        );
+        assert_eq!(std::fs::read_dir(&control).unwrap().count(), 0);
+        assert_eq!(std::fs::read(plugin.join("marker")).unwrap(), b"plugin");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     use super::*;
 
     #[tokio::test]

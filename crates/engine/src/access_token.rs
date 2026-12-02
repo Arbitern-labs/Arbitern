@@ -1,7 +1,8 @@
 //! 控制面访问令牌的签发、摘要校验、元数据变更与撤销通知。
 //!
-//! 本模块接收令牌管理请求并通过 `AccessTokenStatePort` 读写状态，输出仅在签发时可见的明文或
-//! 脱敏视图。持久撤销后通知流式消费者；HTTP 鉴权、会话和数据库实现由调用者负责。
+//! 管理请求通过 `AccessTokenStatePort` 读写状态，签发时返回一次明文，验证时返回脱敏身份。
+//! 同一验证入口也接收启动时注入的只读部署身份，其摘要只驻留内存。持久撤销后通知流式消费者。
+//! 文件读取、HTTP 鉴权、会话和数据库实现由调用者负责。
 
 use arb_domain::{ACCESS_TOKEN_PREFIX, AccessTokenRecord, AccessTokenScope, AccessTokenView};
 use arb_ports::{AccessTokenStatePort, OperatorStateError};
@@ -11,8 +12,11 @@ use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
 };
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::sync::{Mutex, broadcast};
+
+const DEPLOYMENT_ID: &str = "deployment:opportunities";
 
 pub const ACCESS_TOKEN_LAST_USED_THROTTLE_NS: i64 = 60_000_000_000;
 
@@ -25,6 +29,7 @@ pub struct IssuedAccessToken {
 #[derive(Clone)]
 pub struct AccessTokenService {
     state: Arc<dyn AccessTokenStatePort>,
+    deployment: Option<AccessTokenRecord>,
     last_used_writes: Arc<Mutex<HashMap<String, i64>>>,
     revocations: broadcast::Sender<String>,
 }
@@ -34,9 +39,37 @@ impl AccessTokenService {
     pub fn new(state: Arc<dyn AccessTokenStatePort>) -> Self {
         Self {
             state,
+            deployment: None,
             last_used_writes: Arc::new(Mutex::new(HashMap::new())),
             revocations: broadcast::channel(64).0,
         }
+    }
+
+    /// Registers the process-local deployment identity from a 32-byte URL-safe bearer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the bearer is malformed.
+    pub fn with_deployment_bearer(mut self, token: &str) -> Result<Self, AccessTokenServiceError> {
+        let token = token.trim();
+        if token
+            .strip_prefix(ACCESS_TOKEN_PREFIX)
+            .and_then(|secret| URL_SAFE_NO_PAD.decode(secret).ok())
+            .is_none_or(|secret| secret.len() != 32)
+        {
+            return Err(AccessTokenServiceError::InvalidRequest(
+                "invalid deployment bearer format".into(),
+            ));
+        }
+        self.deployment = Some(AccessTokenRecord {
+            id: DEPLOYMENT_ID.into(),
+            alias: "opportunities".into(),
+            scopes: [AccessTokenScope::ReadMarkets, AccessTokenScope::ReadCatalog].into(),
+            token_hash: hash_token(token),
+            created_at_ns: 0,
+            last_used_at_ns: None,
+        });
+        Ok(self)
     }
 
     /// Issues a `arbitern`-compatible `arbitern_` token and persists only its SHA-256 digest.
@@ -91,11 +124,13 @@ impl AccessTokenService {
         if current_time_ns < 0 || !token.starts_with(ACCESS_TOKEN_PREFIX) {
             return Ok(None);
         }
-        let Some(mut record) = self
-            .state
-            .find_access_token_by_hash(&hash_token(token))
-            .await?
-        else {
+        let hash = hash_token(token);
+        if let Some(record) = &self.deployment
+            && bool::from(record.token_hash.as_bytes().ct_eq(hash.as_bytes()))
+        {
+            return Ok(Some(record.public_view()));
+        }
+        let Some(mut record) = self.state.find_access_token_by_hash(&hash).await? else {
             return Ok(None);
         };
         let should_write = {
@@ -142,6 +177,12 @@ impl AccessTokenService {
         id: &str,
         scope: AccessTokenScope,
     ) -> Result<bool, AccessTokenServiceError> {
+        if id == DEPLOYMENT_ID {
+            return Ok(self
+                .deployment
+                .as_ref()
+                .is_some_and(|record| record.scopes.contains(&scope)));
+        }
         Ok(self
             .state
             .find_access_token_by_id(id)
@@ -285,6 +326,32 @@ mod tests {
             self.records.write().await.retain(|record| record.id != id);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn deployment_identity_has_fixed_scopes_and_is_ephemeral() {
+        let state = Arc::new(State::default());
+        let token = format!("{ACCESS_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode([42; 32]));
+        let service = AccessTokenService::new(state.clone())
+            .with_deployment_bearer(&format!("{token}\n"))
+            .unwrap();
+        let identity = service.verify(&token, 1).await.unwrap().unwrap();
+        let scopes = [AccessTokenScope::ReadMarkets, AccessTokenScope::ReadCatalog];
+        assert_eq!(identity.scopes, scopes.into());
+        for scope in scopes {
+            assert!(service.has_active_scope(&identity.id, scope).await.unwrap());
+        }
+        assert!(service.list().await.unwrap().is_empty());
+        assert_eq!(state.touches.load(Ordering::Relaxed), 0);
+
+        let restarted = AccessTokenService::new(state);
+        assert!(restarted.verify(&token, 2).await.unwrap().is_none());
+        assert!(
+            !restarted
+                .has_active_scope(&identity.id, scopes[0])
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
