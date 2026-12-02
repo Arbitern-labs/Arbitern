@@ -1,7 +1,7 @@
 //! 生产行情 Adapter 工厂、按需管线装配与生命周期。
 //!
 //! `MarketPipelineManager` 把受支持的 `PipelineSpec` 映射到具体 Adapter，并根据 configured、
-//! watched owner 的合并结果启动、更新或停止物理路由。每条活动管线严格拥有一个
+//! watched 与行情租约 owner 的合并结果启动、更新或停止物理路由。每条活动管线严格拥有一个
 //! Producer 和一个 Engine Consumer，由这里持有任务句柄。一次性 REST 查询复用此工厂。
 //! 协议解析、订阅 owner 决策、行情帧消费与历史存储分别由 Adapter 或 Engine 负责。
 

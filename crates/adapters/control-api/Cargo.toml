@@ -25,12 +25,14 @@ sha1.workspace = true
 sha2.workspace = true
 time.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 tower-http.workspace = true
 tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+arb-engine-core = { workspace = true, features = ["paper-bench"] }
+tokio-tungstenite.workspace = true
 adapter-okx.workspace = true
 adapter-hyperliquid.workspace = true
 adapter-sqlite.workspace = true

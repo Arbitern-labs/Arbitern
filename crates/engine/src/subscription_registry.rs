@@ -1,6 +1,6 @@
-//! configured 与 watched owner 的行情订阅合并和原子协调。
+//! configured、watched 与租约 owner 的行情订阅合并和原子协调。
 //!
-//! 本模块维护每条物理路由的两类完整 owner 集合，先同步 TickStore、MarketStore 和
+//! 本模块维护每条物理路由的完整 owner 集合，先同步 TickStore、MarketStore 和
 //! `MarketChangeHub` 准入，再通过 `MarketPipelineControl` 下发最终 desired subscriptions；
 //! 任一步失败都会恢复旧状态。它不构造 Adapter、不解析行情，也不推断业务 owner，调用方
 //! 必须提供经过验证的完整快照。
@@ -13,16 +13,21 @@ use async_trait::async_trait;
 use std::{collections::HashMap, collections::HashSet, sync::Arc};
 use tokio::sync::Mutex;
 
-/// 单条受支持路由的两类 owner；实际 desired 永远由 configured ∪ watched 派生。
+/// 单条受支持路由的 owner 集合。实际 desired 由 `configured ∪ watched ∪ active_leases` 派生。
 #[derive(Clone, Default)]
 struct RouteState {
     configured: HashSet<Subscription>,
     watched: HashSet<Subscription>,
+    leases: HashMap<u64, HashSet<Subscription>>,
 }
 
 impl RouteState {
     fn desired(&self) -> HashSet<Subscription> {
-        self.configured.union(&self.watched).cloned().collect()
+        self.configured
+            .union(&self.watched)
+            .chain(self.leases.values().flatten())
+            .cloned()
+            .collect()
     }
 }
 
@@ -125,13 +130,14 @@ impl SubscriptionRegistry {
         self.reconcile_stores(routes).await;
         let mut applied = Vec::new();
         for route in changed {
+            applied.push(route);
             let state = routes
                 .get(&route)
                 .expect("changed route remains registered");
             if let Err(error) = self.pipelines.reconcile(route, state.desired()).await {
                 routes.clone_from(&previous);
                 self.reconcile_stores(routes).await;
-                for applied_route in applied {
+                for applied_route in applied.into_iter().rev() {
                     let old = routes
                         .get(&applied_route)
                         .expect("applied route exists in previous state");
@@ -145,7 +151,6 @@ impl SubscriptionRegistry {
                     )
                 });
             }
-            applied.push(route);
         }
         Ok(())
     }
@@ -191,37 +196,15 @@ impl SubscriptionCoordinator for SubscriptionRegistry {
         if entries.is_empty() {
             return Ok(());
         }
-        let requested = entries
-            .iter()
-            .map(|entry| {
-                (
-                    (entry.venue, entry.market_type),
-                    Subscription {
-                        venue: entry.venue,
-                        market_type: entry.market_type,
-                        instrument: entry.instrument.clone(),
-                        channel: MarketChannel::BestBidAsk,
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
         let mut routes = self.routes.lock().await;
-        // 先验证全部路由再修改任何内存状态，避免部分请求先成功、部分因无管线而失败。
-        for ((venue, market_type), _) in &requested {
-            if !routes.contains_key(&(*venue, *market_type)) {
-                return Err(anyhow!(
-                    "no market-data pipeline for {}:{}",
-                    venue.as_str(),
-                    market_type.as_str()
-                ));
-            }
-        }
+        let requested = bbo_by_route(&routes, entries)?;
         let previous = routes.clone();
-        for (route, subscription) in requested {
-            let route_state = routes
+        for (route, subscriptions) in requested {
+            routes
                 .get_mut(&route)
-                .expect("all requested routes were validated");
-            route_state.watched.insert(subscription);
+                .expect("validated route")
+                .watched
+                .extend(subscriptions);
         }
         self.commit(&mut routes, previous).await
     }
@@ -232,23 +215,7 @@ impl SubscriptionCoordinator for SubscriptionRegistry {
     /// 删除后才退订。静态 configured 订阅单独保留并合并到 desired，状态切换不重复订阅。
     async fn reconcile_watched_catalog(&self, entries: &[PairCatalogEntry]) -> Result<()> {
         let mut routes = self.routes.lock().await;
-        let mut runtime = HashMap::<Route, HashSet<Subscription>>::new();
-        for entry in entries {
-            let route = (entry.venue, entry.market_type);
-            if !routes.contains_key(&route) {
-                return Err(anyhow!(
-                    "no market-data pipeline for {}:{}",
-                    entry.venue.as_str(),
-                    entry.market_type.as_str()
-                ));
-            }
-            runtime.entry(route).or_default().insert(Subscription {
-                venue: entry.venue,
-                market_type: entry.market_type,
-                instrument: entry.instrument.clone(),
-                channel: MarketChannel::BestBidAsk,
-            });
-        }
+        let mut runtime = bbo_by_route(&routes, entries)?;
 
         let previous = routes.clone();
         for (route, state) in routes.iter_mut() {
@@ -256,6 +223,44 @@ impl SubscriptionCoordinator for SubscriptionRegistry {
         }
         self.commit(&mut routes, previous).await
     }
+
+    async fn replace_bbo_lease(&self, lease_id: u64, entries: &[PairCatalogEntry]) -> Result<()> {
+        let mut routes = self.routes.lock().await;
+        let mut requested = bbo_by_route(&routes, entries)?;
+        let previous = routes.clone();
+        for (route, state) in routes.iter_mut() {
+            if let Some(subscriptions) = requested.remove(route) {
+                state.leases.insert(lease_id, subscriptions);
+            } else {
+                state.leases.remove(&lease_id);
+            }
+        }
+        self.commit(&mut routes, previous).await
+    }
+}
+
+fn bbo_by_route(
+    routes: &HashMap<Route, RouteState>,
+    entries: &[PairCatalogEntry],
+) -> Result<HashMap<Route, HashSet<Subscription>>> {
+    let mut requested = HashMap::<Route, HashSet<Subscription>>::new();
+    for entry in entries {
+        let route = (entry.venue, entry.market_type);
+        if !routes.contains_key(&route) {
+            return Err(anyhow!(
+                "no market-data pipeline for {}:{}",
+                entry.venue.as_str(),
+                entry.market_type.as_str()
+            ));
+        }
+        requested.entry(route).or_default().insert(Subscription {
+            venue: entry.venue,
+            market_type: entry.market_type,
+            instrument: entry.instrument.clone(),
+            channel: MarketChannel::BestBidAsk,
+        });
+    }
+    Ok(requested)
 }
 
 #[cfg(test)]
@@ -263,6 +268,7 @@ mod tests {
     use super::*;
     use arb_domain::{MarketFrame, MarketType, PairId, TickType, Venue};
     use rust_decimal::Decimal;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Clone)]
     struct ReconcileCall {
@@ -273,6 +279,7 @@ mod tests {
         routes: HashSet<Route>,
         calls: Mutex<Vec<ReconcileCall>>,
         admission_check: Mutex<Option<(Arc<MarketChangeHub>, PairId)>>,
+        reject_empty_once: AtomicBool,
     }
 
     impl FakePipelines {
@@ -285,6 +292,7 @@ mod tests {
                 routes: routes.into_iter().collect(),
                 calls: Mutex::new(Vec::new()),
                 admission_check: Mutex::new(None),
+                reject_empty_once: AtomicBool::new(false),
             }
         }
 
@@ -307,7 +315,10 @@ mod tests {
                     "store admission must precede pipeline reconciliation"
                 );
             }
+            let reject =
+                desired.is_empty() && self.reject_empty_once.swap(false, Ordering::Relaxed);
             self.calls.lock().await.push(ReconcileCall { desired });
+            anyhow::ensure!(!reject, "fixture rejected empty desired set");
             Ok(())
         }
     }
@@ -443,5 +454,55 @@ mod tests {
         assert_eq!(calls[0].desired, desired);
         assert_eq!(calls[1].desired.len(), 2);
         assert_eq!(calls[2].desired, desired);
+    }
+
+    #[tokio::test]
+    async fn leases_share_watched_bbo_and_failed_release_rolls_back() {
+        let route = (Venue::Okx, MarketType::Swap);
+        let pipelines = Arc::new(FakePipelines::new(route));
+        let changes = Arc::new(MarketChangeHub::new());
+        let registry = SubscriptionRegistry::new(
+            [route],
+            pipelines.clone(),
+            Arc::default(),
+            changes.clone(),
+            Arc::default(),
+        )
+        .unwrap();
+        let watched = PairCatalogEntry::unclassified(route.0, route.1, "BTC-USDT-SWAP");
+        let leased = PairCatalogEntry::unclassified(route.0, route.1, "ETH-USDT-SWAP");
+
+        registry.ensure_bbo(&watched).await.unwrap();
+        registry
+            .replace_bbo_lease(1, &[watched.clone(), leased.clone()])
+            .await
+            .unwrap();
+        registry
+            .replace_bbo_lease(2, std::slice::from_ref(&watched))
+            .await
+            .unwrap();
+        registry
+            .reconcile_watched_catalog(std::slice::from_ref(&watched))
+            .await
+            .unwrap();
+        assert_eq!(pipelines.calls().await.len(), 2);
+
+        registry.release_bbo_lease(1).await.unwrap();
+        registry.release_bbo_lease(2).await.unwrap();
+        assert!(changes.subscribe(watched.pair_id()).await.is_some());
+        assert!(changes.subscribe(leased.pair_id()).await.is_none());
+
+        registry
+            .replace_bbo_lease(3, std::slice::from_ref(&watched))
+            .await
+            .unwrap();
+        registry.reconcile_watched_catalog(&[]).await.unwrap();
+        pipelines.reject_empty_once.store(true, Ordering::Relaxed);
+        assert!(registry.release_bbo_lease(3).await.is_err());
+        assert!(changes.subscribe(watched.pair_id()).await.is_some());
+        assert_eq!(pipelines.calls().await.last().unwrap().desired.len(), 1);
+        registry.release_bbo_lease(3).await.unwrap();
+        assert!(changes.subscribe(watched.pair_id()).await.is_none());
+        assert!(pipelines.calls().await.last().unwrap().desired.is_empty());
     }
 }

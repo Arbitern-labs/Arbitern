@@ -3,10 +3,19 @@
 //! The harness owns synthetic market inputs, competing readers, and mocked orders. It prints
 //! process-local histograms after all tasks join and makes no external requests.
 
-use super::*;
+#[cfg(test)]
+use super::Duration;
+use super::{
+    Arc, AtomicU64, CancellationToken, Decimal, Future, HashSet, Instant, MarketChangeHub,
+    MarketFrame, MarketIngestor, MarketType, Ordering, PaperMarket, TickStore, TickType, Venue,
+    hedging_pair_id, leg, mpsc, paper_runtime_state, run_tick_to_trade_paper_sample,
+    unix_timestamp_ns,
+};
 use arb_domain::{PairCatalogEntry, PairId};
 use arb_ports::DerivedMarketRouter;
-use tokio::{sync::broadcast::error::RecvError, task::JoinHandle};
+#[cfg(test)]
+use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinHandle;
 
 const ROUNDS: usize = 10_000;
 const INSTRUMENTS: [(&str, &str); 4] = [
@@ -29,38 +38,65 @@ impl DerivedMarketRouter for NoDerivedMarkets {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))]
 enum Scenario {
+    #[cfg(test)]
     Idle,
     Bulk,
+    #[cfg(test)]
     Slow,
+    #[cfg(feature = "paper-bench")]
+    External,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "run alone in release for isolated latency counters"]
 async fn benchmark_latency_idle() {
-    run(Scenario::Idle).await;
+    run(Scenario::Idle, |_, _, _| std::future::ready(None)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "run alone in release for isolated latency counters"]
 async fn benchmark_latency_bulk() {
-    run(Scenario::Bulk).await;
+    run(Scenario::Bulk, |_, _, _| std::future::ready(None)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "run alone in release for isolated latency counters"]
 async fn benchmark_latency_slow() {
-    run(Scenario::Slow).await;
+    run(Scenario::Slow, |_, _, _| std::future::ready(None)).await;
+}
+
+/// Replays the standard heavy workload while an Adapter-owned consumer reads the same stores.
+///
+/// # Panics
+/// Panics when the paper fixture or reader task fails.
+#[cfg(feature = "paper-bench")]
+pub async fn benchmark_latency_with_reader<F>(
+    start: impl FnOnce(Arc<TickStore>, Arc<MarketChangeHub>, CancellationToken) -> F,
+) where
+    F: Future<Output = JoinHandle<u64>>,
+{
+    run(Scenario::External, |ticks, changes, shutdown| async move {
+        Some(start(ticks, changes, shutdown).await)
+    })
+    .await;
 }
 
 #[allow(clippy::too_many_lines)] // Keep fixture setup and shutdown ordering together.
-async fn run(scenario: Scenario) {
+async fn run<F>(
+    scenario: Scenario,
+    start: impl FnOnce(Arc<TickStore>, Arc<MarketChangeHub>, CancellationToken) -> F,
+) where
+    F: Future<Output = Option<JoinHandle<u64>>>,
+{
     let lanes = if matches!(scenario, Scenario::Bulk) {
         INSTRUMENTS.len()
     } else {
         1
     };
     let instruments = &INSTRUMENTS[..lanes];
+    #[cfg(test)]
     let watched = hedging_pair_id(&leg(
         Venue::Okx,
         MarketType::Swap,
@@ -109,11 +145,16 @@ async fn run(scenario: Scenario) {
         Arc::new(NoDerivedMarkets),
         shutdown.clone(),
     ));
-    let load = match scenario {
+    let mut load = match scenario {
+        #[cfg(test)]
         Scenario::Idle => Vec::new(),
         Scenario::Bulk => vec![bulk_reader(ticks.clone(), active, shutdown.clone())],
+        #[cfg(test)]
         Scenario::Slow => slow_readers(&changes, watched, shutdown.clone()).await,
+        #[cfg(feature = "paper-bench")]
+        Scenario::External => Vec::new(),
     };
+    load.extend(start(ticks.clone(), changes.clone(), shutdown.clone()).await);
     let market = Arc::new(PaperMarket {
         ticks,
         changes,
@@ -126,8 +167,13 @@ async fn run(scenario: Scenario) {
         let market = market.clone();
         tasks.spawn(async move {
             for round in 0..ROUNDS / lanes {
-                run_tick_to_trade_paper_sample(None, round * lanes + lane, pair, Some(&market))
-                    .await;
+                run_tick_to_trade_paper_sample(
+                    |record| std::future::ready(paper_runtime_state(record)),
+                    round * lanes + lane,
+                    pair,
+                    Some(&market),
+                )
+                .await;
             }
         });
     }
@@ -142,11 +188,15 @@ async fn run(scenario: Scenario) {
         loads.push(task.await.unwrap());
     }
     match scenario {
+        #[cfg(test)]
         Scenario::Idle => {}
+        #[cfg(feature = "paper-bench")]
+        Scenario::External => println!("slow_ws_disconnects={}", loads[0]),
         Scenario::Bulk => {
             assert!(loads[0] > 0);
             println!("bulk_queries={}", loads[0]);
         }
+        #[cfg(test)]
         Scenario::Slow => {
             assert!(loads.iter().all(|&count| count > 0));
             println!(
@@ -174,6 +224,7 @@ fn bulk_reader(
     })
 }
 
+#[cfg(test)]
 async fn slow_readers(
     changes: &MarketChangeHub,
     pair: PairId,

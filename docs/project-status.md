@@ -1,6 +1,6 @@
 # 項目狀態
 
-P2b 已接入 Core v0 的目錄、分組、規格、資金費與 BBO 快照五個只讀 REST 端點。端點按 P2a scope 鑑權，批次品種以公開目錄校驗，查詢只讀既有 Store。行情租約與 WebSocket 留待 P2c。見 [Core v0 REST 契約](./control-api.md#core-v0-只讀-rest)。
+P2c 已接入 Core v0 BBO WebSocket 和 Registry 行情租約 owner。每令牌最多兩條連線、合計 64 個品種，按 200 ms 合併行情並在撤銷、逾時和慢讀時回收。既有五個只讀 REST 端點繼續直接使用 Store。見 [Core v0 行情 WebSocket](./control-api.md#core-v0-行情-websocket)。
 
 P2a 已實作只讀訪問令牌簽發、列表和撤銷。Workbench 和既有設定面板支援選擇並顯示 `read:catalog` 和 `read:markets`；控制路由拒絕 Bearer。SQLite 直接使用新建表定義。見[安全邊界](./security.md#只讀訪問令牌)。
 

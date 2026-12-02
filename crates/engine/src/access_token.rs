@@ -1,7 +1,7 @@
-//! 控制面访问令牌的签发、摘要校验、元数据变更与撤销服务。
+//! 控制面访问令牌的签发、摘要校验、元数据变更与撤销通知。
 //!
 //! 本模块接收令牌管理请求并通过 `AccessTokenStatePort` 读写状态，输出仅在签发时可见的明文或
-//! 脱敏视图；HTTP 鉴权路由、数据库实现、秘密配置和交易所凭据不属于本模块。
+//! 脱敏视图。持久撤销后通知流式消费者；HTTP 鉴权、会话和数据库实现由调用者负责。
 
 use arb_domain::{ACCESS_TOKEN_PREFIX, AccessTokenRecord, AccessTokenScope, AccessTokenView};
 use arb_ports::{AccessTokenStatePort, OperatorStateError};
@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 use thiserror::Error;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
 
 pub const ACCESS_TOKEN_LAST_USED_THROTTLE_NS: i64 = 60_000_000_000;
 
@@ -26,6 +26,7 @@ pub struct IssuedAccessToken {
 pub struct AccessTokenService {
     state: Arc<dyn AccessTokenStatePort>,
     last_used_writes: Arc<Mutex<HashMap<String, i64>>>,
+    revocations: broadcast::Sender<String>,
 }
 
 impl AccessTokenService {
@@ -34,6 +35,7 @@ impl AccessTokenService {
         Self {
             state,
             last_used_writes: Arc::new(Mutex::new(HashMap::new())),
+            revocations: broadcast::channel(64).0,
         }
     }
 
@@ -147,8 +149,14 @@ impl AccessTokenService {
     /// Returns an error when token state cannot be updated.
     pub async fn revoke(&self, id: &str) -> Result<(), AccessTokenServiceError> {
         self.state.revoke_access_token(id).await?;
+        let _ = self.revocations.send(id.to_owned());
         self.last_used_writes.lock().await.remove(id);
         Ok(())
+    }
+    /// Observes durable revocations. Consumers must revalidate after subscribing and on lag.
+    #[must_use]
+    pub fn subscribe_revocations(&self) -> broadcast::Receiver<String> {
+        self.revocations.subscribe()
     }
 }
 
