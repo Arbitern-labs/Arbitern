@@ -8,6 +8,7 @@ mod tests;
 
 use anyhow::{Context, Result, ensure};
 use arb_control_api::PluginApi;
+use arb_domain::AccessTokenScope;
 use arb_engine_core::AccessTokenService;
 use arb_ports::plugins::{
     PluginAsset, PluginControlPort, PluginError, PluginPanelRequest, PluginPermissions,
@@ -414,22 +415,33 @@ impl Host {
         {
             return Err(PluginError::Conflict);
         }
-        {
+        let replacing = {
             let entries = self.installed.read().await;
             if let Some(existing) = entries.get(&id) {
                 if !replace || !existing.installed.row.bundled {
                     return Err(PluginError::Conflict);
                 }
-            } else if entries.len() >= MAX_INSTALLED {
-                return Err(PluginError::Invalid("已達安裝插件數量上限"));
+                true
+            } else {
+                if entries.len() >= MAX_INSTALLED {
+                    return Err(PluginError::Invalid("已達安裝插件數量上限"));
+                }
+                false
             }
-        }
+        };
         let settings = manifest.defaults.clone();
-        let approval = PluginPermissions::default();
+        let enabled = bundled && !replace && matches!(id.as_str(), "opportunities" | "xsec");
+        let mut approval = PluginPermissions::default();
+        if enabled {
+            approval.core.scopes = [AccessTokenScope::ReadCatalog, AccessTokenScope::ReadMarkets]
+                .into_iter()
+                .filter(|scope| manifest.permissions.core.scopes.contains(scope))
+                .collect();
+        }
         let row = PluginRow {
             id: id.clone(),
             version: manifest.version.clone(),
-            enabled: false,
+            enabled,
             installed_at: i64::try_from(
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -443,6 +455,13 @@ impl Host {
             bundled,
         };
         let directory = self.config.root.join(&id);
+        if !replacing {
+            // An earlier deletion may have been interrupted after the registry commit.
+            let orphan = directory.clone();
+            tokio::task::spawn_blocking(move || remove_path(&orphan))
+                .await
+                .map_err(anyhow::Error::from)??;
+        }
         tokio::fs::create_dir_all(&directory)
             .await
             .map_err(anyhow::Error::from)?;
@@ -470,8 +489,14 @@ impl Host {
             },
         );
         if let Some(previous) = previous {
+            let data = directory.join("data");
+            let cleared =
+                tokio::task::spawn_blocking(move || adapter_sqlite::plugin_database::remove(&data))
+                    .await
+                    .map_err(anyhow::Error::from)?;
             self.cleanup(directory.join(&previous.installed.row.token_id))
                 .await;
+            cleared.map_err(anyhow::Error::from)?;
         }
         Ok(())
     }
@@ -720,8 +745,10 @@ impl PluginControlPort for Host {
                 .await
                 .remove(&id)
                 .context("plugin disappeared during deletion")?;
-            host.cleanup(entry.installed.directory(&host.config.root))
-                .await;
+            let directory = entry.installed.directory(&host.config.root);
+            tokio::task::spawn_blocking(move || remove_path(&directory))
+                .await
+                .map_err(anyhow::Error::from)??;
             Ok(())
         })
         .await

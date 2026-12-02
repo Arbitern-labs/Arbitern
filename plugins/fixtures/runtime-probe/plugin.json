@@ -29,6 +29,8 @@
     "entry": "index.html",
     "operations": [
       "echo",
+      "db.read",
+      "db.file.denied",
       "settings",
       "storage.write",
       "storage.read",

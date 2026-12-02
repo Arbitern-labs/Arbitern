@@ -128,6 +128,39 @@ export interface CoreMarketClient {
   lease(symbols: string[] | string, timeoutMs?: number): Promise<Map<string, MarketRow>>;
 }
 
+export interface HistoryWindow {
+  market: string;
+  pair: string;
+  from: number;
+  to: number;
+}
+
+export interface CandleHistory extends HistoryWindow {
+  interval: "1m" | "5m";
+  last_minute: number | null;
+  candles: { timestamp: number; open: string; high: string; low: string; close: string; volume: string }[];
+}
+
+export interface RateHistory extends HistoryWindow {
+  kind: "premium" | "funding";
+  points: { timestamp: number; value: string }[];
+}
+
+export interface CoreHistoryClient {
+  candles(query: HistoryWindow & { interval?: CandleHistory["interval"] }, timeoutMs?: number): Promise<CandleHistory>;
+  rates(query: HistoryWindow & { kind: RateHistory["kind"] }, timeoutMs?: number): Promise<RateHistory>;
+}
+
+function historyParams(query: HistoryWindow, options: Record<string, string | undefined>): URLSearchParams {
+  const params = new URLSearchParams({
+    market: query.market, pair: query.pair, from: String(query.from), to: String(query.to),
+  });
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) params.set(key, value);
+  }
+  return params;
+}
+
 export interface CoreEventClient {
   open(options?: {
     cards?: string[];
@@ -156,6 +189,7 @@ export interface CoreCardClient {
 export class CoreClient {
   readonly catalogGroups: (query?: { q?: string; cursor?: string; limit?: number }) => Promise<CatalogGroupsPage>;
   readonly markets: CoreMarketClient;
+  readonly history: CoreHistoryClient;
   readonly events: CoreEventClient;
   readonly cards: CoreCardClient;
   readonly lease: CoreMarketClient["lease"];
@@ -192,6 +226,10 @@ export class CoreClient {
         return quotes;
       },
       lease: (symbols, timeoutMs) => this.#lease(normalizeSymbols(symbols), timeoutMs ?? 1_800),
+    };
+    this.history = {
+      candles: (query, timeoutMs) => this.#getJson("/markets/candles", historyParams(query, { interval: query.interval }), timeoutMs),
+      rates: (query, timeoutMs) => this.#getJson("/markets/rates", historyParams(query, { kind: query.kind }), timeoutMs),
     };
     this.lease = this.markets.lease;
     this.events = { open: (options = {}) => this.#openEvents(options) };
@@ -413,10 +451,28 @@ export class CoreError extends Error {
   }
 }
 
+export interface DatabaseStatement {
+  sql: string;
+  params: readonly JsonPrimitive[];
+}
+
+export interface DatabaseWriteResult {
+  changes: number;
+}
+
+export interface PluginDatabase {
+  /** Return rows as positional JSON scalar arrays, in SELECT column order. */
+  query(sql: string, params: readonly JsonPrimitive[]): Promise<JsonPrimitive[][]>;
+  execute(sql: string, params: readonly JsonPrimitive[]): Promise<DatabaseWriteResult>;
+  /** Apply a batch of write statements atomically. */
+  transaction(statements: readonly DatabaseStatement[]): Promise<DatabaseWriteResult[]>;
+}
+
 export interface PluginContext {
   readonly core: CoreClient;
   readonly settings: PluginSettings;
   readonly storage: PluginStorage;
+  readonly db: PluginDatabase;
   readonly log: PluginLogger;
 }
 

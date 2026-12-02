@@ -668,17 +668,23 @@ pub fn command_fingerprint(
 pub fn history_router(
     pair_catalog: Arc<PairCatalogStore>,
     market_queries: Arc<dyn ControlMarketQuery>,
+    tokens: Arc<AccessTokenService>,
 ) -> Router {
     use axum::routing::get;
+    let state = super::CoreHistoryState {
+        pair_catalog,
+        market_queries,
+        history: Arc::default(),
+    };
     Router::new()
         .route(
             "/api/v1/markets/minute-candles",
             get(super::get_minute_candles),
         )
         .route("/api/v1/markets/rate-history", get(super::get_rate_history))
-        .with_state(super::CoreHistoryState {
-            pair_catalog,
-            market_queries,
-            history: Arc::default(),
-        })
+        .with_state(state.clone())
+        .nest(
+            "/api/core/v1",
+            super::minute_candles_api::core_history_router(state, tokens),
+        )
 }

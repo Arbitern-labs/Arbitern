@@ -9,7 +9,7 @@ anyhow.workspace = true
 arb-domain.workspace = true
 arb-ports.workspace = true
 async-trait.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

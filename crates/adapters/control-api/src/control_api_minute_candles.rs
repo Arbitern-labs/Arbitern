@@ -1,16 +1,34 @@
-//! 控制台公開歷史路由。解析本地目錄中的品種並調用共用查詢服務；快取與窗口規則由服務擁有。
+//! 控制台和 Core v1 的公開歷史路由。解析本地目錄品種並調用共用查詢服務。
+//! Core v1 以市場讀取權限授權，快取和窗口規則由歷史服務擁有。
 
+use super::core_bearer::{CoreBearerAuth, require_core_bearer};
 use super::{
     ApiError, ControlApiState, Json, Query, State, arbitern_formula_market_route, unix_timestamp_ns,
 };
-use arb_domain::{MarketChannel, Subscription};
-use arb_engine_core::PairCatalogStore;
-use arb_history_service::HistoryService;
-use arb_history_service::{CandleInterval, MinuteCandlesView};
+use arb_domain::{AccessTokenScope, MarketChannel, Subscription};
+use arb_engine_core::{AccessTokenService, PairCatalogStore};
+use arb_history_service::{CandleInterval, HistoryService, MinuteCandlesView};
 use arb_ports::ControlMarketQuery;
-use axum::extract::FromRef;
+use axum::{Router, extract::FromRef, middleware, routing::get};
 use serde::Deserialize;
 use std::sync::Arc;
+
+pub(super) fn core_history_router(
+    state: CoreHistoryState,
+    tokens: Arc<AccessTokenService>,
+) -> Router {
+    Router::new()
+        .route("/markets/candles", get(get_minute_candles))
+        .route("/markets/rates", get(super::get_rate_history))
+        .route_layer(middleware::from_fn_with_state(
+            CoreBearerAuth {
+                tokens,
+                required_scope: AccessTokenScope::ReadMarkets,
+            },
+            require_core_bearer,
+        ))
+        .with_state(state)
+}
 
 #[derive(Clone)]
 pub(super) struct CoreHistoryState {
