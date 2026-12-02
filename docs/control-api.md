@@ -1,49 +1,12 @@
 # 控制檯 API 接入契約
 
-Core v1 的事件流、卡片狀態和卡片命令見 [Core API v1](./core-api-v1.md)。
-
-## Core v0 只讀 REST
-
-所有端點使用 `/api/core/v0` 前綴及 `Authorization: Bearer <token>`。缺少有效令牌回傳 401，缺少端點所需 scope 回傳 403。
-
-| GET 路徑 | Scope | 資料 |
-|---|---|---|
-| `/catalog?venue=&market_type=&q=&cursor=&limit=` | `read:catalog` | 公開品種、資產、組鍵、`symbol` 和交易狀態 |
-| `/catalog/groups?q=&cursor=&limit=` | `read:catalog` | 按 `(underlying, name)` 分組的目錄成員 |
-| `/markets/specs?symbol=…` | `read:catalog` | 價格及數量步進、最小委託和現有公開產品規格 |
-| `/markets/funding?symbol=…` | `read:markets` | 最新費率、週期、下次結算和費率觀測時間 |
-| `/markets/snapshot?symbol=…` | `read:markets` | 最新完整 BBO、來源時間和序號、接收時間及新鮮度 |
-
-目錄回傳 `{version,total,items,cursor}`，預設每頁 50 筆並限制在 1–200 筆。下一頁沿用原查詢條件及回傳的 `cursor`，值為 `null` 時已達末頁。分組的 `total` 和頁大小按成員列計算，同組可跨頁。尚無產品元資料時，目錄的 `trading_status` 為 `null`。
-
-批次端點接受 1–64 個重複的 `symbol=venue:market_type:instrument` 參數，保留請求順序。原生品種可以包含冒號，品種身份須與目錄中的 `symbol` 完全一致。格式錯誤回傳 400，任何品種不在公開目錄時整批回傳 404。成功回傳 `{items:[{symbol,status,data}]}`。交易數值用十進制字串，時間單位為納秒。
-
-- 規格與資金費已有資料時為 `available`，冷啓動或缺少資料時為 `unavailable`。已知無資金費的現貨及槓桿現貨回傳 `not_applicable`。費率已到達而週期或下次結算未到達時，相應欄位為 `null`。
-- BBO 按接收時間和現有 2 秒窗口判定 `fresh` 或 `stale`，兩者均攜帶同幀的四個價格及數量欄位和來源時間。來源序號缺失時為 `null`。無有效完整 BBO 時為 `unavailable`；所有不可用狀態的 `data` 均為 `null`。
-
-查詢直接使用 Core 的公開目錄、參考資料和行情內存快照，訂閱集合在請求前後保持一致。未訂閱品種可出現在目錄中，其行情及規格是否可讀取決於 Store 目前是否已有資料。
+公開目錄、行情 REST／WebSocket、事件流及卡片狀態與命令見 [Core API v1 凍結合同](./core-api-v1.md)。
 
 ## 控制台配對報價
 
-`GET /api/v1/markets/pair-quotes?symbol=…&symbol=…` 沿用控制台的讀取鑑權。請求須包含兩個不同的公開目錄 `symbol`，格式或數量錯誤回傳 400，未知品種回傳 404。回傳 `{bbo,funding}`，兩個陣列各有兩列，順序與請求一致，列格式與 Core v0 的 snapshot 和 funding 相同。查詢只讀內存快照，訂閱由現有擁有者維護。
+`GET /api/v1/markets/pair-quotes?symbol=…&symbol=…` 沿用控制台的讀取鑑權。請求須包含兩個不同的公開目錄 `symbol`，格式或數量錯誤回傳 400，未知品種回傳 404。回傳 `{bbo,funding}`，兩個陣列各有兩列，順序與請求一致，列格式沿用 [Core v1 行情讀取](./core-api-v1.md#目錄與行情-rest)的 snapshot 和 funding。查詢只讀內存快照，訂閱由現有擁有者維護。
 
 截面監控在選中或切換配對時讀取其兩腿，並隨既有 30 秒刷新重新取樣。只採用取樣時標記為 `fresh` 的 BBO，任一腿缺少新鮮 BBO 或請求失敗時回退到手續費估算。總覽、配對榜、頂欄摘要、自動選對與超閾值篩選均採用歷史門檻，實時盤口只補入所選配對的當前成本與門檻。分鐘線、回歸比例和加入自選仍由原有流程處理。
-
-## Core v0 行情 WebSocket
-
-`GET /api/core/v0/markets/stream` 以 `Authorization: Bearer <token>` 升級，要求 `read:markets`。同一令牌最多兩條連線，超出回傳 HTTP 429。兩條連線合計最多 64 個品種名額。同一品種在不同連線分別計入名額，在同一連線內去重。
-
-| 客戶端 JSON | 行爲 |
-|---|---|
-| `{"type":"subscribe","symbols":["okx:swap:BTC-USDT-SWAP"]}` | 按公開目錄整批校驗並原子替換連線的 BBO 品種。首次成功建立租約。空集合立即釋放品種，連線可以繼續使用。 |
-| `{"type":"renew","lease_id":1}` | 驗證當前租約和令牌資格，續期 30 秒，回傳 `{"type":"renewed","lease_id":1}`。建議每 10 秒續期。 |
-| `{"type":"resync"}` | 在當前租約重取完整快照。 |
-
-首次訂閱、替換與重同步回傳 `{type:"snapshot",lease_id,epoch,seq:0,items}`。每次快照增加 `epoch`，每批增量回傳 `{type:"delta",epoch,seq,items}` 並將同一 epoch 的 `seq` 加一。新快照取代當前視圖。遇到跳號時發送 `resync`，重連後重新發送 `subscribe` 並以新連線上的快照建立視圖。每 200 ms 合併各品種最新的完整 BBO，只有內容或可用狀態變化才進入增量。每列的 `symbol`、`status` 和 `data` 沿用 REST 快照格式。
-
-WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:markets` 權限。
-
-請求錯誤回傳 `{type:"error",code}`。`symbol_quota`、`unknown_symbol` 或 `subscription_unavailable` 保留上一份租約品種。未首次訂閱的連線最多保留 30 秒。首訂後按最後一次續租計算 TTL，替換和重同步沿用當前期限。每連線最多排隊兩個輸出幀，另有最多一個寫入中的幀。佇列滿、寫入超過 2 秒、斷線、TTL 到期、令牌撤銷或服務停機均關閉流並釋放租約。暫時無法移除物理訂閱時，背景重試，連線名額立即歸還。
 
 ## 全賬戶開發清理
 

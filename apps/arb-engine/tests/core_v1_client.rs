@@ -109,7 +109,12 @@ impl Client {
     }
 
     async fn events(&self, token: &str, query: &str) -> Result<Socket, WsError> {
-        let mut request = format!("ws://{}/api/core/v1/events/stream?{query}", self.address)
+        self.websocket(token, &format!("/api/core/v1/events/stream?{query}"))
+            .await
+    }
+
+    async fn websocket(&self, token: &str, path: &str) -> Result<Socket, WsError> {
+        let mut request = format!("ws://{}{path}", self.address)
             .into_client_request()
             .unwrap();
         request.headers_mut().insert(
@@ -224,6 +229,7 @@ async fn core_v1_http_and_websocket_client() {
             .unwrap();
     });
 
+    market_route_versions(&client, &tokens).await;
     command_workflow(&client, &tokens, &database).await;
     event_workflow(&client, &tokens, &database, &publisher, &events).await;
 
@@ -235,6 +241,69 @@ async fn core_v1_http_and_websocket_client() {
     })
     .await
     .expect("fixture shutdown timed out");
+}
+
+async fn market_route_versions(client: &Client, tokens: &AccessTokenService) {
+    let token = tokens
+        .issue(
+            "market route fixture".into(),
+            [AccessTokenScope::ReadCatalog, AccessTokenScope::ReadMarkets].into(),
+            1,
+        )
+        .await
+        .unwrap();
+    for (path, expected) in [
+        ("/catalog", StatusCode::OK),
+        ("/catalog/groups", StatusCode::OK),
+        (
+            "/markets/specs?symbol=okx:swap:BTC-USDT-SWAP",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/markets/funding?symbol=okx:swap:BTC-USDT-SWAP",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/markets/snapshot?symbol=okx:swap:BTC-USDT-SWAP",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let get = |version| {
+            client
+                .http
+                .get(format!(
+                    "http://{}/api/core/{version}{path}",
+                    client.address
+                ))
+                .bearer_auth(&token.token)
+        };
+        let response = send(get("v1")).await;
+        if expected == StatusCode::NOT_FOUND {
+            error(response, expected, "unknown_symbol").await;
+        } else {
+            assert_eq!(response.status(), expected, "{path}");
+        }
+        assert_eq!(
+            send(get("v0")).await.status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+
+    client
+        .websocket(&token.token, "/api/core/v1/markets/stream")
+        .await
+        .unwrap()
+        .close(None)
+        .await
+        .unwrap();
+    match client
+        .websocket(&token.token, "/api/core/v0/markets/stream")
+        .await
+    {
+        Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::NOT_FOUND),
+        other => panic!("expected retired market stream to return 404, got {other:?}"),
+    }
 }
 
 #[allow(clippy::too_many_lines)]

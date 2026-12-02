@@ -97,13 +97,14 @@ impl Fixture {
         let streams = StreamRuntime::new(registry.clone(), shutdown.child_token());
         let (event_dispatcher, events, event_stream) =
             EventDispatcher::start(shutdown.clone()).unwrap();
-        let app = router(reads.clone())
+        let core = router(reads.clone())
             .merge(core_market_stream::router(reads, streams.clone()))
             .merge(crate::core_event_stream::router(
                 event_stream,
                 tokens.clone(),
                 streams.clone(),
             ));
+        let app = Router::new().nest(crate::CORE_API_PREFIX, core);
         let (incoming, connections) = mpsc::channel(2);
         let stop = shutdown.clone();
         let server = tokio::spawn(async move {
@@ -147,7 +148,7 @@ impl Fixture {
     }
 
     async fn connect(&self, token: &str) -> Result<WebSocketStream<DuplexStream>, Error> {
-        self.connect_path(token, "/api/core/v0/markets/stream")
+        self.connect_path(token, "/api/core/v1/markets/stream")
             .await
     }
 

@@ -218,8 +218,10 @@ mod auth_api;
 pub mod core_bearer;
 mod core_card_commands;
 mod core_event_stream;
+mod core_market_reads;
 mod core_market_stream;
-mod core_v0;
+
+const CORE_API_PREFIX: &str = "/api/core/v1";
 pub use auth_api::control_bind_address;
 #[cfg(test)]
 use auth_api::*;
@@ -758,7 +760,10 @@ fn build_router(
             "/api/v1/markets/minimum-pair-order-amount",
             get(get_minimum_pair_order_amount),
         )
-        .route("/api/v1/markets/pair-quotes", get(core_v0::pair_quotes))
+        .route(
+            "/api/v1/markets/pair-quotes",
+            get(core_market_reads::pair_quotes),
+        )
         .route("/api/v1/markets/minute-candles", get(get_minute_candles))
         .route("/api/v1/markets/rate-history", get(get_rate_history))
         .route(
@@ -844,9 +849,9 @@ fn build_router(
             axum::routing::delete(card_api::delete_profit),
         )
         .route("/api/v1/health", get(health));
-    let reads = core_v0::CoreReadState::from(&state);
-    let mut core =
-        core_v0::router(reads.clone()).merge(core_market_stream::router(reads, streams.clone()));
+    let reads = core_market_reads::CoreReadState::from(&state);
+    let mut core = core_market_reads::router(reads.clone())
+        .merge(core_market_stream::router(reads, streams.clone()));
     if let Some(events) = &state.event_stream {
         core = core.merge(core_event_stream::router(
             events.clone(),
@@ -870,7 +875,7 @@ fn build_router(
     .route_service("/debug/adapters/", ServeFile::new(index.clone()))
     .fallback_service(ServeDir::new(ui_directory).not_found_service(ServeFile::new(index)))
     .with_state(state)
-    .merge(core)
+    .nest(CORE_API_PREFIX, core)
 }
 
 fn arbitern_milliseconds_to_nanoseconds(value: i64, field: &str) -> Result<i64, ApiError> {

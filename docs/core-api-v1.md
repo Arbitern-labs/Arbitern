@@ -1,5 +1,67 @@
 # Core API v1
 
+`/api/core/v1` 是凍結的 Core 合同。所有路由以 `Authorization: Bearer <token>` 驗證，包含 WebSocket 升級。令牌經控制台簽發和撤銷。目錄與行情權限涵蓋公開目錄，卡片讀取、命令和事件另須各自的主體授權。控制台使用獨立的 [控制台 API](./control-api.md)。
+
+## 版本政策
+
+v1 可新增可選欄位和事件類型。客戶端應忽略未知的回應欄位，跳過未知事件類型並正常推進游標。移除欄位或路由，或改變既有語義（如單位、權限、命令效果或回放行爲），須升主版本。
+
+## 目錄與行情 REST
+
+下表路徑以 `/api/core/v1` 為前綴。
+
+| GET 路徑 | Scope | 資料 |
+|---|---|---|
+| `/catalog?venue=&market_type=&q=&cursor=&limit=` | `read:catalog` | 公開品種、資產、組鍵、`symbol` 和交易狀態 |
+| `/catalog/groups?q=&cursor=&limit=` | `read:catalog` | 按 `(underlying, name)` 分組的目錄成員 |
+| `/markets/specs?symbol=…` | `read:catalog` | 價格及數量步進、最小委託和現有公開產品規格 |
+| `/markets/funding?symbol=…` | `read:markets` | 最新費率、週期、下次結算和費率觀測時間 |
+| `/markets/snapshot?symbol=…` | `read:markets` | 最新完整 BBO、來源時間和序號、接收時間及新鮮度 |
+
+目錄回傳 `{version,total,items,cursor}`，預設每頁 50 筆並限制在 1–200 筆。下一頁沿用原查詢條件及回傳的 `cursor`，值為 `null` 時已達末頁。`version` 是進程內的目錄版本。分頁讀取當前目錄版本，需同版資料時，發現版本變動便從第一頁重取。分組的 `total` 和頁大小按成員列計算，同組可跨頁，客戶端按 `(underlying, name)` 合併 `members`。尚無產品元資料時，目錄的 `trading_status` 為 `null`。
+
+目錄項包含 `symbol`、`venue`、`market_type`、`instrument`、`name`、`base_asset`、`quote_asset`、`kind`、`group`（`underlying`、`name`、十進制字串 `divider`）及 `trading_status`（`trading`、`halted` 或 `null`）。`kind` 為 `spot`、`contract`、`margin` 或 `other`，`underlying` 為 `coin`、`equity` 或 `commodity`。部分產品另有 `reality`、`tokenized` 或 `wsname`。分組項包含 `underlying`、`name`、`members`。
+
+批次端點接受 1–64 個重複的 `symbol=venue:market_type:instrument` 參數，保留請求順序。原生品種可以包含冒號，品種身份須與目錄中的 `symbol` 完全一致。格式錯誤回傳 400，任何品種不在公開目錄時整批回傳 404。成功回傳 `{items:[{symbol,status,data}]}`。交易數值用十進制字串，時間單位為納秒。
+
+- 規格與資金費已有資料時為 `available`，冷啓動或缺少資料時為 `unavailable`。已知無資金費的現貨及槓桿現貨回傳 `not_applicable`。費率已到達而週期或下次結算未到達時，相應欄位為 `null`。
+- BBO 按接收時間和現有 2 秒窗口判定 `fresh` 或 `stale`，兩者均攜帶同幀的四個價格及數量欄位和來源時間。來源序號缺失時為 `null`。無有效完整 BBO 時為 `unavailable`。所有不可用狀態的 `data` 均為 `null`。
+
+| `data` | 欄位 |
+| --- | --- |
+| 規格 | `pair`、`venue`、`market_type`、`instrument`、`base_asset`、`quote_asset`、`settle_asset`、`instrument_kind`、`contract_multiplier`、`contract_multiplier_asset`、`price_tick`、`quantity_step`、`min_quantity`、`max_market_quantity`、`min_notional`、`status`（原生狀態）、`trading_status`、`risk_limit_source`、`maintenance_margin_tiers`、`time`、`timeliness`、`source`。產品不提供的可空規格用 `null`。維持保證金分檔含 `tiers[{id,notional_floor,maintenance_margin_rate}]`、`observed_at_ns`、`source`。 |
+| 資金費 | `rate`（下期費率的比例值）、`interval_ns`、`next_settlement_ns` 為十進制字串，`observed_at_ns` 為整數。 |
+| BBO | `bid_price`、`bid_size`、`ask_price`、`ask_size` 為十進制字串，`source_at_ns`、`received_at_ns` 為整數，`source_sequence` 為整數或 `null`。 |
+
+查詢直接使用 Core 的公開目錄、參考資料和行情內存快照，訂閱集合在請求前後保持一致。未訂閱品種可出現在目錄中，其行情及規格是否可讀取決於 Store 目前是否已有資料。GET 在暫時性網絡或服務錯誤後可退避重試，重取的是當前資料。遇到 `unknown_symbol` 時先刷新目錄。
+
+## 行情 WebSocket
+
+`GET /api/core/v1/markets/stream` 以 `Authorization: Bearer <token>` 升級，要求 `read:markets`。同一令牌最多兩條連線，超出回傳 HTTP 429。兩條連線合計最多 64 個品種名額。同一品種在不同連線分別計入名額，在同一連線內去重。
+
+| 客戶端 JSON | 行爲 |
+|---|---|
+| `{"type":"subscribe","symbols":["okx:swap:BTC-USDT-SWAP"]}` | 按公開目錄整批校驗並原子替換連線的 BBO 品種。首次成功建立租約。空集合立即釋放品種，連線可以繼續使用。 |
+| `{"type":"renew","lease_id":1}` | 驗證當前租約和令牌資格，續期 30 秒，回傳 `{"type":"renewed","lease_id":1}`。建議每 10 秒續期。 |
+| `{"type":"resync"}` | 在當前租約重取完整快照。 |
+
+首次訂閱、替換與重同步回傳 `{type:"snapshot",lease_id,epoch,seq:0,items}`。每次快照增加 `epoch`，每批增量回傳 `{type:"delta",epoch,seq,items}` 並將同一 epoch 的 `seq` 加一。新快照取代當前視圖。遇到跳號時發送 `resync`。斷線後退避重連，重新發送 `subscribe` 並以新連線上的快照建立視圖。每 200 ms 合併各品種最新的完整 BBO，只有內容或可用狀態變化才進入增量。每列的 `symbol`、`status` 和 `data` 沿用 REST 快照格式。
+
+WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:markets` 權限。
+
+請求錯誤回傳 `{type:"error",code}`。
+
+| code | 觸發條件 |
+| --- | --- |
+| `invalid_command` | 文字幀的 JSON、命令或參數不合法 |
+| `invalid_query` | 去重後超過 64 個品種 |
+| `invalid_symbol`、`unknown_symbol` | 品種鍵格式錯誤或不在公開目錄 |
+| `symbol_quota` | 超出同一令牌的合計品種名額 |
+| `subscription_unavailable` | 暫時無法更換訂閱，可退避後重試 |
+| `invalid_lease` | 尚未訂閱即續租／重同步，或續租 ID 不符 |
+
+訂閱被拒絕時保留上一份租約品種。未首次訂閱的連線最多保留 30 秒。首訂後按最後一次續租計算 TTL，替換和重同步沿用當前期限。每連線最多排隊兩個輸出幀，另有最多一個寫入中的幀。佇列滿、寫入超過 2 秒、斷線、TTL 到期、令牌撤銷或服務停機均關閉流並釋放租約。暫時無法移除物理訂閱時，背景重試，連線名額立即歸還。
+
 ## 事件流
 
 `GET /api/core/v1/events/stream` 使用 WebSocket 升級和 `Authorization: Bearer <token>`。在 URL 查詢中重複 `card_id` 或 `symbol` 指定固定篩選集合。完整品種鍵格式為 `venue:market_type:instrument`。每條連線需要 1 至 64 個不同主體，每令牌最多兩條事件連線。連線期間撤銷令牌會關閉會話。
@@ -19,9 +81,9 @@
 | `card.execution.failed` | `leg`、`phase`、`reason_code`。包括提交結果不明；成交仍由原確認鏈路判定 |
 | `card.stop_trade.changed` | `stopped`、`reason_code` |
 
-新會話從分發器當前位置開始。斷線後傳入最後已處理的 `cursor`，分發器從該位置之後續送。按 `id` 去重，將游標當作不透明字串保存。控制幀 `{"type":"checkpoint","cursor":"…"}` 標記起點或推進已過濾事件的位置。先處理前面的可見事件，再保存 checkpoint。
+市場與事件流的連線名額各自計算。事件篩選在本次連線內固定，變更篩選時建立新會話。新會話從分發器當前位置開始。使用相同篩選重連時，在查詢參數 `cursor` 傳入最後已處理的游標，分發器從該位置之後續送。按 `id` 去重，將游標當作不透明字串保存。控制幀 `{"type":"checkpoint","cursor":"…"}` 標記起點或推進已過濾事件的位置。先處理前面的可見事件，再保存 checkpoint。
 
-分發器在本進程保留最近 4096 筆。遇到重啟、游標過期、連線落後或入口丟失，服務器回 `{"type":"resync_required"}` 後結束會話。重新讀取可取得的授權狀態，再重新訂閱。一次性提醒只能從仍有效的回放窗口重取。慢讀寫入超時時直接斷線。
+分發器在本進程保留最近 4096 筆。遇到重啟、游標過期、連線落後或入口丟失，服務器回 `{"type":"resync_required"}` 後結束會話。重新讀取可取得的授權狀態，省略原游標重新訂閱。一次性提醒只能從仍有效的回放窗口重取。慢讀寫入超時時直接斷線。
 
 事件來自既有 Engine 判定，通知渠道沿用既有投遞。Tick 和修復提交結果只在執行返回且組合鎖已釋放後送往分發器。閾值與品種巡檢由各自背景任務發布。入口滿時增加丟失計數並使舊游標失效，交易繼續。跨輪持鎖的修復工作暫存最多 4096 筆結果，超限時在釋鎖後報告缺口。事件流依照分發器接收順序，供觀察與提醒使用。
 
@@ -51,7 +113,25 @@
 | 409 | `command_outcome_unknown` | 同鍵再平衡曾佔位，派送結果無法確認。 |
 | 409 | `card_closing`、`rebalance_already_queued`、`card_command_unavailable`、`reset_in_progress` | 目前卡片或全賬戶清理狀態不允許受理。 |
 
-命令和控制台寫入共用全賬戶 reset 准入。控制台與背景設定寫入推進同一 SQLite 版本。設定變動保存在控制面。本階段直接使用新建表定義。
+命令和控制台寫入共用全賬戶 reset 准入。控制台與背景設定寫入推進同一設定版本。
+
+網絡超時、斷線或暫時性服務錯誤使結果不明時，在回執窗口內使用原鍵及原請求重試。`command_in_progress` 可用原請求退避重試。`command_outcome_unknown` 應先核對目前卡片狀態和執行結果，避免換鍵重複派送。收到 `stale_card_settings` 後重新讀取卡片，重新評估後以新鍵和新 ETag 提交。超過回執窗口後再次提交可能被視為新命令。
+
+## HTTP 錯誤
+
+應用錯誤回傳 `{"error":{"code":"…","message":"…","details":{}}}`。以 HTTP 狀態和 `code` 判斷，`message` 供顯示。框架層拒絕（例如無法解析目錄查詢或 WebSocket 升級）可只回傳 HTTP 狀態和文字。
+
+| HTTP | 錯誤碼 | 觸發條件 |
+| --- | --- | --- |
+| 400 | `invalid_query`、`invalid_symbol` | 查詢參數或品種鍵不合法 |
+| 400 | `invalid_event_subscription` | 事件篩選或游標參數不合法 |
+| 400 | `invalid_command_header`、`invalid_card_command` | 命令頭重複或格式不合法，或 JSON 命令無效 |
+| 401 | `invalid_bearer` | 缺少令牌，或令牌無效、已撤銷 |
+| 403 | `insufficient_scope`、`event_subject_forbidden` | 權限不足或至少一個事件主體未授權 |
+| 404 | `unknown_symbol` | 至少一個品種不在公開目錄 |
+| 429 | `connection_quota` | 該令牌的對應流名額已用完，待舊連線釋放後再退避重連 |
+| 500 | `internal_error` | 服務處理失敗，按各端點的重試語義處理 |
+
 
 ## 整合客戶端
 
@@ -61,4 +141,4 @@
 CARGO_BUILD_JOBS=1 cargo test -p arb-engine --test core_v1_client
 ```
 
-測試在本機隨機端口啓動真實控制路由，以臨時 SQLite 保存令牌、卡片和命令回執。它驗證原鍵重試、過期版本、授權拒絕、斷線回放及停牌／恢復通知。執行結果和品種狀態轉換在事件發佈邊界模擬。
+測試在本機隨機端口啓動真實控制路由，以臨時 SQLite 保存令牌、卡片和命令回執。它驗證六個行情與目錄路由的版本切換、原鍵重試、過期版本、授權拒絕、斷線回放及停牌／恢復通知。執行結果和品種狀態轉換在事件發佈邊界模擬。

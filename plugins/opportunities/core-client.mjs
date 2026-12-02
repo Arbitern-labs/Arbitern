@@ -1,4 +1,4 @@
-const PREFIX = "/api/core/v0";
+const PREFIX = "/api/core/v1";
 const MAX_SYMBOLS = 64;
 
 export class CoreClient {
