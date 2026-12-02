@@ -719,7 +719,7 @@ async fn start_control_services(
         market_changes: Arc::clone(&state.market_changes),
         registered_markets: runtime.market_config_snapshot.clone(),
         opportunity_source: OpportunityFeedSource::new(
-            "https://dexcex-moniter.akita.ninja/api/opportunities",
+            std::env::var("ARBITERN_OPPORTUNITIES_SOURCE_URL").unwrap_or_default(),
         ),
         pair_catalog: Arc::clone(&state.pair_catalog),
         // 选品统计复用同一组目录 Adapter 工厂，按需读取，不随目录刷新周期拉取。

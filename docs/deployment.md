@@ -259,6 +259,8 @@ docker compose up --build -d
 
 `arb-supervisor` 監督 Node 服務，探測本機 `/healthz`，在子進程退出或失去響應時按有界指數退避重啓。探測反映進程活性。Compose 管理容器本身。插件獨立卷掛載在 `/var/lib/arbitern-plugins/opportunities`，factory reset 只清理 Core 控制目錄。工作臺端置頂保存在插件專屬瀏覽器儲存。
 
+機會插件和 Core 由 `ARBITERN_OPPORTUNITIES_SOURCE_URL` 取得外部雙榜端點。使用部署平臺環境變量注入不含憑據的 HTTP(S) URL，Compose 會將同一變量傳給兩個服務。
+
 更新或回滾時，切換插件鏡像 tag 和相應清單版本，重建插件服務並保留卷。停用時移除清單項目及 Compose 插件服務。撤銷時移除部署祕密注入並重新建立 Core 容器，舊 Bearer 立即無法再建立連線。P2f 負責切換舊機會入口及清理原機會源。
 
 

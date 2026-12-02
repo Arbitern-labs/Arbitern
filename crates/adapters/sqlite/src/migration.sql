@@ -139,24 +139,12 @@ CREATE TABLE IF NOT EXISTS hedgings (
     payload_json       TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS card_command_audit (
-    command_id        TEXT PRIMARY KEY,
-    token_id          TEXT NOT NULL,
-    card_id           TEXT NOT NULL,
-    action_json       TEXT NOT NULL,
-    expected_revision INTEGER NOT NULL,
-    revision          INTEGER NOT NULL,
-    accepted_at_ms    INTEGER NOT NULL,
-    result            TEXT NOT NULL CHECK (result = 'accepted')
-);
-
 CREATE TABLE IF NOT EXISTS card_command_receipts (
     token_id     TEXT NOT NULL,
     key          TEXT NOT NULL,
-    command_id   TEXT NOT NULL UNIQUE REFERENCES card_command_audit(command_id),
+    command_id   TEXT NOT NULL UNIQUE,
     fingerprint  TEXT NOT NULL,
     revision     INTEGER NOT NULL,
-    pending      INTEGER NOT NULL CHECK (pending IN (0, 1)),
     expires_at_ms INTEGER NOT NULL,
     PRIMARY KEY (token_id, key)
 );

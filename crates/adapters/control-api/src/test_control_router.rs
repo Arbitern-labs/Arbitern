@@ -31,9 +31,17 @@ use arb_ports::{
     trading_reset::ResetStatus,
     venue_module::ExecutionPorts,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{MutexGuard, mpsc};
 
-struct UnusedPorts;
+struct UnusedPorts(Arc<RouterFixtureReset>);
+
+/// Independent active and incomplete reset states for offline route tests.
+#[derive(Default)]
+pub struct RouterFixtureReset {
+    pub active: AtomicBool,
+    pub incomplete: AtomicBool,
+}
 
 #[async_trait]
 impl AccountRepositoryPort for UnusedPorts {
@@ -200,11 +208,11 @@ impl TradingResetControl for UnusedPorts {
     }
 
     async fn active(&self) -> bool {
-        false
+        self.0.active.load(Ordering::Relaxed)
     }
 
     async fn incomplete(&self) -> bool {
-        false
+        self.0.incomplete.load(Ordering::Relaxed)
     }
 }
 
@@ -454,6 +462,7 @@ impl SpreadHistoryPort for UnusedPorts {
 
 /// 控制路由測試共用的狀態端口、事件來源與取消生命週期。
 pub struct RouterFixtureControl {
+    pub reset: Arc<RouterFixtureReset>,
     pub access_tokens: Arc<AccessTokenService>,
     pub control_state: Arc<dyn ControlStatePort>,
     pub event_stream: Option<arb_engine_core::core_events::EventStream>,
@@ -493,12 +502,13 @@ pub(super) fn build(
     control: RouterFixtureControl,
 ) -> (Router, AccountRuntimeSystem) {
     let RouterFixtureControl {
+        reset,
         access_tokens,
         control_state,
         event_stream,
         shutdown,
     } = control;
-    let ports = Arc::new(UnusedPorts);
+    let ports = Arc::new(UnusedPorts(reset));
     let market_changes = Arc::new(MarketChangeHub::new());
     let runtime_hedgings = Arc::new(RuntimeHedgingStore::new());
     let exchange_events = Arc::new(ExchangeEventHub::new());

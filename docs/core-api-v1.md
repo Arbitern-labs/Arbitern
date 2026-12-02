@@ -88,13 +88,13 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 
 分發器在本進程保留最近 4096 筆。遇到重啟、游標過期、連線落後或入口丟失，服務器回 `{"type":"resync_required"}` 後結束會話。重新讀取可取得的授權狀態，省略原游標重新訂閱。一次性提醒只能從仍有效的回放窗口重取。慢讀寫入超時時直接斷線。
 
-事件來自既有 Engine 判定，通知渠道沿用既有投遞。Tick 和修復提交結果只在執行返回且組合鎖已釋放後送往分發器。閾值與品種巡檢由各自背景任務發布。入口滿時增加丟失計數並使舊游標失效，交易繼續。跨輪持鎖的修復工作暫存最多 4096 筆結果，超限時在釋鎖後報告缺口。事件流依照分發器接收順序，供觀察與提醒使用。
+事件來自既有 Engine 判定，通知渠道沿用既有投遞。Tick 和修復提交結果只在執行返回且組合鎖已釋放後送往分發器。閾值與品種巡檢由各自背景任務發布。入口滿或分發器丟棄舊代事件時，每筆丟失都計數並使當前游標失效，交易繼續。跨輪持鎖的修復工作暫存最多 4096 筆結果，超限時在釋鎖後報告缺口。事件流依照分發器接收順序，供觀察與提醒使用。
 
 ## 卡片狀態與命令
 
 `GET /api/core/v1/cards/{id}` 需要 `read:cards` 和 `grants.cardIds` 內的精確卡片 ID。回應含 `id`、`status`（`running`、`disabled` 或 `reduce-only`）、字串格式的 `quantity`、`closing` 和 `stopped`。回應的 `ETag` 是設定版本。行情、原單待確認時間及其他運行值更新時，設定版本可維持原值。
 
-`POST /api/core/v1/cards/{id}/commands` 需要 `cmd:cards` 和 `grants.commandCardIds` 內的精確卡片 ID。讀取與命令分別授權。請送出 `Content-Type: application/json`、單一 `Idempotency-Key`（1–128 個可見 ASCII 字元）和單一 `If-Match`，後者原樣傳送讀到的設定 ETag。
+`POST /api/core/v1/cards/{id}/commands` 需要 `cmd:cards` 和 `grants.commandCardIds` 內的精確卡片 ID。讀取與命令分別授權。請送出 `Content-Type: application/json`、單一 `Idempotency-Key`（1–128 個可見 ASCII 字元）和單一 `If-Match`，後者原樣傳送讀到的設定 ETag。顯式 `close` 可傳 `If-Match: *`，以當時版本受理並優先於自動停用或背景升版。
 
 | JSON | 受理效果 |
 | --- | --- |
@@ -103,7 +103,7 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 | `{"action":"close"}` | 先保存零目標及 `reduce-only`。333ms 修復器按已確認倉位獨立減倉，有同腿未知平倉單時先確認原單。 |
 | `{"action":"rebalance","mode":"fill"}` 或 `{"action":"rebalance","mode":"reduce"}` | 登記一次請求，由下一次符合條件的兩腿行情消費。顯式平倉優先。每張卡片最多保留一個待消費的再平衡。 |
 
-受理回 `202`、`{"command_id":"…"}` 和受理後的設定 ETag。訂單及成交確認沿用既有執行鏈路。顯式平倉期間，Core 只受理 `close`。回執按令牌 ID 與命令鍵保留 24 小時重放窗口，過期記錄在後續命令受理時清除。授權後用同一鍵、卡片、動作、參數和原 ETag 重試，回傳原受理結果。每次受理只留一筆審計。設定命令的設定、版本、回執與審計一併提交，重啓從已提交設定恢復。再平衡先寫持久佔位再派送內存請求，中斷後同鍵避免重新派送。
+受理回 `202`、`{"command_id":"…"}` 和受理後的設定 ETag。訂單及成交確認沿用既有執行鏈路。顯式平倉期間，Core 只受理 `close`。回執按令牌 ID 與命令鍵保留 24 小時重放窗口，過期記錄在後續命令受理時清除。授權後用同一鍵、卡片、動作、參數和原 ETag 重試，回傳原受理結果。設定命令的設定、版本及回執一併提交，重啓從已提交設定恢復。平倉進行中再次請求 `close` 回 `202`，設定版本維持原值。再平衡只保存一筆受理回執，然後登記當前進程內的請求。進程在派送前退出會失去這次登記，已受理的鍵仍重放原回執。
 
 | HTTP | 錯誤碼 | 觸發條件 |
 | --- | --- | --- |
@@ -112,13 +112,11 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 | 428 | `idempotency_key_required`、`if_match_required` | 缺少必要請求頭。 |
 | 412 | `stale_card_settings` | 新命令的 ETag 與目前設定版本不符。 |
 | 409 | `idempotency_key_reused` | 已用同一鍵受理不同的卡片、動作、參數或 ETag。 |
-| 409 | `command_in_progress` | 同鍵再平衡仍在派送，可以用原請求重試。 |
-| 409 | `command_outcome_unknown` | 同鍵再平衡曾佔位，派送結果無法確認。 |
 | 409 | `card_closing`、`rebalance_already_queued`、`card_command_unavailable`、`reset_in_progress` | 目前卡片或全賬戶清理狀態不允許受理。 |
 
-命令和控制台寫入共用全賬戶 reset 准入。控制台與背景設定寫入推進同一設定版本。
+命令和控制台寫入共用全賬戶 reset 准入。清理進行中或未完成時，Core v1 命令和同鍵重試均回 `409 reset_in_progress`。控制台與背景設定寫入推進同一設定版本。
 
-網絡超時、斷線或暫時性服務錯誤使結果不明時，在回執窗口內使用原鍵及原請求重試。`command_in_progress` 可用原請求退避重試。`command_outcome_unknown` 應先核對目前卡片狀態和執行結果，避免換鍵重複派送。收到 `stale_card_settings` 後重新讀取卡片，重新評估後以新鍵和新 ETag 提交。超過回執窗口後再次提交可能被視為新命令。
+網絡超時、斷線或暫時性服務錯誤使結果不明時，在回執窗口內使用原鍵及原請求重試。收到 `stale_card_settings` 後重新讀取卡片，重新評估後以新鍵和新 ETag 提交。超過回執窗口後再次提交可能被視為新命令。
 
 ## HTTP 錯誤
 

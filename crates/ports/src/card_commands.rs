@@ -37,7 +37,6 @@ pub struct CardCommandReceipt {
     pub command_id: String,
     pub fingerprint: String,
     pub revision: i64,
-    pub pending: bool,
 }
 
 pub const CARD_COMMAND_RETENTION_MS: i64 = 86_400_000;

@@ -75,11 +75,12 @@ export async function supervise({
       while (!signal.aborted) {
         await delay(HEALTH_INTERVAL_MS, undefined, { signal });
         if (!await healthy(port, signal)) break;
+        attempt = 0;
       }
     } catch (error) {
       if (!signal.aborted) throw error;
     } finally {
-      await stopChild(child, stop.aborted ? stop.reason : "SIGTERM");
+      await stopChild(child, typeof stop.reason === "string" ? stop.reason : "SIGTERM");
       child.removeListener("exit", exit);
       child.removeListener("error", exit);
     }

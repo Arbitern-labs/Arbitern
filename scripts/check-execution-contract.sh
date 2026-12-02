@@ -71,14 +71,35 @@ if printf '%s\n' "$hot_path_source" | rg -n 'tokio::time::(interval|interval_at|
 fi
 
 # The event publisher is reached only from the unlocked portion of Tick and repair.
-if printf '%s\n' "$hot_path_source" | awk '
-  /async fn evaluate_tick\(/ { tick = 1 }
-  tick && /self.locks.release\(&lock\)/ { unlocked = 1 }
-  /publish_judgement/ && !unlocked { bad = 1 }
+event_publish_calls='event_publisher[[:space:]]*\(|publish_judgement|\.publish(_with_notification)?[[:space:]]*\(|\.(card_at|record_drops)[[:space:]]*\(|(publisher|events)\.card[[:space:]]*\('
+if printf '%s\n' "$hot_path_source" | EVENT_PUBLISH_CALLS="$event_publish_calls" awk '
+  BEGIN { calls = ENVIRON["EVENT_PUBLISH_CALLS"] }
+  /async fn evaluate_tick\(/ { unlocked = 0 }
+  /self.locks.release\(&lock\)/ { unlocked = 1 }
   /async fn evaluate_locked\(/ { unlocked = 0 }
+  $0 ~ calls && !unlocked { print; bad = 1 }
   END { exit !bad }
 '; then
   echo "execution contract violation: Tick event publication before unlocking" >&2
+  failed=1
+fi
+
+repair_file=crates/engine/src/repair_runtime.rs
+if awk '
+  /^    (pub\(crate\) )?async fn / {
+    held = /fn (execute_forced_close|inspect_started_job)\(/
+    forced_loop = /fn run_forced_closes\(/
+  }
+  forced_loop && /let Some\(lock\) =/ { forced = 1 }
+  forced && /self.locks.release\(&lock\)/ { forced = 0 }
+  held || forced
+' "$repair_file" | rg -n "$event_publish_calls"; then
+  echo "execution contract violation: repair event publication before unlocking" >&2
+  failed=1
+fi
+
+if rg -n "$event_publish_calls" crates/engine/src/repair_runtime/manual_close.rs; then
+  echo "execution contract violation: direct event publication from manual close" >&2
   failed=1
 fi
 require_literal crates/engine/src/core_events.rs 'self.tx.try_send('

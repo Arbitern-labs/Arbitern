@@ -220,30 +220,6 @@ fn migrate_operator_log_envelope(connection: &Connection) -> Result<(), Persiste
         .map_err(storage_error)
 }
 
-/// Adds the per-identity access-token grant document without rewriting existing token rows.
-/// Missing grants on a pre-P3a database therefore decode as an empty, deny-by-default grant.
-fn migrate_access_token_grants(connection: &Connection) -> Result<(), PersistenceError> {
-    let has_column = connection
-        .prepare("PRAGMA table_info(access_tokens)")
-        .and_then(|mut statement| {
-            statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .map_err(storage_error)?
-        .iter()
-        .any(|column| column == "grants_json");
-    if !has_column {
-        connection
-            .execute(
-                "ALTER TABLE access_tokens ADD COLUMN grants_json TEXT NOT NULL DEFAULT '{}'",
-                [],
-            )
-            .map_err(storage_error)?;
-    }
-    Ok(())
-}
-
 /// `SQLite` implementation of the database-neutral immutable [`PersistencePort`].
 ///
 /// Every operation opens a short-lived connection and runs on Tokio's blocking pool. This keeps
@@ -271,7 +247,6 @@ impl SqlitePersistenceAdapter {
         };
         let mut connection = adapter.open_connection()?;
         connection.execute_batch(MIGRATION).map_err(storage_error)?;
-        migrate_access_token_grants(&connection)?;
         migrate_hedging_display_names(&connection)?;
         migrate_spread_threshold_params_to_bps(&mut connection)?;
         migrate_operator_log_envelope(&connection)?;
@@ -2614,32 +2589,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn legacy_access_tokens_migrate_to_empty_event_grants() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(MIGRATION).unwrap();
-        connection
-            .execute_batch(
-                "ALTER TABLE access_tokens DROP COLUMN grants_json;
-             INSERT INTO access_tokens (id, alias, token_hash, scopes_json, created_at_ns)
-             VALUES ('legacy', 'legacy', 'fixture', '[\"read:markets\"]', 1);",
-            )
-            .unwrap();
-        migrate_access_token_grants(&connection).unwrap();
-        migrate_access_token_grants(&connection).unwrap();
-        let token = connection.query_row(
-            "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json, grants_json
-             FROM access_tokens WHERE id = 'legacy'",
-            [],
-            decode_access_token_row,
-        ).unwrap();
-        assert_eq!(
-            token.scopes,
-            [arb_domain::AccessTokenScope::ReadMarkets].into()
-        );
-        assert!(token.grants.is_empty());
-    }
-
     #[tokio::test]
     async fn card_command_close_is_atomic_across_concurrent_keys_and_reopen() {
         use arb_ports::card_commands::{CardCommand, CardCommandRequest};
@@ -2671,7 +2620,6 @@ mod tests {
             results => panic!("expected one accepted command, got {results:?}"),
         };
         assert_eq!(receipt.revision, 1);
-        assert!(!receipt.pending);
 
         let reopened = database.adapter();
         let replay = reopened
@@ -2703,12 +2651,12 @@ mod tests {
             Err(ControlStateError::CardClosing)
         ));
         let connection = Connection::open(&database.path).unwrap();
-        let audits: i64 = connection
-            .query_row("SELECT count(*) FROM card_command_audit", [], |row| {
+        let receipts: i64 = connection
+            .query_row("SELECT count(*) FROM card_command_receipts", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(audits, 1);
+        assert_eq!(receipts, 1);
     }
 
     #[tokio::test]
@@ -2771,7 +2719,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn card_command_rebalance_reservation_survives_reopen_and_expires() {
+    async fn card_command_rebalance_receipt_survives_reopen_and_expires() {
         use arb_ports::card_commands::{
             CARD_COMMAND_RETENTION_MS, CardCommand, CardCommandRequest,
         };
@@ -2803,15 +2751,14 @@ mod tests {
             ..request
         };
         let receipt = adapter.accept_card_command(request.clone()).await.unwrap();
-        assert!(receipt.pending);
+        assert_eq!(receipt.revision, 1);
         let reopened = database.adapter();
         assert!(
             reopened
                 .card_command_receipt("token", "key", 3)
                 .await
                 .unwrap()
-                .unwrap()
-                .pending
+                .is_some()
         );
         assert!(
             reopened
@@ -2829,24 +2776,21 @@ mod tests {
         );
         let replacement = reopened
             .accept_card_command(CardCommandRequest {
-                expected_revision: 2,
+                expected_revision: 1,
                 now_ms: 2 + CARD_COMMAND_RETENTION_MS,
                 command_id: "rebalance-second".into(),
                 ..request
             })
             .await
             .unwrap();
-        reopened
-            .finish_card_command(&replacement.command_id)
-            .await
-            .unwrap();
-        assert!(
-            !reopened
+        assert_eq!(
+            reopened
                 .card_command_receipt("token", "key", 3 + CARD_COMMAND_RETENTION_MS)
                 .await
                 .unwrap()
                 .unwrap()
-                .pending
+                .command_id,
+            replacement.command_id
         );
     }
 

@@ -246,16 +246,23 @@ impl EventDispatcher {
                     let Ok(mut replay) = shared.replay.lock() else {
                         break;
                     };
-                    let generation = ingress.dropped.load(Ordering::Acquire);
+                    let mut generation = ingress.dropped.load(Ordering::Acquire);
+                    let item = item.and_then(|(epoch, input)| {
+                        if epoch == generation {
+                            Some(input)
+                        } else {
+                            // An offer can enqueue its old epoch after subscribers have resynced.
+                            generation = ingress.dropped.fetch_add(1, Ordering::AcqRel) + 1;
+                            None
+                        }
+                    });
                     if replay.generation != generation {
                         replay.events.clear();
                         replay.generation = generation;
                         replay.head = 0;
                         replay.boundary = cursor_for(&shared.instance, generation, 0);
                     }
-                    if let Some((epoch, input)) = item
-                        && epoch == generation
-                    {
+                    if let Some(input) = item {
                         replay.head += 1;
                         let cursor = cursor_for(&shared.instance, generation, replay.head);
                         let event = Arc::new(CoreEvent {
@@ -450,8 +457,7 @@ mod tests {
         assert!(old.next().await.is_err());
         assert!(stream.subscribe(Some(&cursor)).is_err());
 
-        let mut fresh = stream.subscribe(None).unwrap();
-        let fresh_cursor = fresh.cursor().to_owned();
+        let mut during_drain = stream.subscribe(None).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while publisher.tx.capacity() < CAPACITY {
                 tokio::task::yield_now().await;
@@ -459,12 +465,60 @@ mod tests {
         })
         .await
         .unwrap();
+        assert_eq!(publisher.dropped(), u64::try_from(CAPACITY).unwrap() + 1);
+        assert!(during_drain.next().await.is_err());
+        let mut fresh = stream.subscribe(None).unwrap();
+        let fresh_cursor = fresh.cursor().to_owned();
         publisher.card("after-loss", stop());
         let event = fresh.next().await.unwrap().unwrap();
         assert!(
             matches!(&event.subject, EventSubject::Card { card_id } if card_id == "after-loss")
         );
         assert!(stream.subscribe(Some(&fresh_cursor)).is_ok());
+        shutdown.cancel();
+        dispatcher.join().await;
+    }
+
+    #[tokio::test]
+    async fn late_offer_from_previous_epoch_invalidates_resubscribed_reader() {
+        let shutdown = CancellationToken::new();
+        let (dispatcher, publisher, stream) = EventDispatcher::start(shutdown.clone()).unwrap();
+        let mut original = stream.subscribe(None).unwrap();
+        let epoch = publisher.dropped();
+        publisher.record_drops(1);
+        assert!(original.next().await.is_err());
+        let mut current = stream.subscribe(None).unwrap();
+        let cursor = current.cursor().to_owned();
+
+        // Resume an offer that sampled its epoch before the gap.
+        publisher
+            .tx
+            .try_send((
+                epoch,
+                Input {
+                    subject: EventSubject::Card {
+                        card_id: "late".into(),
+                    },
+                    judgement: stop(),
+                    notification_lines: None,
+                    occurred_at_ms: 1,
+                },
+            ))
+            .ok()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), current.next())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(publisher.dropped(), 2);
+        assert!(stream.subscribe(Some(&cursor)).is_err());
+
+        let mut fresh = stream.subscribe(None).unwrap();
+        publisher.card("new", stop());
+        let event = fresh.next().await.unwrap().unwrap();
+        assert!(matches!(&event.subject, EventSubject::Card { card_id } if card_id == "new"));
         shutdown.cancel();
         dispatcher.join().await;
     }

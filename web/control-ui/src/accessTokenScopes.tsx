@@ -1,5 +1,4 @@
 import type { AccessTokenScope } from "./api/contracts";
-import { ACCESS_TOKEN_SCOPE_VALUES } from "./api/contracts";
 import { t } from "./i18n";
 
 export const ACCESS_TOKEN_SCOPE_OPTIONS: ReadonlyArray<{
@@ -7,8 +6,10 @@ export const ACCESS_TOKEN_SCOPE_OPTIONS: ReadonlyArray<{
   label: string;
   description: string;
 }> = [
-  { value: ACCESS_TOKEN_SCOPE_VALUES[0], label: t("行情读取（read:markets）"), description: t("读取实时市场行情。") },
-  { value: ACCESS_TOKEN_SCOPE_VALUES[1], label: t("目录读取（read:catalog）"), description: t("读取市场与品种目录。") },
+  { value: "read:markets", label: t("行情读取（read:markets）"), description: t("读取实时市场行情。") },
+  { value: "read:catalog", label: t("目录读取（read:catalog）"), description: t("读取市场与品种目录。") },
+  { value: "read:events", label: t("事件读取（read:events）"), description: t("订阅已授权的卡片和品种事件。") },
+  { value: "read:cards", label: t("卡片读取（read:cards）"), description: t("读取已授权卡片的状态。") },
 ];
 
 function scopeLabel(scope: AccessTokenScope): string {
