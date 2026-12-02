@@ -109,7 +109,10 @@ require_literal crates/engine/src/hedging_runtime.rs 'if force_reduce { 12 } els
 # Engine path, while product-specific order encoding stays in each Adapter.
 require_literal crates/engine/src/strategy_positions.rs 'pub async fn settle_cards('
 require_literal crates/engine/src/strategy_positions.rs 'closing_cards.contains(&id)'
-require_literal crates/adapters/control-api/src/control_api_card.rs '.close_hedging(&id)'
+require_literal crates/adapters/control-api/src/control_api_card.rs '.close_card(&id)'
+require_literal crates/engine/src/hedging_runtime/card_commands.rs 'self.state.close_hedging(id).await?'
+require_literal crates/adapters/sqlite/src/card_commands.rs 'hedging.quantity = rust_decimal::Decimal::ZERO;'
+require_literal crates/adapters/sqlite/src/card_commands.rs 'hedging.status = HedgingStatus::ReduceOnly;'
 require_literal crates/engine/src/hedging_runtime.rs 'reason: "explicit-close"'
 require_literal crates/engine/src/position_convergence.rs 'check_opening_margin('
 require_literal crates/engine/src/execution_helpers.rs 'card.execution_error = Some(message)'

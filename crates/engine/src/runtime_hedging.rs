@@ -25,6 +25,8 @@ struct ClosingRatio {
 /// 单进程内所有活跃 Hedging 的当前配置与动态目标。
 #[derive(Default)]
 pub struct RuntimeHedgingStore {
+    // Control commands and background settings writes serialize here. Tick does not acquire it.
+    pub(crate) card_persistence: Mutex<()>,
     events: std::sync::OnceLock<crate::core_events::EventPublisher>,
     pub positions: Arc<crate::StrategyPositions>,
     notifications: Mutex<VecDeque<String>>,

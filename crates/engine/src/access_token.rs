@@ -415,9 +415,15 @@ mod tests {
         let issued = service
             .issue_with_grants(
                 "events-agent".into(),
-                [AccessTokenScope::ReadEvents, AccessTokenScope::ReadCards].into(),
+                [
+                    AccessTokenScope::ReadEvents,
+                    AccessTokenScope::ReadCards,
+                    AccessTokenScope::CommandCards,
+                ]
+                .into(),
                 AccessTokenGrant {
                     card_ids: ["card-1".into()].into(),
+                    command_card_ids: ["card-command-1".into()].into(),
                     symbol_keys: ["binance:spot:BTCUSDT".into()].into(),
                 },
                 1,
@@ -427,6 +433,9 @@ mod tests {
         let identity = service.verify(&issued.token, 2).await.unwrap().unwrap();
         assert!(identity.grants.allows_card("card-1"));
         assert!(!identity.grants.allows_card("card-2"));
+        assert!(identity.grants.allows_command_card("card-command-1"));
+        assert!(!identity.grants.allows_command_card("card-1"));
+        assert!(identity.scopes.contains(&AccessTokenScope::CommandCards));
         assert!(identity.grants.allows_symbol("binance:spot:BTCUSDT"));
         assert!(!identity.grants.allows_symbol("BTCUSDT"));
         service.revoke(&identity.id).await.unwrap();

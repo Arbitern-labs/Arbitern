@@ -1,6 +1,6 @@
 # 項目狀態
 
-P3a 接入 Core v1 只讀事件流、按令牌授權的卡片與品種篩選、4096 筆進程內回放。卡片命令與 v1 凍結留待後續步驟。見 [Core API v1 事件流](./core-api-v1.md)。
+P3b 接入 Core v1 卡片狀態及 enable、disable、close、rebalance。SQLite 設定版本、24 小時命令回執及審計與控制台共用寫入邊界，命令授權獨立於讀取。P3a 的事件流保留按令牌授權的卡片及品種篩選和 4096 筆進程內回放。整合客戶端及 v1 凍結分別排在 P3c、P3d。見 [Core API v1](./core-api-v1.md)。
 
 工作臺按策略 ID 鎖定狀態更新和編輯保存，卡片、詳情、菜單和編輯窗口共用鎖。人工全平進行中暫停編輯保存，完成後可保存原草稿，策略保持暫停。
 
@@ -10,7 +10,7 @@ P2d 已接入部署清單、沙箱插件宿主、隔離儲存和經工作臺確�
 
 P2c 已接入 Core v0 BBO WebSocket 和 Registry 行情租約 owner。每令牌最多兩條連線、合計 64 個品種，按 200 ms 合併行情並在撤銷、逾時和慢讀時回收。既有五個只讀 REST 端點繼續直接使用 Store。見 [Core v0 行情 WebSocket](./control-api.md#core-v0-行情-websocket)。
 
-P2a 已實作只讀訪問令牌簽發、列表和撤銷。Workbench 和既有設定面板支援選擇並顯示 `read:catalog` 和 `read:markets`；控制路由拒絕 Bearer。SQLite 直接使用新建表定義。見[安全邊界](./security.md#只讀訪問令牌)。
+P2a 已實作只讀訪問令牌簽發、列表和撤銷。Workbench 和既有設定面板支援選擇並顯示 `read:catalog` 和 `read:markets`。控制路由拒絕 Bearer。SQLite 直接使用新建表定義。見[安全邊界](./security.md#訪問令牌)。
 
 進階機會 K 線移到右列（2026-11-24，dev）：按上游 Memory Gap Monitor 的三列佈局，單組頁改爲左列配對榜 + 相對組內強弱、中列偏離走勢 / 超閾值記錄 / 回歸時間 / 關係有效性（佔 2 份寬度）、右列兩腿 K 線；窄屏單列時偏離走勢排在 K 線前面。只調換位置與列寬，計算與交互未變。驗證：本地模擬後端下用 Playwright 在 1280×800 與 1680×950 檢查三列位置、頁面無滾動、無腳本錯誤。
 

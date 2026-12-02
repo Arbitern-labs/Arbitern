@@ -15,6 +15,8 @@ use super::{
     query_strategy_page, rewrite_attached_hedgings, serialize_control, storage_error,
     update_json_resource, validate_control_identity, validate_hedging_strategy,
 };
+use crate::card_commands::{self, require_update, revision};
+use arb_ports::card_commands::{CardCommand, CardCommandReceipt, CardCommandRequest};
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
@@ -431,29 +433,81 @@ impl ControlStatePort for SqlitePersistenceAdapter {
         .await
     }
 
+    async fn load_card_version(
+        &self,
+        id: &str,
+    ) -> Result<Option<(HedgingRecord, i64)>, ControlStateError> {
+        let id = id.to_owned();
+        self.with_control_connection(move |connection| {
+            let tx = connection.transaction().map_err(control_storage_error)?;
+            let result = load_hedging_record(&tx, &id)?
+                .map(|record| revision(&tx, &id).map(|version| (record, version)))
+                .transpose()?;
+            tx.commit().map_err(control_storage_error)?;
+            Ok(result)
+        })
+        .await
+    }
+
+    async fn card_command_receipt(
+        &self,
+        token_id: &str,
+        key: &str,
+        now_ms: i64,
+    ) -> Result<Option<CardCommandReceipt>, ControlStateError> {
+        let (token_id, key) = (token_id.to_owned(), key.to_owned());
+        self.with_control_connection(move |connection| {
+            card_commands::receipt(connection, &token_id, &key, now_ms)
+        })
+        .await
+    }
+
+    async fn accept_card_command(
+        &self,
+        request: CardCommandRequest,
+    ) -> Result<CardCommandReceipt, ControlStateError> {
+        self.with_control_connection(move |connection| card_commands::accept(connection, request))
+            .await
+    }
+
+    async fn finish_card_command(&self, command_id: &str) -> Result<(), ControlStateError> {
+        let command_id = command_id.to_owned();
+        self.with_control_connection(move |connection| {
+            let changed = connection.execute(
+                "UPDATE card_command_receipts SET pending = 0 WHERE command_id = ?1 AND pending = 1",
+                [command_id],
+            ).map_err(control_storage_error)?;
+            require_update(changed)
+        }).await
+    }
+
     async fn close_hedging(&self, id: &str) -> Result<StoredHedging, ControlStateError> {
         let id = id.to_owned();
         self.with_control_connection(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(control_storage_error)?;
-            let mut stored = load_stored_hedging(&transaction, &id)?
-                .ok_or_else(|| ControlStateError::NotFound(format!("hedging {id}")))?;
-            stored.hedging.quantity = rust_decimal::Decimal::ZERO;
-            stored.hedging.status = HedgingStatus::ReduceOnly;
-            stored.written_notional = None;
-            transaction.execute(
-                "UPDATE hedgings SET status = 'reduce-only', written_notional = NULL, payload_json = ?2 WHERE id = ?1",
-                params![id, serialize_control(&stored.hedging)?],
-            ).map_err(control_storage_error)?;
-            transaction.commit().map_err(control_storage_error)?;
+            let stored =
+                card_commands::change_status(&tx, &id, revision(&tx, &id)?, CardCommand::Close {})?;
+            tx.commit().map_err(control_storage_error)?;
             Ok(stored)
-        }).await
+        })
+        .await
     }
 
     async fn update_hedging(
         &self,
         update: HedgingUpdate,
         keyword: String,
+    ) -> Result<StoredHedging, ControlStateError> {
+        self.update_card_settings(update, keyword, None).await
+    }
+
+    async fn update_card_settings(
+        &self,
+        update: HedgingUpdate,
+        keyword: String,
+        expected_revision: Option<i64>,
     ) -> Result<StoredHedging, ControlStateError> {
         if !update.is_valid() || keyword.chars().any(char::is_whitespace) {
             return Err(ControlStateError::InvalidRequest(
@@ -466,6 +520,8 @@ impl ControlStatePort for SqlitePersistenceAdapter {
                 .map_err(control_storage_error)?;
             let mut stored = load_stored_hedging(&transaction, &update.id)?
                 .ok_or_else(|| ControlStateError::NotFound(format!("hedging {}", update.id)))?;
+            let revision =
+                expected_revision.map_or_else(|| revision(&transaction, &update.id), Ok)?;
             validate_hedging_strategy(&transaction, &update.strategy, &update.params)?;
             ensure_active_pair_available(
                 &transaction,
@@ -490,7 +546,8 @@ impl ControlStatePort for SqlitePersistenceAdapter {
                 .execute(
                     "UPDATE hedgings SET display_name = ?2, long_key = ?3, short_key = ?4,
                      keyword = ?5, status = ?6, strategy = ?7, written_notional = NULL,
-                     payload_json = ?8 WHERE id = ?1",
+                     payload_json = ?8, settings_revision = settings_revision + 1
+                     WHERE id = ?1 AND settings_revision = ?9",
                     params![
                         stored.hedging.id,
                         stored.display_name,
@@ -499,12 +556,14 @@ impl ControlStatePort for SqlitePersistenceAdapter {
                         stored.keyword,
                         hedging_status_text(stored.hedging.status),
                         stored.hedging.strategy,
-                        serialize_control(&stored.hedging)?
+                        serialize_control(&stored.hedging)?,
+                        revision,
                     ],
                 )
                 .map_err(control_constraint_or_storage(
                     "active hedging leg conflicts",
                 ))?;
+            require_update(changed)?;
             transaction
                 .execute(
                     "INSERT INTO hedging_execution_settings (hedging_id, payload_json)
@@ -513,12 +572,6 @@ impl ControlStatePort for SqlitePersistenceAdapter {
                     params![stored.hedging.id, serialize_control(&update.execution)?],
                 )
                 .map_err(control_storage_error)?;
-            if changed != 1 {
-                return Err(ControlStateError::NotFound(format!(
-                    "hedging {}",
-                    stored.hedging.id
-                )));
-            }
             transaction.commit().map_err(control_storage_error)?;
             Ok(stored)
         })
@@ -620,14 +673,15 @@ impl ControlStatePort for SqlitePersistenceAdapter {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(control_storage_error)?;
-            if let Some(mut record) = load_hedging_record(&transaction, &id)? {
-                record.state.hedging.status = HedgingStatus::Disabled;
-                transaction
-                    .execute(
-                        "UPDATE hedgings SET status = 'disabled', payload_json = ?2 WHERE id = ?1",
-                        params![id, serialize_control(&record.state.hedging)?],
-                    )
-                    .map_err(control_storage_error)?;
+            if let Some(stored) = load_stored_hedging(&transaction, &id)?
+                && stored.hedging.status != HedgingStatus::Disabled
+            {
+                card_commands::change_status(
+                    &transaction,
+                    &id,
+                    revision(&transaction, &id)?,
+                    CardCommand::Disable {},
+                )?;
             }
             transaction.commit().map_err(control_storage_error)
         })
@@ -674,7 +728,11 @@ impl ControlStatePort for SqlitePersistenceAdapter {
             if let Some(mut record) = load_hedging_record(&transaction, &id)?
                 && record.execution.card_options.adjustment.is_some_and(|value| value.at_ms == at_ms)
                 && record.apply_card_adjustment(at_ms.saturating_add(1)) {
-                transaction.execute("UPDATE hedgings SET payload_json = ?2 WHERE id = ?1", params![id, serialize_control(&record.state.hedging)?]).map_err(control_storage_error)?;
+                require_update(transaction.execute(
+                    "UPDATE hedgings SET payload_json = ?2, settings_revision = settings_revision + 1
+                     WHERE id = ?1 AND settings_revision = ?3",
+                    params![id, serialize_control(&record.state.hedging)?, revision(&transaction, &id)?],
+                ).map_err(control_storage_error)?)?;
                 transaction.execute("UPDATE hedging_execution_settings SET payload_json = ?2 WHERE hedging_id = ?1", params![id, serialize_control(&record.execution)?]).map_err(control_storage_error)?;
             }
             transaction.commit().map_err(control_storage_error)
@@ -806,13 +864,14 @@ impl ControlStatePort for SqlitePersistenceAdapter {
             stored.written_notional = Some(update.written_notional);
             let changed = transaction
                 .execute(
-                    "UPDATE hedgings SET written_notional = ?2, payload_json = ?3
-                     WHERE id = ?1 AND status = 'running' AND strategy = ?4",
+                    "UPDATE hedgings SET written_notional = ?2, payload_json = ?3, settings_revision = settings_revision + 1
+                     WHERE id = ?1 AND status = 'running' AND strategy = ?4 AND settings_revision = ?5",
                     params![
                         update.hedging,
                         update.written_notional.to_string(),
                         serialize_control(&stored.hedging)?,
                         update.expected_strategy,
+                        revision(&transaction, &update.hedging)?,
                     ],
                 )
                 .map_err(control_storage_error)?;
@@ -854,7 +913,7 @@ impl ControlStatePort for SqlitePersistenceAdapter {
             let Some(mut stored) = load_stored_hedging(&transaction, &reduction.hedging)? else {
                 return Ok(None);
             };
-            if !stored.hedging.status.is_active() {
+            if !stored.hedging.status.is_active() || stored.hedging.is_manual_close() {
                 return Ok(None);
             }
             let remaining = reduction
@@ -873,12 +932,13 @@ impl ControlStatePort for SqlitePersistenceAdapter {
             }
             let changed = transaction
                 .execute(
-                    "UPDATE hedgings SET status = ?2, written_notional = NULL, payload_json = ?3
-                     WHERE id = ?1 AND status IN ('running', 'reduce-only')",
+                    "UPDATE hedgings SET status = ?2, written_notional = NULL, payload_json = ?3, settings_revision = settings_revision + 1
+                     WHERE id = ?1 AND status IN ('running', 'reduce-only') AND settings_revision = ?4",
                     params![
                         stored.hedging.id,
                         hedging_status_text(stored.hedging.status),
-                        serialize_control(&stored.hedging)?
+                        serialize_control(&stored.hedging)?,
+                        revision(&transaction, &stored.hedging.id)?,
                     ],
                 )
                 .map_err(control_storage_error)?;

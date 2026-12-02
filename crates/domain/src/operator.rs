@@ -315,18 +315,28 @@ pub enum AccessTokenScope {
     ReadEvents,
     #[serde(rename = "read:cards")]
     ReadCards,
+    #[serde(rename = "cmd:cards")]
+    CommandCards,
 }
 
-/// Explicit resources an access-token identity may read in addition to its coarse scopes.
+/// Explicit resources an access-token identity may access in addition to its coarse scopes.
 ///
-/// Empty sets are intentionally deny-by-default for the corresponding resource family.  The
-/// key in `symbol_keys` is the complete `venue:market_type:instrument` identity, rather than a
-/// display symbol that could collide across products or venues.
+/// Empty sets are intentionally deny-by-default for the corresponding resource family. Read
+/// event card grants and command card grants are deliberately separate: observing a card event
+/// must never imply permission to mutate that card. The key in `symbol_keys` is the complete
+/// `venue:market_type:instrument` identity, rather than a display symbol that could collide
+/// across products or venues.
 #[derive(Debug, Clone, Eq, PartialEq, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccessTokenGrant {
     #[serde(default, rename = "cardIds")]
     pub card_ids: BTreeSet<String>,
+    #[serde(
+        default,
+        rename = "commandCardIds",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    pub command_card_ids: BTreeSet<String>,
     #[serde(default, rename = "symbolKeys")]
     pub symbol_keys: BTreeSet<String>,
 }
@@ -335,17 +345,23 @@ impl AccessTokenGrant {
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.card_ids.iter().all(|id| valid_id(id))
+            && self.command_card_ids.iter().all(|id| valid_id(id))
             && self.symbol_keys.iter().all(|key| valid_symbol_key(key))
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.card_ids.is_empty() && self.symbol_keys.is_empty()
+        self.card_ids.is_empty() && self.command_card_ids.is_empty() && self.symbol_keys.is_empty()
     }
 
     #[must_use]
     pub fn allows_card(&self, card_id: &str) -> bool {
         self.card_ids.contains(card_id)
+    }
+
+    #[must_use]
+    pub fn allows_command_card(&self, card_id: &str) -> bool {
+        self.command_card_ids.contains(card_id)
     }
 
     #[must_use]
@@ -535,21 +551,41 @@ mod tests {
     fn token_grants_require_full_symbol_keys_and_round_trip_wire_names() {
         let grants = AccessTokenGrant {
             card_ids: ["card-1".into()].into(),
+            command_card_ids: ["card-command-1".into()].into(),
             symbol_keys: ["binance:spot:BTCUSDT".into()].into(),
         };
         assert!(grants.is_valid());
         assert!(valid_symbol_key("hyperliquid:futures:market:SYMBOL"));
         assert!(!valid_symbol_key("unknown:spot:SYMBOL"));
         assert!(grants.allows_card("card-1"));
+        assert!(grants.allows_command_card("card-command-1"));
+        assert!(!grants.allows_command_card("card-1"));
         assert!(grants.allows_symbol("binance:spot:BTCUSDT"));
         assert!(!grants.allows_symbol("BTCUSDT"));
         assert_eq!(
             serde_json::to_value(grants).unwrap(),
             serde_json::json!({
                 "cardIds": ["card-1"],
+                "commandCardIds": ["card-command-1"],
                 "symbolKeys": ["binance:spot:BTCUSDT"]
             })
         );
+    }
+
+    #[test]
+    fn command_card_scope_round_trips_without_aliasing_read_card_scope() {
+        let scope = AccessTokenScope::CommandCards;
+        assert_eq!(serde_json::to_value(scope).unwrap(), "cmd:cards");
+        assert_eq!(
+            serde_json::from_value::<AccessTokenScope>(serde_json::json!("cmd:cards")).unwrap(),
+            scope
+        );
+
+        let read_grant = AccessTokenGrant {
+            card_ids: ["card-read".into()].into(),
+            ..AccessTokenGrant::default()
+        };
+        assert!(!read_grant.allows_command_card("card-read"));
     }
 
     #[test]

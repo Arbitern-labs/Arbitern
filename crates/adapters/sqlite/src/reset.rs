@@ -50,6 +50,7 @@ impl SqlitePersistenceAdapter {
                      DELETE FROM logs;
                      DELETE FROM sqlite_sequence WHERE name = 'ledger_events';
                      UPDATE hedgings SET status = 'disabled', written_notional = NULL,
+                       settings_revision = settings_revision + 1,
                        payload_json = json_set(payload_json, '$.status', 'disabled', '$.quantity', '0');",
                 )
                 .map_err(storage_error)?;

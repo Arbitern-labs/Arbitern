@@ -281,6 +281,7 @@ mod tests {
             "scopes": ["read:events", "read:cards"],
             "grants": {
                 "cardIds": ["card-a"],
+                "commandCardIds": ["card-command-a"],
                 "symbolKeys": ["binance:spot:BTCUSDT"]
             }
         }))
@@ -291,9 +292,26 @@ mod tests {
             vec!["card-a".to_owned()]
         );
         assert_eq!(
+            grants.command_card_ids.iter().cloned().collect::<Vec<_>>(),
+            vec!["card-command-a".to_owned()]
+        );
+        assert_eq!(
             grants.symbol_keys.iter().cloned().collect::<Vec<_>>(),
             vec!["binance:spot:BTCUSDT".to_owned()]
         );
         assert!(grants.is_valid());
+    }
+
+    #[test]
+    fn token_issuance_accepts_command_scope_and_keeps_command_grants_separate() {
+        let request = from_value::<IssueAccessTokenRequest>(json!({
+            "alias": "command-agent",
+            "scopes": ["cmd:cards"],
+            "grants": {"commandCardIds": ["card-a"]}
+        }))
+        .unwrap();
+        assert!(request.scopes.contains(&AccessTokenScope::CommandCards));
+        assert!(request.grants.allows_command_card("card-a"));
+        assert!(!request.grants.allows_card("card-a"));
     }
 }

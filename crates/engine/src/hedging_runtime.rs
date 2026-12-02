@@ -50,6 +50,7 @@ use std::{
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+pub mod card_commands;
 mod diagnostics;
 mod persistent_gate;
 use crate::{
@@ -425,7 +426,8 @@ impl HedgingRuntime {
     }
 
     pub async fn join(&self) {
-        let _lifecycle = self.lifecycle.lock().await;
+        self.reset_paused.store(true, Ordering::Release);
+        let lifecycle = self.lifecycle.lock().await;
         // 先在锁内取走句柄，再在锁外等待，避免关闭慢任务阻塞并发 stop/sync。
         let tasks = self
             .tasks
@@ -438,6 +440,9 @@ impl HedgingRuntime {
             running.cancel.cancel();
             let _ = running.task.await;
         }
+        // Commands take the settings lock before syncing. Release the lifecycle lock
+        // before joining the scanner and flushing settings; pause prevents new workers.
+        drop(lifecycle);
         self.repairs.join().await;
         if let Err(error) = self.repairs.persist_card_state().await {
             tracing::warn!(target: "arb_engine::hedging_runtime", %error, "card cache flush failed during shutdown");
@@ -534,47 +539,6 @@ impl HedgingRuntime {
             "close_ladder": card.close_ladder.as_ref().map(|tier| serde_json::json!({"index": tier.index, "threshold": tier.threshold.map(|t| t.normalize().to_string()), "unexecutable": tier.unexecutable})),
             "pending": pending.iter().map(|order| serde_json::json!({"client_order_id": order.order.client_order_id.as_str(), "attempts": order.attempts, "age_ms": order.started_at.elapsed().as_millis()})).collect::<Vec<_>>(),
         })
-    }
-
-    /// 为卡片登记一次显式再平衡。
-    ///
-    /// # Errors
-    /// 卡片不可用、比值无效或差额不足时返回错误。
-    pub async fn request_rebalance(
-        &self,
-        id: &str,
-        mode: arb_domain::CardRebalanceMode,
-    ) -> Result<()> {
-        let record = self
-            .current_record(id)
-            .await
-            .ok_or_else(|| anyhow!("card worker is unavailable"))?;
-        let h = &record.state.hedging;
-        let a = self
-            .accounts
-            .strategy_positions
-            .position(id, &h.long, arb_domain::EpisodeLeg::Long)
-            .await;
-        let b = self
-            .accounts
-            .strategy_positions
-            .position(id, &h.short, arb_domain::EpisodeLeg::Short)
-            .await;
-        let difference = if arb_domain::is_ratio_strategy(&h.strategy) {
-            let ratio = FuturesRatioConfig::from_params(&h.params)
-                .ok_or_else(|| anyhow!("invalid ratio"))?
-                .position_value_ratio;
-            a.quantity * a.entry_price.unwrap_or_default()
-                - ratio * b.quantity * b.entry_price.unwrap_or_default()
-        } else {
-            (a.quantity - b.quantity / h.scale)
-                * a.entry_price.or(b.entry_price).unwrap_or_default()
-        };
-        if difference.abs() < Decimal::new(99, 1) {
-            return Err(anyhow!("再平衡差额不足 9.9"));
-        }
-        self.runtime_hedgings.card(id).await.lock().await.rebalance = Some(mode);
-        Ok(())
     }
 
     /// Records one manual open; the next two-leg Tick opens one minimum batch at its BBO.

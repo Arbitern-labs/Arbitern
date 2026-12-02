@@ -12,6 +12,16 @@ pub(super) fn map_control_state_error(error: ControlStateError) -> ApiError {
     // Port 错误在 API 层做稳定分类：调用方输入/冲突/不存在分别映射 4xx，存储损坏统一
     // 隐藏内部细节并记录为 500，避免把 SQLite schema 或密文内容返回给浏览器。
     match error {
+        ControlStateError::StaleCardSettings => ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "stale_card_settings",
+            "卡片設定已變更。",
+        ),
+        ControlStateError::CardClosing => ApiError::conflict("card_closing", "卡片正在顯式平倉。"),
+        ControlStateError::CardCommandKeyExists => {
+            ApiError::conflict("idempotency_key_reused", "此命令鍵已存在。")
+        }
+
         ControlStateError::InvalidRequest(message) => {
             ApiError::bad_request("invalid_control_state", &message)
                 .with_details(json!({"reason": message}))

@@ -6,6 +6,7 @@ mod account;
 mod account_pipeline;
 pub mod account_repository;
 mod auth;
+pub mod card_commands;
 mod catalog;
 mod control_state;
 mod episode_state;

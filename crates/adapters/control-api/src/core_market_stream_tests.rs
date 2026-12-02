@@ -496,6 +496,7 @@ async fn events_authorize_exact_subjects_and_filter_replay_and_live() {
     let grants = AccessTokenGrant {
         card_ids: ["card-a".to_owned()].into(),
         symbol_keys: ["binance:spot:BTCUSDT".to_owned()].into(),
+        ..Default::default()
     };
     let token = fixture
         .issue_events(

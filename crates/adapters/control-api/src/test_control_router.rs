@@ -184,15 +184,16 @@ impl TradingResetControl for UnusedPorts {
     }
 
     async fn lock_mutations(&self) -> MutexGuard<'_, ()> {
-        unreachable!()
+        static MUTATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        MUTATIONS.lock().await
     }
 
     async fn active(&self) -> bool {
-        unreachable!()
+        false
     }
 
     async fn incomplete(&self) -> bool {
-        unreachable!()
+        false
     }
 }
 
@@ -447,9 +448,9 @@ pub(super) fn build(
     tick_store: Arc<TickStore>,
     market_store: Arc<MarketStore>,
     subscriptions: Arc<dyn SubscriptionCoordinator>,
-    access_tokens: Arc<AccessTokenService>,
+    control: (Arc<AccessTokenService>, Arc<dyn ControlStatePort>),
 ) -> (Router, AccountRuntimeSystem) {
-    let control_state = crate::test_support::control_state();
+    let (access_tokens, control_state) = control;
     let ports = Arc::new(UnusedPorts);
     let shutdown = CancellationToken::new();
     let market_changes = Arc::new(MarketChangeHub::new());

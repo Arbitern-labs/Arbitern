@@ -2,6 +2,7 @@
 //! 输入是数据库无关的领域读写请求，输出持久记录与查询投影；业务策略、交易所协议和运行时调度不在本模块。
 
 mod access_token;
+mod card_commands;
 mod control;
 mod episode;
 mod ledger;
@@ -1646,17 +1647,21 @@ fn rewrite_attached_hedgings(
     clear_params: bool,
 ) -> Result<(), ControlStateError> {
     let mut statement = connection
-        .prepare("SELECT id, payload_json FROM hedgings WHERE strategy = ?1")
+        .prepare("SELECT id, payload_json, settings_revision FROM hedgings WHERE strategy = ?1")
         .map_err(control_storage_error)?;
     let rows = statement
         .query_map(params![strategy_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
         })
         .map_err(control_storage_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(control_storage_error)?;
     drop(statement);
-    for (id, payload) in rows {
+    for (id, payload, revision) in rows {
         let mut hedging = deserialize_control::<Hedging>(&payload, "hedging")?;
         if let Some(replacement) = replacement {
             replacement.clone_into(&mut hedging.strategy);
@@ -1664,12 +1669,12 @@ fn rewrite_attached_hedgings(
         if clear_params {
             hedging.params.clear();
         }
-        connection
+        card_commands::require_update(connection
             .execute(
-                "UPDATE hedgings SET strategy = ?2, payload_json = ?3 WHERE id = ?1",
-                params![id, hedging.strategy, serialize_control(&hedging)?],
+                "UPDATE hedgings SET strategy = ?2, payload_json = ?3, settings_revision = settings_revision + 1 WHERE id = ?1 AND settings_revision = ?4",
+                params![id, hedging.strategy, serialize_control(&hedging)?, revision],
             )
-            .map_err(control_storage_error)?;
+            .map_err(control_storage_error)?)?;
     }
     Ok(())
 }
@@ -2633,6 +2638,216 @@ mod tests {
             [arb_domain::AccessTokenScope::ReadMarkets].into()
         );
         assert!(token.grants.is_empty());
+    }
+
+    #[tokio::test]
+    async fn card_command_close_is_atomic_across_concurrent_keys_and_reopen() {
+        use arb_ports::card_commands::{CardCommand, CardCommandRequest};
+        let database = TestDatabase::new();
+        let adapter = database.adapter();
+        let mut record = hedging_record("command-close", HedgingStatus::Running);
+        record.state.hedging.quantity = Decimal::TWO;
+        adapter.insert_hedging(record).await.unwrap();
+        let request = CardCommandRequest {
+            token_id: "token".into(),
+            key: "same-key".into(),
+            fingerprint: "fingerprint".into(),
+            command_id: "first".into(),
+            card_id: "command-close".into(),
+            action: CardCommand::Close {},
+            expected_revision: 0,
+            now_ms: 1,
+        };
+        let (first, concurrent) = tokio::join!(
+            adapter.accept_card_command(request.clone()),
+            adapter.accept_card_command(CardCommandRequest {
+                command_id: "second".into(),
+                ..request.clone()
+            }),
+        );
+        let receipt = match (first, concurrent) {
+            (Ok(receipt), Err(ControlStateError::CardCommandKeyExists))
+            | (Err(ControlStateError::CardCommandKeyExists), Ok(receipt)) => receipt,
+            results => panic!("expected one accepted command, got {results:?}"),
+        };
+        assert_eq!(receipt.revision, 1);
+        assert!(!receipt.pending);
+
+        let reopened = database.adapter();
+        let replay = reopened
+            .card_command_receipt("token", "same-key", 2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.command_id, receipt.command_id);
+        assert_eq!(replay.fingerprint, request.fingerprint);
+        let (closed, revision) = reopened
+            .load_card_version("command-close")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(revision, 1);
+        assert!(closed.state.hedging.is_manual_close());
+        assert!(matches!(
+            reopened
+                .accept_card_command(CardCommandRequest {
+                    key: "rebalance".into(),
+                    command_id: "rebalance".into(),
+                    expected_revision: revision,
+                    action: CardCommand::Rebalance {
+                        mode: arb_domain::CardRebalanceMode::Fill
+                    },
+                    ..request
+                })
+                .await,
+            Err(ControlStateError::CardClosing)
+        ));
+        let connection = Connection::open(&database.path).unwrap();
+        let audits: i64 = connection
+            .query_row("SELECT count(*) FROM card_command_audit", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(audits, 1);
+    }
+
+    #[tokio::test]
+    async fn card_command_and_console_edit_compete_on_the_same_revision() {
+        use arb_ports::card_commands::{CardCommand, CardCommandRequest};
+        let database = TestDatabase::new();
+        let adapter = database.adapter();
+        let record = hedging_record("competing-settings", HedgingStatus::Running);
+        adapter.insert_hedging(record.clone()).await.unwrap();
+        let stored = record.state;
+        let hedging = stored.hedging;
+        let update = HedgingUpdate {
+            id: hedging.id.clone(),
+            display_name: stored.display_name,
+            long: hedging.long,
+            short: hedging.short,
+            scale: hedging.scale,
+            quantity: Decimal::TWO,
+            status: hedging.status,
+            strategy: hedging.strategy,
+            params: hedging.params,
+            position_ladder: hedging.position_ladder,
+            execution: record.execution,
+        };
+        let (console, command) = tokio::join!(
+            adapter.update_card_settings(update, stored.keyword, Some(0)),
+            adapter.accept_card_command(CardCommandRequest {
+                token_id: "token".into(),
+                key: "close".into(),
+                fingerprint: "canonical".into(),
+                command_id: "close".into(),
+                card_id: hedging.id.clone(),
+                action: CardCommand::Close {},
+                expected_revision: 0,
+                now_ms: 2,
+            })
+        );
+        let (saved, revision) = adapter
+            .load_card_version(&hedging.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(revision, 1);
+        match (console, command) {
+            (Ok(_), Err(ControlStateError::StaleCardSettings)) => {
+                assert_eq!(saved.state.hedging.quantity, Decimal::TWO);
+                assert!(
+                    adapter
+                        .card_command_receipt("token", "close", 2)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            (Err(ControlStateError::StaleCardSettings), Ok(_)) => {
+                assert!(saved.state.hedging.is_manual_close());
+            }
+            results => panic!("expected one settings writer, got {results:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn card_command_rebalance_reservation_survives_reopen_and_expires() {
+        use arb_ports::card_commands::{
+            CARD_COMMAND_RETENTION_MS, CardCommand, CardCommandRequest,
+        };
+        let database = TestDatabase::new();
+        let adapter = database.adapter();
+        adapter
+            .insert_hedging(hedging_record("rebalance", HedgingStatus::Running))
+            .await
+            .unwrap();
+        adapter.pause_card("rebalance").await.unwrap();
+        let request = CardCommandRequest {
+            token_id: "token".into(),
+            key: "key".into(),
+            fingerprint: "canonical".into(),
+            command_id: "rebalance-first".into(),
+            card_id: "rebalance".into(),
+            action: CardCommand::Rebalance {
+                mode: arb_domain::CardRebalanceMode::Reduce,
+            },
+            expected_revision: 0,
+            now_ms: 2,
+        };
+        assert!(matches!(
+            adapter.accept_card_command(request.clone()).await,
+            Err(ControlStateError::StaleCardSettings)
+        ));
+        let request = CardCommandRequest {
+            expected_revision: 1,
+            ..request
+        };
+        let receipt = adapter.accept_card_command(request.clone()).await.unwrap();
+        assert!(receipt.pending);
+        let reopened = database.adapter();
+        assert!(
+            reopened
+                .card_command_receipt("token", "key", 3)
+                .await
+                .unwrap()
+                .unwrap()
+                .pending
+        );
+        assert!(
+            reopened
+                .card_command_receipt("other-token", "key", 3)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reopened
+                .card_command_receipt("token", "key", 2 + CARD_COMMAND_RETENTION_MS)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let replacement = reopened
+            .accept_card_command(CardCommandRequest {
+                expected_revision: 2,
+                now_ms: 2 + CARD_COMMAND_RETENTION_MS,
+                command_id: "rebalance-second".into(),
+                ..request
+            })
+            .await
+            .unwrap();
+        reopened
+            .finish_card_command(&replacement.command_id)
+            .await
+            .unwrap();
+        assert!(
+            !reopened
+                .card_command_receipt("token", "key", 3 + CARD_COMMAND_RETENTION_MS)
+                .await
+                .unwrap()
+                .unwrap()
+                .pending
+        );
     }
 
     #[tokio::test]
@@ -5664,6 +5879,7 @@ mod tests {
             .into(),
             grants: arb_domain::AccessTokenGrant {
                 card_ids: ["card-one".into()].into(),
+                command_card_ids: ["card-command-one".into()].into(),
                 symbol_keys: ["binance:spot:BTCUSDT".into()].into(),
             },
             created_at_ns: 1_000,
@@ -5695,6 +5911,8 @@ mod tests {
         assert_eq!(listed[0].alias, "renamed-agent");
         assert_eq!(listed[0].scopes, token.scopes);
         assert_eq!(listed[0].grants, token.grants);
+        assert!(listed[0].grants.allows_command_card("card-command-one"));
+        assert!(!listed[0].grants.allows_command_card("card-one"));
         assert_eq!(listed[0].last_used_at_ns, Some(61_000_000_000));
 
         adapter.revoke_access_token(&token.id).await.unwrap();
