@@ -293,18 +293,17 @@ impl Application {
         // 状态巡检只读 Store 并发送通知，先于行情与控制面停止。
         self.control.instrument_status.join().await;
 
-        // 先停动态配置，再停止行情管线，避免停机期间又提交新的订阅命令。
+        // 等待所有行情 owner 停止写入。控制 API 同时 join 行情流并释放连接租约。
         self.dynamic_config.join().await;
-        self.pipelines.shutdown_all().await?;
-
-        // 目录与明确币对 owner 协调依赖行情/Store，随后停止；再等待策略和对外 API。
         self.catalog_runtime.join().await;
         self.cross_ex_routing.join().await;
         self.watched_scope_runtime.join().await;
+        let control_api_result = self.control.api.join().await;
+        self.pipelines.shutdown_all().await?;
+        control_api_result?;
         if let Some(pair_strategy) = self.pair_strategy {
             pair_strategy.join().await?;
         }
-        self.control.api.join().await?;
         self.control.reset_cleanup.join().await?;
         self.control.hedging.join().await;
         self.control.spread_history.join().await;

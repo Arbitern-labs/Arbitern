@@ -4,6 +4,9 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+paper-bench = []
+
 [dependencies]
 anyhow.workspace = true
 arb-domain.workspace = true

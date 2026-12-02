@@ -32,8 +32,8 @@ Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴�
 的身份映射，每條 CrossEx 行情管線從共享路由表獲得自己的掃描集合接收端。
 
 Apps 按 `PipelineSpec` 構造產品、啓停 Producer 並持有 join 句柄。Engine 訂閱 Registry 合併
-配置與 watched owner，先更新 Store 准入，再經 `MarketPipelineControl` 提交完整目標訂閱。
-Engine 目錄 Worker 經 `SubscriptionCoordinator` 替換 watched 範圍，經 `DerivedMarketRouter`
+配置、watched 與活躍行情租約的並集，先更新 Store 准入，再經 `MarketPipelineControl` 提交每條路由的完整目標訂閱。
+控制 API 的行情背景會話經 `SubscriptionCoordinator` 替換或釋放單連線 BBO 租約，從 TickStore 複製快照並在鎖外編碼和發送。Engine 目錄 Worker 經同一 Port 替換 watched 範圍，經 `DerivedMarketRouter`
 按目錄版本更新派生映射。Engine Consumer 對每幀同步查表，先提交並發佈原生幀，再按查表
 結果順序提交並發佈派生幀。取消時關閉接收端並排空已提交幀。
 

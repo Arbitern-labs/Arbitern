@@ -160,7 +160,7 @@ null
 3. 將新舊 `HashSet<Subscription>` 按 Venue/MarketType 比較；新增路由通過 `PipelineSpec` 工廠和統一 `start_pipeline` 啓動，已有路由發送完整 `SetDesiredSubscriptions { subscriptions }`。
 4. Adapter 繼續負責計算訂閱/退訂差集，配置層不直接操作 WebSocket。
 5. 讀取到半寫入、非法或不支持的配置時，保留上一份有效訂閱並報告錯誤，不先退訂。
-6. 接受新配置時，用 `configured ∪ watched` 派生完整 active market 集合，同時 reconcile TickStore、MarketStore 與 MarketChangeHub；被退訂市場立即清除、舊 Watch 關閉，遲到幀/響應不得重新寫入。新增市場重新進入預熱，具體見 [共享 Store 數據契約](./store-contracts.md)。
+6. 接受新配置時，用 `configured ∪ watched ∪ active_leases` 派生完整 active market 集合，同時 reconcile TickStore、MarketStore 與 MarketChangeHub；被退訂市場立即清除、舊 Watch 關閉，遲到幀/響應不得重新寫入。新增市場重新進入預熱，具體見 [共享 Store 數據契約](./store-contracts.md)。
 7. 靜態配置和 1 秒 watched owner 都消失後，對應 Adapter 收到空 desired 與 Shutdown，並等待其 Producer/Consumer 排空退出。賬戶與 Episode 不啓動公共行情；Adapter 不運行全市場行情輪詢。
 8. 22 個 `PipelineSpec` 表示應用支持的路由工廠，不表示 22 條任務常駐。默認配置激活 0 條實時路由；後續修改 `markets.json` 或在控制面創建有效 owner 時才按需啓動。
 9. 固定監控 Worker 不動態重建；只有 `strategy.json` 爲對象時，候選市場配置刪除任一固定腿纔會被拒絕並保留舊快照。

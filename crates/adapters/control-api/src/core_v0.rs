@@ -28,7 +28,7 @@ pub(super) struct CoreReadState {
     catalog: Arc<PairCatalogStore>,
     market_store: Arc<MarketStore>,
     ticks: Arc<TickStore>,
-    tokens: Arc<AccessTokenService>,
+    pub(super) tokens: Arc<AccessTokenService>,
 }
 
 impl From<&ControlApiState> for CoreReadState {
@@ -190,14 +190,22 @@ async fn symbols(
 ) -> Result<Vec<PairCatalogEntry>, ApiError> {
     let pairs = raw_query_pairs(raw);
     reject_unknown_query_fields(&pairs, &["symbol"])?;
-    if !(1..=64).contains(&pairs.len()) {
+    let identities: Vec<_> = pairs.into_iter().map(|(_, symbol)| symbol).collect();
+    resolve_symbols(state, &identities, false).await
+}
+
+pub(super) async fn resolve_symbols(
+    state: &CoreReadState,
+    symbols: &[String],
+    allow_empty: bool,
+) -> Result<Vec<PairCatalogEntry>, ApiError> {
+    if symbols.len() > 64 || (!allow_empty && symbols.is_empty()) {
         return Err(ApiError::bad_request(
             "invalid_query",
             "需提供 1 到 64 個 symbol。",
         ));
     }
-    let mut identities = Vec::with_capacity(pairs.len());
-    for (_, symbol) in pairs {
+    for symbol in symbols {
         let invalid = || {
             ApiError::bad_request(
                 "invalid_symbol",
@@ -218,11 +226,10 @@ async fn symbols(
         if instrument.chars().any(char::is_control) {
             return Err(invalid());
         }
-        identities.push(symbol);
     }
     state
         .catalog
-        .resolve_identities(&identities)
+        .resolve_identities(symbols)
         .await
         .ok_or_else(|| {
             ApiError::new(
@@ -233,7 +240,7 @@ async fn symbols(
         })
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Availability {
     Available,
@@ -243,8 +250,8 @@ enum Availability {
     Stale,
 }
 
-#[derive(Serialize)]
-struct MarketRow<T> {
+#[derive(PartialEq, Serialize)]
+pub(super) struct MarketRow<T> {
     symbol: String,
     status: Availability,
     data: Option<T>,
@@ -330,8 +337,8 @@ async fn funding(
     Ok(Json(Batch { items }))
 }
 
-#[derive(Serialize)]
-struct Bbo {
+#[derive(PartialEq, Serialize)]
+pub(super) struct Bbo {
     #[serde(with = "rust_decimal::serde::str")]
     bid_price: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
@@ -350,11 +357,20 @@ async fn snapshot(
     RawQuery(raw): RawQuery,
 ) -> Result<Json<Batch<Bbo>>, ApiError> {
     let entries = symbols(&state, raw.as_deref()).await?;
+    Ok(Json(Batch {
+        items: bbo_rows(&state, &entries).await?,
+    }))
+}
+
+pub(super) async fn bbo_rows(
+    state: &CoreReadState,
+    entries: &[PairCatalogEntry],
+) -> Result<Vec<MarketRow<Bbo>>, ApiError> {
     let ids: Vec<_> = entries.iter().map(PairCatalogEntry::pair_id).collect();
     let quotes = state.ticks.latest_bbos(&ids).await;
     let now_ns = unix_timestamp_ns().map_err(ApiError::internal)?;
     let items = entries
-        .into_iter()
+        .iter()
         .zip(quotes)
         .map(|(entry, quote)| {
             let status = match quote {
@@ -378,7 +394,7 @@ async fn snapshot(
             }
         })
         .collect();
-    Ok(Json(Batch { items }))
+    Ok(items)
 }
 
 #[cfg(test)]

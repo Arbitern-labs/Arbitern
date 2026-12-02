@@ -21,6 +21,20 @@
 
 查詢直接使用 Core 的公開目錄、參考資料和行情內存快照，訂閱集合在請求前後保持一致。未訂閱品種可出現在目錄中，其行情及規格是否可讀取決於 Store 目前是否已有資料。
 
+## Core v0 行情 WebSocket
+
+`GET /api/core/v0/markets/stream` 以 `Authorization: Bearer <token>` 升級，要求 `read:markets`。同一令牌最多兩條連線，超出回傳 HTTP 429。兩條連線合計最多 64 個品種名額。同一品種在不同連線分別計入名額，在同一連線內去重。
+
+| 客戶端 JSON | 行爲 |
+|---|---|
+| `{"type":"subscribe","symbols":["okx:swap:BTC-USDT-SWAP"]}` | 按公開目錄整批校驗並原子替換連線的 BBO 品種。首次成功建立租約。空集合立即釋放品種，連線可以繼續使用。 |
+| `{"type":"renew","lease_id":1}` | 驗證當前租約和令牌資格，續期 30 秒，回傳 `{"type":"renewed","lease_id":1}`。建議每 10 秒續期。 |
+| `{"type":"resync"}` | 在當前租約重取完整快照。 |
+
+首次訂閱、替換與重同步回傳 `{type:"snapshot",lease_id,epoch,seq:0,items}`。每次快照增加 `epoch`，每批增量回傳 `{type:"delta",epoch,seq,items}` 並將同一 epoch 的 `seq` 加一。新快照取代當前視圖。遇到跳號時發送 `resync`，重連後重新發送 `subscribe` 並以新連線上的快照建立視圖。每 200 ms 合併各品種最新的完整 BBO，只有內容或可用狀態變化才進入增量。每列的 `symbol`、`status` 和 `data` 沿用 REST 快照格式。
+
+請求錯誤回傳 `{type:"error",code}`。`symbol_quota`、`unknown_symbol` 或 `subscription_unavailable` 保留上一份租約品種。未首次訂閱的連線最多保留 30 秒。首訂後按最後一次續租計算 TTL，替換和重同步沿用當前期限。每連線最多排隊兩個輸出幀，另有最多一個寫入中的幀。佇列滿、寫入超過 2 秒、斷線、TTL 到期、令牌撤銷或服務停機均關閉流並釋放租約。暫時無法移除物理訂閱時，背景重試，連線名額立即歸還。
+
 ## 全賬戶開發清理
 
 - `GET /api/v1/trading-reset`：返回 `phase`（`idle/running/failed/restarting/completed`）、`message` 和逐產品 `results[{account,market,message,succeeded}]`。不返回賬戶憑據。
@@ -213,7 +227,7 @@ PWA 每 5 秒只讀本機樣本，標題僅爲“延遲”，列表只顯示有�
 - `GET /api/v1/opportunity-feed` 是 PWA 機會頁的上游推送讀取端點：`arb-engine` 只讀拉取由 Apps 注入 `arb-control-api` 的機會源 `/api/opportunities`（價差榜與資金費差榜各前 100 行，帶 `maxAgeMs=30000` 只取兩腿盤口 30 秒內更新的組合，低於成交額門檻而停採的市場不推送），按 `marketId` 去重拆成單腿，並按上游每腿的資產身份 `identity` 分組（缺失時回退 `asset`；同名不同資產如 `CAT` 迷因幣與 Caterpillar 股票分成兩組，`base` 都顯示爲 `CAT`，不會互相組合），只保留本系統支持的永續產品（如 MEXC 被丟棄），每條永續腿的資金費優先取上游 `pairFunding[行id].long/short` 中狀態爲 `current` 或 `disconnected`（斷開時保留的最後觀測）的數據（價差榜行內 `funding` 只在兩腿都有效時才非空），否則回退行內比較字段，等待結算的過期費率顯示爲無資金費；資金費榜失敗時只少了該榜的行；上游不可用時 502。返回 `{ source, coins: [{ base, observed_at, legs: [...] }] }`，每條腿爲 `RegisteredMarketView` 身份字段加 `bid`、`ask`、`price_unit`、`volume_24h_quote`、`funding_rate`、`funding_interval_hours`（類型見 `web/control-ui/src/api/contracts.ts` 的 `OpportunityFeed`）。PWA 每秒輪詢；仍保留對舊服務 404 的兼容處理，顯示“機會源未接入”並改爲每分鐘重試。該數據只用於挑選，加入自選仍走 `POST /api/v1/opportunities`，不進入交易熱路徑。
 - 機會源上游的 `bid/ask` 已按 `priceMultiplier` 換算爲單個標的，`comparisonBid/comparisonAsk` 再統一爲 USDT。本端點直接用後者作爲展示 `bid/ask`，`price_unit` 固定爲 1，不再乘除倍率；缺少比較價的腿不回退到原生報價。原生 `venue/market_type/instrument/quote_asset` 保留，數量倍率單獨放在 `group.divider`，用於加入前提示。表格的“中位價差”繼續按兩腿比較價的中間價計算對稱百分比，與上游 `spreadBps` 的買賣盤口可成交價差口徑不同。
 - `POST /api/v1/opportunity-query` 是保留的純讀兼容能力。目錄只提供候選分組元數據，服務端只對 TickStore 中當前明確訂閱且仍新鮮的組合求值；查詢本身不啓動行情，也不把完整目錄提升成監控範圍。當前 PWA 不調用該端點，也不把派生候選混入監控欄；監控欄只顯示用戶手動創建或配置恢復的 Worker 投影。
-- `DELETE /api/v1/opportunities/{id}` 僅刪除監控，不接受舊兼容策略 ID，也不產生訂單。刪除會先在 SQLite 寫入 tombstone，再取消該定義的 Worker/Projection task 併發送 `opportunity_removed`；如果 `strategy.json` 配置了啓動固定監控，它同樣會被持久停用，進程重啓後不會復活。後臺按完整 owner 集合協調 `SubscriptionRegistry`；最後一個 configured/watched owner 消失後，對應 BBO 會退訂，空閒物理管線會停止並等待 Producer/Consumer 排空。
+- `DELETE /api/v1/opportunities/{id}` 僅刪除監控，不接受舊兼容策略 ID，也不產生訂單。刪除會先在 SQLite 寫入 tombstone，再取消該定義的 Worker/Projection task 併發送 `opportunity_removed`；如果 `strategy.json` 配置了啓動固定監控，它同樣會被持久停用，進程重啓後不會復活。後臺按完整 owner 集合協調 `SubscriptionRegistry`；最後一個 configured、watched 或租約 owner 消失後，對應 BBO 會退訂，空閒物理管線會停止並等待 Producer/Consumer 排空。
 - 新建請求只接受 `kind: opportunity`；服務端自動生成 `monitor-N`，界面不要求用戶命名。舊 `kind: strategy`、`target_position`、entry/exit threshold 和逐腿 slippage 只爲兼容讀取舊存儲 DTO 保留，啓動時會持久 tombstone，不能恢復或創建第三套交易策略。
 - 純監控不生成訂單。普通 Hedging 使用 `spread-threshold-position`，攜帶不可變身份對應的 A/B 交易腿、逐腿 `max_position_notional`、開平閾值、交易模式、逐腿參考金額塊和可選 `position_ladder`；API 保留兼容名稱字段，PWA 按實際幣對自動命名；名稱不改變賬本歸屬。金額必須爲正，兩腿使用相同計價幣，或同爲 USD 穩定幣（USDT/USDC/USD/FDUSD/USD1）：開平信號按實時匯率換算，金額與賬本仍按各腿原幣名義值（見[策略消費合同](./strategy-consumption.md)）；數量按 SF/FF/FS/SS 各自規則和共同步長計算，不再對總預算各分 50%。每個新動作重新滿足當前盤口信號；最大倉位只限制開倉，不鎖存整輪平倉目標。價差在 UI 默認按百分比填寫，API 使用 bps（1%=100bps）；開倉使用 A 賣一/B 買一，平倉使用 A 買一/B 賣一。閾值允許正、零、負值，平倉低於開倉；具體數量、AB、風險和 pending 語義見[策略消費合同](./strategy-consumption.md)。
 - 動態監控不寫回 `strategy.json`，而是通過 `ControlStatePort` 持久化；進程重啓時只恢復未刪除監控 Worker。恢復以定義中保存的 `venue + market_type + instrument` identity 爲準；PairCatalog 緩存爲空或漏項時使用最小 identity 繼續恢復 BBO watch，Worker 等待實時行情，不把目錄缺失升級成啓動錯誤。`strategy.json = null` 時沒有啓動固定監控或對應 Projection task；已刪除 ID 保留 tombstone，阻止舊定義復活並避免 ID 被重用。
@@ -360,7 +374,7 @@ PWA 的策略卡片和詳情通過“交易輪次”複用 `/episodes?hedging=�
 1. 已完成：純監控 `ControlProjection`、health/bootstrap/WebSocket、同源 PWA、arbitern Formula 資源/Hedging/Threshold Monitor、事實/Episode/Adjustment 查詢、通知/訪問令牌，以及邏輯賬戶增改刪和 20 個賬戶產品的發現、Supervisor/Mirror、prepare/place/query/cancel/history；配對碼與瀏覽器會話已從 PWA 和服務端刪除。
 2. 已完成：結構化日誌六級篩選、複合遊標和 3 天保留；Episode 的實時投影、Open funding 回填、Settling 後兩腿權威歷史補拉、原子全量重算與 Closed 終態。
 3. Hedging 綁定精確賬戶產品，由行情 Watch 執行當前信號批准的腿；兩腿 prepare/place 獨立。333ms 後臺只查詢原單或執行顯式只減倉，不按倉位差補普通批次。持倉視圖讀取 AccountMirror。
-4. 已完成：市場配置 last-known-good 熱重載、控制 API 當前配置快照，以及 configured/watched owner 全量協調與空閒管線停止。
+4. 已完成：市場配置 last-known-good 熱重載、控制 API 當前配置快照，以及 configured、watched 與租約 owner 全量協調與空閒管線停止。
 5. 尚未實現：arbitern handler 沒有直接證據的全量導入/導出。
 6. 尚未實現：組織級總敞口、跨策略限額和部署級熔斷/SLO；真實交易仍必須依賴有效憑據、權限、餘額、地區網絡與交易所當前可用性。
 

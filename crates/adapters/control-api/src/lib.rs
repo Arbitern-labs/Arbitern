@@ -216,6 +216,7 @@ use accounts_api::{
 #[path = "control_api_auth.rs"]
 mod auth_api;
 pub mod core_bearer;
+mod core_market_stream;
 mod core_v0;
 pub use auth_api::control_bind_address;
 #[cfg(test)]
@@ -374,19 +375,20 @@ pub struct ControlApiDependencies {
 }
 
 impl RunningControlApi {
-    /// Waits for the fixed projection, HTTP server and dynamic monitor tasks.
+    /// Waits for the fixed projection, HTTP server and market streams, then dynamic monitor tasks.
     ///
     /// # Errors
     /// Returns an error if the fixed projection panics or the HTTP server fails.
     pub async fn join(self) -> Result<()> {
-        if let Some(projection_task) = self.projection_task {
-            projection_task.await.context("固定监控投影任务异常退出")?;
-        }
-        self.server_task
-            .await
-            .context("control API task panicked")??;
+        let projection = if let Some(projection_task) = self.projection_task {
+            projection_task.await.context("固定监控投影任务异常退出")
+        } else {
+            Ok(())
+        };
+        let server = self.server_task.await.context("control API task panicked");
         self.opportunity_runtime.join().await;
-        Ok(())
+        projection?;
+        server?
     }
 }
 
@@ -478,7 +480,8 @@ pub async fn start_control_api(
     reset_cleanup: Arc<dyn TradingResetControl>,
     shutdown: CancellationToken,
 ) -> Result<RunningControlApi> {
-    // Apps 已完成后台恢复。这里加载 HTTP 设置、绑定端口，再随共享信号停止接收请求。
+    // Apps 已完成后台恢复。这里加载 HTTP 设置并绑定端口。共享取消停止接收请求，
+    // 取消升级后的行情流，并在服务退出后等待各会话释放租约。
     let ControlApiMonitoring {
         projection,
         opportunity_runtime,
@@ -508,6 +511,7 @@ pub async fn start_control_api(
         notification_service,
         access_tokens,
         exchange_events,
+        subscriptions,
         ..
     } = dependencies;
     let auth = Arc::new(AuthService::load(&control_directory)?);
@@ -555,7 +559,8 @@ pub async fn start_control_api(
     };
     // 部署启动即探测公网出口 IP，供添加账户页提示用户填写交易所 API Key 白名单。
     accounts_api::spawn_egress_ip_probe(shutdown.clone());
-    let router = build_router(state, control_ui_directory());
+    let streams = core_market_stream::StreamRuntime::new(subscriptions, shutdown.child_token());
+    let router = build_router(state, control_ui_directory(), streams.clone());
     let address = control_bind_address()?;
     let listener = TcpListener::bind(address)
         .await
@@ -563,15 +568,7 @@ pub async fn start_control_api(
     let address = listener
         .local_addr()
         .context("failed to read bound control API address")?;
-    let server_task = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(shutdown.cancelled_owned())
-        .await
-        .context("control API server failed")
-    });
+    let server_task = tokio::spawn(serve_control_api(listener, router, streams, shutdown));
     Ok(RunningControlApi {
         address,
         server_task,
@@ -580,8 +577,29 @@ pub async fn start_control_api(
     })
 }
 
+async fn serve_control_api(
+    listener: TcpListener,
+    router: Router,
+    streams: core_market_stream::StreamRuntime,
+    shutdown: CancellationToken,
+) -> Result<()> {
+    let result = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown.cancelled_owned())
+    .await
+    .context("control API server failed");
+    streams.join().await;
+    result
+}
+
 #[allow(clippy::too_many_lines)]
-fn build_router(state: ControlApiState, ui_directory: PathBuf) -> Router {
+fn build_router(
+    state: ControlApiState,
+    ui_directory: PathBuf,
+    streams: core_market_stream::StreamRuntime,
+) -> Router {
     // `/api/v1/*` 是控制面 API；静态 PWA 走同一个同源 Router。认证开启时仅把需要
     // 操作状态的 v1 路由挂在 Cookie 中间件下，健康检查和认证引导路由保持公开。
     let index = ui_directory.join("index.html");
@@ -819,7 +837,8 @@ fn build_router(state: ControlApiState, ui_directory: PathBuf) -> Router {
             axum::routing::delete(card_api::delete_profit),
         )
         .route("/api/v1/health", get(health));
-    let core = core_v0::router(core_v0::CoreReadState::from(&state));
+    let reads = core_v0::CoreReadState::from(&state);
+    let core = core_v0::router(reads.clone()).merge(core_market_stream::router(reads, streams));
     api.layer(middleware::from_fn_with_state(
         state.clone(),
         trading_reset_api::mutation_guard,

@@ -16,7 +16,7 @@ pub trait MarketPipelineControl: Send + Sync {
     async fn reconcile(&self, route: MarketRoute, desired: HashSet<Subscription>) -> Result<()>;
 }
 
-/// 协调运行期 BBO 订阅；完整范围替换保留独立的配置 owner。
+/// 协调运行期 BBO 订阅；watched 和租约各自替换，保留独立的配置 owner。
 #[async_trait]
 pub trait SubscriptionCoordinator: Send + Sync {
     async fn ensure_bbo(&self, entry: &PairCatalogEntry) -> Result<()> {
@@ -26,6 +26,14 @@ pub trait SubscriptionCoordinator: Send + Sync {
     async fn ensure_bbo_many(&self, entries: &[PairCatalogEntry]) -> Result<()>;
 
     async fn reconcile_watched_catalog(&self, entries: &[PairCatalogEntry]) -> Result<()>;
+
+    /// Atomically replaces one connection's complete BBO scope.
+    async fn replace_bbo_lease(&self, lease_id: u64, entries: &[PairCatalogEntry]) -> Result<()>;
+
+    /// Releases one connection's BBO scope. Repeated releases have the same effect.
+    async fn release_bbo_lease(&self, lease_id: u64) -> Result<()> {
+        self.replace_bbo_lease(lease_id, &[]).await
+    }
 }
 
 /// 由目录重建的进程内派生关系。帧查找必须同步完成，只访问内存。

@@ -50,7 +50,7 @@ MarketStore 對同一個 `MarketKey` 也按寫入到達順序整體替換，不�
 3. 新增市場在 active 集合中但尚無數據時保持冷狀態。TickStore 要求每個 active 市場至少收到一個實時標量；MarketStore 要求每個 active 市場至少收到一份 Instrument 元數據。
 4. 只有兩個條件同時滿足，主程序才輸出“預熱完成”，交易驅動層纔可以開始消費。預熱不阻斷 Adapter 採集，並可被 `Ctrl-C` 中斷。
 
-市場 JSON 配置每 1 秒檢查一次；完整校驗成功後替換 configured owner，無效版本保留上一份有效配置。持久監控和全部已保存 Hedging（含停用）另通過每 1 秒的 watched scope 協調維護訂閱。兩個週期負責訂閱控制，不是正常套利下單掃描，也不是行情源的更新週期。
+市場 JSON 配置每 1 秒檢查一次；完整校驗成功後替換 configured owner，無效版本保留上一份有效配置。持久監控和全部已保存 Hedging（含停用）另通過每 1 秒的 watched scope 協調維護訂閱。Core WebSocket 按連線替換或釋放獨立 BBO 租約，三類 owner 的並集決定 Store 的活躍範圍。兩個配置／監控週期負責訂閱控制，不是正常套利下單掃描，也不是行情源的更新週期。
 
 ## 併發與持久性邊界
 

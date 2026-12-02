@@ -4,7 +4,7 @@
 
 ## 第一階段：有界 MPSC（已實現）
 
-每個活動物理 Adapter 擁有一條容量爲 8192 的 `tokio::sync::mpsc<MarketFrame>`。WS/行情 REST/參考任務可以是多個生產者，一個 Consumer 是該隊列的唯一接收者；22 個 `PipelineSpec` 是支持能力清單，實際活動 Consumer 由 configured/watched owner 按需創建並共同調用進程級 MarketIngestor，由它先寫共享 TickStore、再發布按 PairId 合併的版本通知，因此 MPSC 與真實拓撲一致。
+每個活動物理 Adapter 擁有一條容量爲 8192 的 `tokio::sync::mpsc<MarketFrame>`。WS/行情 REST/參考任務可以是多個生產者，一個 Consumer 是該隊列的唯一接收者；22 個 `PipelineSpec` 是支持能力清單，實際活動 Consumer 由 configured、watched 與租約 owner 按需創建並共同調用進程級 MarketIngestor，由它先寫共享 TickStore、再發布按 PairId 合併的版本通知，因此 MPSC 與真實拓撲一致。
 
 - Adapter 只允許調用一次 `take_realtime_receiver()`；第二次返回 `None`，應用啓動時直接報錯。
 - 所有生產者使用 `send(frame).await`。隊列滿時等待容量，不覆蓋最舊幀，也不使用 `try_send` 靜默丟棄。

@@ -289,3 +289,6 @@ async fn read_routes_enforce_scopes_and_preserve_fixture_subscriptions() {
     assert!(changes.subscribe(spot.pair_id()).await.is_none());
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[path = "core_market_stream_tests.rs"]
+mod streams;
