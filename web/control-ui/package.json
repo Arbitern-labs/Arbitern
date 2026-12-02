@@ -1,7 +1,7 @@
 {
   "name": "arbitern-control-ui",
   "private": true,
-  "version": "1.2.0-dev.24",
+  "version": "1.2.0-dev.25",
   "type": "module",
   "scripts": {
     "dev": "vite",
