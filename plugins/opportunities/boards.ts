@@ -4,8 +4,32 @@ const CONTRACT = new Map(Object.entries({
   gate: "futures", hyperliquid: "futures", aster: "futures", kraken: "futures",
 }));
 
-export function parseSourceUrl(value) {
-  const error = "ARBITERN_OPPORTUNITIES_SOURCE_URL must be an HTTP(S) URL without credentials";
+type Side = "long" | "short";
+type Fields = Record<string, unknown>;
+type SourceRow = Fields & { long?: Fields; short?: Fields; funding?: Fields };
+type SourceBoard = {
+  priceOpportunities?: SourceRow[];
+  fundingOpportunities?: SourceRow[];
+  pairFunding?: Record<string, Partial<Record<Side, { status: string; observation?: Fields }>>>;
+  marketData?: Record<string, Fields>;
+};
+type Funding = { rate: string; hours: number; next: number | null; source: "upstream" };
+export type Market = {
+  symbol: string;
+  venue: string;
+  instrument: string;
+  market_type: string;
+  identity: string;
+  base: string;
+  kind: "spot" | "contract";
+  quote: string;
+  comparison: { bid: string; ask: string; unit: string; divider: number; receivedAt: number };
+  volume: number | null;
+  funding: Funding | null;
+};
+
+export function parseSourceUrl(value: string) {
+  const error = "sourceUrl must be an HTTP(S) URL without credentials";
   let url;
   try {
     url = new URL(value);
@@ -18,13 +42,13 @@ export function parseSourceUrl(value) {
   return url;
 }
 
-export async function fetchBoards(source, request = fetch) {
-  async function board(mode) {
+export async function fetchBoards(source: string | URL, request: typeof fetch = fetch) {
+  async function board(mode: "price" | "funding"): Promise<SourceBoard> {
     const url = new URL(source);
-    url.search = new URLSearchParams({ mode, offset: "0", limit: "100", maxAgeMs: "30000" });
-    const response = await request(url, { signal: AbortSignal.timeout(5000) });
+    url.search = new URLSearchParams({ mode, offset: "0", limit: "100", maxAgeMs: "30000" }).toString();
+    const response = await request(url, { redirect: "error", signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error("Opportunity board unavailable");
-    const payload = await response.json();
+    const payload = await response.json() as SourceBoard;
     if (!Array.isArray(payload?.[mode === "price" ? "priceOpportunities" : "fundingOpportunities"])) {
       throw new Error("Invalid opportunity board");
     }
@@ -33,33 +57,36 @@ export async function fetchBoards(source, request = fetch) {
   return Promise.all([board("price"), board("funding").catch(() => null)]);
 }
 
-const number = (value) => {
+const number = (value: unknown) => {
   if ((typeof value !== "number" && typeof value !== "string") || value === ""
       || !Number.isFinite(Number(value))) return null;
   return Number(value);
 };
 
-function fundingOf(board, row, side) {
-  const leg = board.pairFunding?.[row.id]?.[side];
-  const observation = ["current", "disconnected"].includes(leg?.status) && leg.observation;
+function fundingOf(board: SourceBoard, row: SourceRow, side: Side) {
+  const leg = typeof row.id === "string" ? board.pairFunding?.[row.id]?.[side] : undefined;
+  const observation = leg && ["current", "disconnected"].includes(leg.status) && leg.observation;
   if (observation) return [observation.rate, observation.intervalHours, observation.nextSettlementMs];
   return ["Rate", "IntervalHours", "NextSettlementMs"].map((field) => row.funding?.[side + field]);
 }
 
-export function normalizeBoards(price, funding) {
-  const markets = new Map();
-  for (const [board, key] of [[price, "priceOpportunities"], [funding, "fundingOpportunities"]]) {
-    for (const row of board?.[key] ?? []) {
+export function normalizeBoards(price: SourceBoard, funding: SourceBoard | null) {
+  const markets = new Map<string, Market>();
+  for (const [board, key] of [[price, "priceOpportunities"], [funding, "fundingOpportunities"]] as const) {
+    if (!board) continue;
+    for (const row of board[key] ?? []) {
       if (!row || typeof row.asset !== "string") continue;
-      for (const side of ["long", "short"]) {
+      for (const side of ["long", "short"] as const) {
         const leg = row[side];
-        if (!leg || !CONTRACT.has(leg.venue) || typeof leg.marketId !== "string"
+        if (!leg || typeof leg.venue !== "string" || typeof leg.marketId !== "string"
             || typeof leg.nativeSymbol !== "string" || !leg.nativeSymbol
-            || !(number(leg.comparisonBid) > 0) || !(number(leg.comparisonAsk) > 0)) continue;
+            || !((number(leg.comparisonBid) ?? 0) > 0) || !((number(leg.comparisonAsk) ?? 0) > 0)) continue;
         const spot = leg.product === "spot";
-        const marketType = spot ? "spot" : CONTRACT.get(leg.venue);
+        const contract = CONTRACT.get(leg.venue);
+        if (!contract) continue;
+        const marketType = spot ? "spot" : contract;
         if (!markets.has(leg.marketId)) {
-          const multiplier = number(leg.priceMultiplier);
+          const multiplier = number(leg.priceMultiplier) ?? 0;
           markets.set(leg.marketId, {
             symbol: [leg.venue, marketType, leg.nativeSymbol].join(":"),
             venue: leg.venue, instrument: leg.nativeSymbol, market_type: marketType,
@@ -73,10 +100,10 @@ export function normalizeBoards(price, funding) {
             funding: null,
           });
         }
-        const market = markets.get(leg.marketId);
+        const market = markets.get(leg.marketId)!;
         if (market.kind !== "spot" && !market.funding) {
           const [rate, hours, next] = fundingOf(board, row, side);
-          if (number(rate) !== null && number(hours) > 0) {
+          if (number(rate) !== null && (number(hours) ?? 0) > 0) {
             market.funding = { rate: String(rate), hours: Number(hours), next: number(next), source: "upstream" };
           }
         }
@@ -86,13 +113,13 @@ export function normalizeBoards(price, funding) {
   return [...markets.values()];
 }
 
-const midpoint = ({ comparison }) => (Number(comparison.bid) + Number(comparison.ask)) / 2;
+const midpoint = ({ comparison }: Market) => (Number(comparison.bid) + Number(comparison.ask)) / 2;
 
-export function pairMarkets(markets) {
-  const groups = new Map();
+export function pairMarkets(markets: Market[]) {
+  const groups = new Map<string, Map<string, Market>>();
   for (const market of markets) {
     if (!groups.has(market.identity)) groups.set(market.identity, new Map());
-    groups.get(market.identity).set(market.symbol, market);
+    groups.get(market.identity)!.set(market.symbol, market);
   }
   const rows = [];
   for (const group of groups.values()) {
@@ -118,7 +145,7 @@ export function pairMarkets(markets) {
   return rows;
 }
 
-export function rank(rows, board) {
-  const metric = (row) => row[board] ?? -Infinity;
+export function rank(rows: ReturnType<typeof pairMarkets>, board: "spread" | "carry") {
+  const metric = (row: (typeof rows)[number]) => row[board] ?? -Infinity;
   return [...rows].sort((a, b) => (metric(b) - metric(a)) || a.base.localeCompare(b.base) || a.id.localeCompare(b.id));
 }

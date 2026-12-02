@@ -17,13 +17,13 @@
 
 鏡像構建從 `package-lock.json` 的公共 npm registry 固定地址安裝 PWA 依賴，Rust release 的 Cargo 並行數在構建時按構建節點自動確定：取 CPU 核數與“可用內存（同時參考 cgroup 內存上限）÷ 2 GiB”中較小者，至少 1；2 GB 級節點仍爲單 job，專用的 16 核 / 64 GB 編譯服務器爲 16 job。需要固定時用構建參數 `CARGO_BUILD_JOBS=N` 覆蓋；默認值 `auto` 不變，計算結果不進入緩存鍵，切換構建機不會因此使 Rust 層失效。構建日誌的 `cargo jobs:` 行記錄實際取值。Dockerfile 使用 BuildKit cache mount 跨部署複用 npm、Cargo registry/git 與 release `target`，且前端產物不進入 Rust builder；因此純界面修改不會再觸發 Rust 編譯，Rust 源碼修改也會複用未變化的依賴產物。首次構建或構建緩存被清理後仍需完整編譯。這些 cache mount 保存在執行構建的那臺機器的 BuildKit 本地緩存裏，不隨代碼或鏡像遷移：換用新的構建服務器（如 Dokploy 的 Build Server）後第一次構建一定是冷構建，之後在同一臺構建服務器上纔會複用。
 
-插件運行時由獨立的 Deno 取件階段提供：Dockerfile 固定 stable `v2.9.8`、`Linux amd64／arm64` 各自的壓縮包 SHA-256，下載後先用 `sha256sum --check --strict` 驗證，再只把 `deno` 可執行文件放入最終鏡像的 `/usr/local/bin/deno`。共用插件 SDK 僅從 `plugins/sdk/` 複製到 `/app/plugins/sdk/`；`.dockerignore` 排除其餘插件源碼、依賴和本地產物，避免它們進入 Docker 構建上下文。需要更新 Deno 時，必須同時修改版本、固定目標和 SHA-256，並用同一歸檔重新生成本地測試工具 `.claude/tools/deno/deno`；該路徑只供本地測試，不會進入鏡像。
+插件運行時由獨立的 Deno 取件階段提供：Dockerfile 固定 stable `v2.9.8`、`Linux amd64／arm64` 各自的壓縮包 SHA-256，下載後先用 `sha256sum --check --strict` 驗證，再只把 `deno` 可執行文件放入最終鏡像的 `/usr/local/bin/deno`。插件構建階段複用 UI builder 依賴，將機會及進階機會編譯或組裝至 `/app/plugins/bundled/`，共用 SDK 放入 `/app/plugins/sdk/`。插件源碼及面板資產只進入插件構建階段，Rust release 輸入及緩存邊界維持原樣。需要更新 Deno 時，必須同時修改版本、固定目標和 SHA-256，並用同一歸檔重新生成本地測試工具 `.claude/tools/deno/deno`；該路徑只供本地測試，不會進入鏡像。
 
-Rust 輸入僅複製 `Cargo.toml`、`Cargo.lock`、`apps/` 和 `crates/` 到 `/input`，構建時以 `rsync --checksum --no-times --delete` 同步至獨立的 `arbitern-cargo-workspace` 緩存 `/src`。內容未變的文件保留緩存中的修改時間，實際修改或回退的文件使用本次同步時間，刪除的源碼同步刪除；`/src/target/` 明確排除，繼續使用原有獨立 target 緩存。這樣遠端重新 checkout 不會僅因文件時間變化觸發所有本地 crate 重編譯。工作區與 target 掛載均使用 `sharing=locked`，同步、編譯及複製 `/out/arb-engine` 在同一個 `RUN` 中完成。`rsync` 只安裝在 Rust builder，不進入運行鏡像。
+Rust builder 使用與倉庫工具鏈相同的 1.99.1。Rust 輸入僅複製 `Cargo.toml`、`Cargo.lock`、`apps/` 和 `crates/` 到 `/input`，構建時以 `rsync --checksum --no-times --delete` 同步至獨立的 `arbitern-cargo-workspace` 緩存 `/src`。內容未變的文件保留緩存中的修改時間，實際修改或回退的文件使用本次同步時間，刪除的源碼同步刪除；`/src/target/` 明確排除，繼續使用原有獨立 target 緩存。這樣遠端重新 checkout 不會僅因文件時間變化觸發所有本地 crate 重編譯。工作區與 target 掛載均使用 `sharing=locked`，同步、編譯及複製 `/out/arb-engine` 在同一個 `RUN` 中完成。`rsync` 只安裝在 Rust builder，不進入運行鏡像。
 
 冷緩存仍完整編譯；首次採用源碼緩存時需要建立源碼副本並重編譯本地 crate，但原有 Cargo registry/git 與 target 緩存 ID 不變，已編譯的第三方依賴可繼續複用。熱緩存下，修改某個 crate 仍會按 Cargo 依賴關係重編譯該 crate 及其下游，並非所有 Rust 修改都能跳過主程序編譯。此緩存優化本身不改變 Cargo 並行度（並行度見上文自動取值）、不降低 release 優化等級，也不遷移到 GitHub Actions；若以後遷移，必須另外保存並恢復 BuildKit 的源碼與 target 緩存掛載，普通 Docker 層緩存不等價於這些緩存。
 
-`.dockerignore` 使用 `**/target` 和 `**/node_modules` 排除任意深度的本地產物，避免把 `web/control-ui/node_modules` 複製進前端 builder、覆蓋 `npm ci` 安裝的依賴。原先不含 `**/` 的規則只排除根目錄同名路徑；本地已有依賴時也會增加構建上下文傳輸量。
+`.dockerignore` 使用 `**/target` 和 `**/node_modules` 排除任意深度的本地產物，避免把 `web/control-ui/node_modules` 複製進前端 builder、覆蓋 `npm ci` 安裝的依賴。任意深度的 Markdown 文檔和本地協作配置也排除，避免開發機上的額外文件改變 Rust 或 UI 的緩存鍵。
 
 2026-09-22 構建緩存優化驗證（未正式部署）：在既有 2 核、約 2 GB 的日本構建節點使用隔離源碼副本與測試鏡像，沿用單 job 和第三方依賴緩存。首次建立源碼緩存的 Rust 編譯爲 13 分 34 秒；立即重複構建整鏡像爲 6.18 秒，Rust 層 `CACHED`；純 CSS 修改爲 28.68 秒，Rust 層仍 `CACHED`。模擬全部 Rust 源碼重新 checkout 的時間戳並只修改不參與生產構建的 Playground 後，Cargo 無模塊重編譯，整鏡像爲 5.40 秒；再只修改主程序（測試註釋），僅 `arb-engine` 重編譯，Rust 爲 5 分 19 秒、整鏡像爲 5 分 25 秒，其餘 14 個本地模塊和第三方依賴均複用。這些數據代表本次修改範圍與緩存條件，不代表所有後端變更的固定耗時。
 
@@ -242,31 +242,13 @@ SQLite 管理的插件及同源面板見 [插件運行時](plugin-runtime.md)。
 
 | 能力 | 參數及結果 |
 |---|---|
-| `opportunities.read` | 讀取現有機會源投影，未配置時回傳 `null` |
 | `storage.get` | `{key}`，回傳字串或 `null` |
 | `storage.set` | `{key,value}`，值為字串。每個插件 ID 的序列化資料共限 16 KiB |
 | `watch.add` | `{long,short}`，值為不同的 `venue:market_type:instrument`。宿主查目錄、展示方向並等待確認，成功回傳 `{opportunity_id}` |
 
-### 機會插件預裝
+### 內置機會與進階機會
 
-Compose 預裝 `arbitern-opportunities:0.1.0`，獨立構建 React 面板及 Node 服務。預設在本機以 `http://127.0.0.1:8787` 打開工作臺，Compose 掛載的清單指向 `http://localhost:8788/`。跨主機部署時，以 `ARBITERN_PLUGIN_REGISTRY_FILE` 提供清單，將入口改爲瀏覽器可達的專用 HTTPS 主機，並把該主機代理至機會服務。版本須與插件面板一致。Core 的單 Dockerfile 部署繼續使用空清單，平台可選配同一鑑權及清單。
-
-首次部署生成 32 字節隨機值的無填充 Base64URL，加 `arbitern_` 前綴並存成單行。下列命令寫入 Compose 預設文件，終端不顯示祕密。兩個容器皆以 UID 10001 讀取該文件。以其他檔案注入時，設置 `ARBITERN_DEPLOYMENT_BEARER_SOURCE`。
-
-```sh
-(umask 077; set -C; printf 'arbitern_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > opportunities.key)
-sudo chown 10001:10001 opportunities.key
-docker compose up --build -d
-```
-
-面板 iframe 以無憑據 fetch 讀取同一插件服務的公開榜單及詳情，對工作臺只使用 MessagePort 的儲存和加入自選操作。插件後端持有唯一的部署 Bearer，經 Core v1 目錄與規格覈對候選。外部比較價按 USDT／標的排名，資金費差按兩腿各自除以週期再折算 8 小時。詳情單獨顯示 Core 原生報價及資金費，缺少新鮮盤口時只爲所選兩腿中缺失的品種取得最長 1.8 秒的租約。上游價差榜失敗回傳 502，資金費榜失敗時仍顯示價差榜及其可用費率。
-
-`arb-supervisor` 監督 Node 服務，探測本機 `/healthz`，在子進程退出或失去響應時按有界指數退避重啓。探測反映進程活性。Compose 管理容器本身。插件獨立卷掛載在 `/var/lib/arbitern-plugins/opportunities`，factory reset 只清理 Core 控制目錄。工作臺端置頂保存在插件專屬瀏覽器儲存。
-
-機會插件和 Core 由 `ARBITERN_OPPORTUNITIES_SOURCE_URL` 取得外部雙榜端點。使用部署平臺環境變量注入不含憑據的 HTTP(S) URL，Compose 會將同一變量傳給兩個服務。
-
-更新或回滾時，切換插件鏡像 tag 和相應清單版本，重建插件服務並保留卷。停用時移除清單項目及 Compose 插件服務。撤銷時移除部署祕密注入並重新建立 Core 容器，舊 Bearer 立即無法再建立連線。P2f 負責切換舊機會入口及清理原機會源。
-
+基礎鏡像包含兩個 Deno 套件，控制資料目錄第一次啓動時會將它們註冊爲停用的內置插件。在「系統設定 → 插件」確認 Core 讀權限後啓用。機會榜地址通過插件設定與精確主機和端口授權配置，操作見[插件運行時](plugin-runtime.md#內置套件操作)。
 
 ### 具名部署身份
 
@@ -292,13 +274,13 @@ docker compose up --build -d
 ]
 ```
 
-名稱使用小寫 ASCII 字母、數字、連字符及下劃線，`opportunities` 保留給原有入口。相對 `secretFile` 從清單所在目錄解析。每個身份使用獨立文件及隨機值，格式與機會插件相同。Core 讀取全部部署文件，每個插件只需掛載自己的 bearer。空的授權清單不授予任何卡片或品種事件。公開目錄和行情仍按 v1 的 `read:catalog` 及 `read:markets` 授權。部署身份只接受只讀 scope，卡片命令仍由控制台簽發的令牌授權。
+名稱使用小寫 ASCII 字母、數字、連字符及下劃線，`opportunities` 保留給原有入口。相對 `secretFile` 從清單所在目錄解析。每個身份使用獨立文件及隨機值，格式爲 `arbitern_` 加 32 字節的無填充 Base64URL。Core 讀取全部部署文件，每個插件只需掛載自己的 bearer。空的授權清單不授予任何卡片或品種事件。公開目錄和行情仍按 v1 的 `read:catalog` 及 `read:markets` 授權。部署身份只接受只讀 scope，卡片命令仍由控制台簽發的令牌授權。
 
-未設清單環境變量時，Core 可以在沒有任何部署祕密文件的情況下啓動。既有 Compose 機會插件繼續使用 `ARBITERN_DEPLOYMENT_BEARER_FILE`。顯式配置的清單或其中的祕密文件若缺失、無效，或身份名稱／bearer 重複，Core 啓動失敗。更新授權、輪換或撤銷後重啓 Core，並在輪換時同步更新對應插件的文件。
+未設清單環境變量時，Core 可以在沒有任何部署祕密文件的情況下啓動。顯式配置的清單或其中的祕密文件若缺失、無效，或身份名稱／bearer 重複，Core 啓動失敗。更新授權、輪換或撤銷後重啓 Core，並在輪換時同步更新對應插件的文件。
 
 ### 通知插件（P4b，可選）
 
-通知服務不在基礎 `docker-compose.yml` 中；它由 `docker-compose.notifications.yml` 額外啓用，因此 Core-only 和機會插件部署不受影響。覆蓋文件會把 Core 的面板清單換成 `plugins/notifications/registry.json`（其中同時保留機會與通知項），並把同一份具名身份清單以唯讀方式掛入 Core 和通知容器。
+通知服務不在基礎 `docker-compose.yml` 中；它由 `docker-compose.notifications.yml` 額外啓用，因此 Core-only 和機會插件部署不受影響。覆蓋文件會把 Core 的面板清單換成 `plugins/notifications/registry.json`，並把同一份具名身份清單以唯讀方式掛入 Core 和通知容器。
 
 先準備通知身份的 bearer 和操作員祕密文件。文件內容不寫入倉庫；bearer 使用與其他部署身份相同的 `arbitern_` 加無填充 Base64URL 格式，操作員文件由通知服務讀取且不會放入面板或狀態響應：
 
@@ -337,7 +319,7 @@ services:
 
 分片清單可將 `secretFile` 寫成 `/run/notifications-secrets/notifications-2.key` 等絕對路徑；不要把該目錄、bearer 或含實際 grants 的私有清單提交到倉庫。這個掛載只在確實使用分片時加入，默認 Compose 仍使用單個 Compose secret。
 
-通知容器使用 `arb-supervisor` 作為入口，監督 `/healthz` 並在 worker 退出或失去響應時按有界退避重啓。supervisor 默認仍以 Node 啓動機會服務；通知鏡像通過 `ARB_SUPERVISOR_EXECUTABLE` 和 JSON 字符串 `ARB_SUPERVISOR_ARGS` 選擇 Rust worker，兩者均不改變機會插件的既有測試路徑。其固定版本鏡像、`notifications-data` 命名卷和插件面板可單獨升級或回滾；基礎 Core 與機會服務不需要改動。面板預設入口為 `http://localhost:8789/`，只以無憑據請求同源 `/status`，響應只展示 `mode` 和每個串流的 `subjects`、`state`、`gaps`。由於工作臺 iframe 使用 opaque origin，`/status` 返回 `Access-Control-Allow-Origin: null`；面板以腳本自身 URL 明確解析 `/status`，不保存 bearer、操作員祕密或渠道內容。
+通知容器使用自帶 supervisor 監督 `/healthz`，並在 worker 退出或失去響應時按有界退避重啓。通知鏡像通過 `ARB_SUPERVISOR_EXECUTABLE` 和 JSON 字符串 `ARB_SUPERVISOR_ARGS` 選擇 Rust worker。其固定版本鏡像、`notifications-data` 命名卷和插件面板可單獨升級或回滾；基礎鏡像內的兩個 Deno 插件獨立管理。面板預設入口為 `http://localhost:8789/`，只以無憑據請求同源 `/status`，響應只展示 `mode` 和每個串流的 `subjects`、`state`、`gaps`。由於工作臺 iframe 使用 opaque origin，`/status` 返回 `Access-Control-Allow-Origin: null`；面板以腳本自身 URL 明確解析 `/status`，不保存 bearer、操作員祕密或渠道內容。
 
 通知鏡像使用 BuildKit，Rust 階段以單一 Cargo job 構建，透過固定 cache mount 複用依賴與編譯產物。靜態面板只在最終階段複製。重複構建可檢查 Rust 產物層命中緩存。
 
@@ -374,19 +356,3 @@ services:
 `config` 必須使用現有 `NotificationConfig` 的精確 JSON：`channel` 使用 snake_case，變體字段使用 camelCase。操作員接口只接受有效配置，測試目的地還必須命中 `NOTIFICATIONS_TEST_DESTINATIONS_FILE` 的完整配置 allowlist；未配置 allowlist 時只記錄 `log-only` 結果，不會向外部渠道發送。渠道服務禁用 HTTP redirect，避免配置 URL 被轉向未預期的地址。
 
 游標和事件 ID 在插件卷的 `events.sqlite3` 中持久化。外部 HTTP 已完成而游標／ID 事務尚未提交時若進程崩潰，重連可能重複投遞；渠道端故障或回放缺口也可能使事件未投遞。Core 重啓或回放超出窗口時，缺口會持久顯示並嘗試重新讀取已授權卡片的當前狀態；一次性事件（例如已經消失的狀態轉換）可能無法補回，面板應保留 `resync_required` 或 `gaps` 提示直到恢復。
-
-### 進階機會插件（P4d，可選）
-
-在基礎 Compose 上加入進階機會覆蓋文件。
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.xsec.yml up -d --build
-```
-
-為 `xsec_bearer` 注入獨立祕密，可透過 `XSEC_BEARER_SOURCE` 指向檔案。合併後 Core 使用 [進階機會身份清單](../plugins/xsec/deployment-identities.json)，其中 `xsec` 只有 `read:catalog` 與 `read:markets`。合併其他插件時，用部署端生成的 registry 和身份清單包含所有啟用項目，並加入相應祕密。多個獨立覆蓋文件一起使用時，將 xsec 覆蓋放在最後。
-
-`arbitern-xsec:0.1.0` 由共用 `arb-supervisor` 管理，對外提供 `/healthz` 和沙箱面板。面板入口與 Core 須使用不同主機名，部署時在 [registry](../plugins/xsec/registry.json) 填入瀏覽器可達的獨立地址。Core bearer 只在 Node 服務端使用。詳情只請求所選配對的兩腿，快照缺少新鮮報價時才短租缺失的腿。任何一腿缺新鮮 BBO 時顯示手續費估算。公開歷史不可用時，面板提示 K 線歷史不可用，工作臺仍可操作。
-
-宿主經能力清單授權 `watch.status({pairs})`，每批最多 56 個方向配對，按輸入順序返回 `{watched, baseline}`。`watch.open({long, short})` 只按完整品種鍵開啟已存在的配對。`watch.add` 一律由宿主確認，進階機會可帶窗口起點 `anchorRatio`。`xsec.import({})` 只供進階機會首次複製該瀏覽器的舊組和選中組，此後監控組與偏好存於該插件名下的宿主儲存。`xsec.candles({symbol,from,to})` 只授權進階機會面板。宿主將完整品種鍵轉為 Core 控制台的 `market` 和 `pair`，經同源 `/api/v1/markets/minute-candles` 查詢 5 分鐘線，每次最多七天，宿主最多允許八筆並行查詢，以便切換視圖時啟動新查詢。主題和語言由工作臺傳入。
-
-驗收時檢查 `/healthz`、面板啟動、舊組匯入、配對 K 線及自選確認。回滾時還原 registry 與具名身份清單，停止 xsec 服務，保留瀏覽器資料以供再次啟用。Core 內建進階機會入口仍可使用。

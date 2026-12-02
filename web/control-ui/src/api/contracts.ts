@@ -292,6 +292,7 @@ export interface PluginPermissions {
 }
 
 export interface PluginPackageView {
+  networkUrlSetting?: string | null;
   id: string;
   version: string;
   title: string;
@@ -906,25 +907,6 @@ export interface OpportunityQueryResponse {
   items: OpportunityGroupResult[];
   total: number;
 }
-
-/** 机会页的上游推送（机会服务器）：每个币在各交易所 / 产品上的一腿盘口、24h 成交额与资金费。
- *  本程序只接收展示，加入自选后才自己订阅两条腿并按规则执行。
- *  bid/ask 为单个标的的 USDT 比较价；quote_asset 保留市场原生计价币。 */
-export interface OpportunityFeedLeg extends RegisteredMarketView {
-  bid: DecimalString;
-  ask: DecimalString;
-  /** 展示报价单位，当前机会源固定为 1；原生数量倍率由 group.divider 提供。 */
-  price_unit?: number;
-  /** 24h 成交额（计价币）。 */
-  volume_24h_quote: DecimalString | null;
-  /** 下一期资金费率（小数），现货为 null。 */
-  funding_rate: DecimalString | null;
-  funding_interval_hours: number | null;
-  /** 下一次资金费结算时间（毫秒时间戳）；现货或上游未提供时为 null。 */
-  next_funding_at?: number | null;
-}
-export interface OpportunityFeedCoin { base: string; /** 最近一次推送的时间（毫秒）。 */ observed_at: number; legs: OpportunityFeedLeg[] }
-export interface OpportunityFeed { source: string; coins: OpportunityFeedCoin[] }
 
 export interface CreateOpportunityRequest {
   first: RegisteredMarketView;

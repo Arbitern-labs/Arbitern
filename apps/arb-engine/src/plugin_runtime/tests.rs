@@ -210,6 +210,7 @@ impl Server {
         db: Arc<SqlitePersistenceAdapter>,
         tokens: Arc<AccessTokenService>,
     ) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let shutdown = CancellationToken::new();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let deno = env::var_os("ARBITERN_DENO_BIN")
@@ -379,7 +380,6 @@ fn approval(scopes: &[&str], symbols: &[&str]) -> Value {
 #[ignore = "requires the pinned Deno binary; run explicitly using the documented command"]
 #[allow(clippy::too_many_lines)] // The acceptance covers one persisted lifecycle across both Core startups.
 async fn plugin_runtime_deno_lifecycle() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let directory = Directory::new();
     let bundled = directory.0.join("bundled/bundled-probe");
     fs::create_dir_all(bundled.join("panel")).unwrap();
@@ -687,4 +687,131 @@ async fn plugin_runtime_deno_lifecycle() {
     );
     assert!(!directory.0.join("plugins").join(ID).exists());
     server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned Deno binary; run explicitly using the documented command"]
+#[allow(clippy::too_many_lines)] // One installed process lifecycle covers denial, approval and revocation.
+async fn bundled_opportunities_requires_exact_source_approval() {
+    let directory = Directory::new();
+    let bundled = directory.0.join("bundled/opportunities");
+    fs::create_dir_all(bundled.join("panel")).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/opportunities");
+    for file in ["plugin.json", "main.ts", "boards.ts"] {
+        fs::copy(source.join(file), bundled.join(file)).unwrap();
+    }
+    fs::write(bundled.join("panel/index.html"), PANEL).unwrap();
+
+    let db = Arc::new(SqlitePersistenceAdapter::open(directory.0.join("plugins.sqlite3")).unwrap());
+    let server = Server::start(
+        &directory.0,
+        db.clone(),
+        Arc::new(AccessTokenService::new(db)),
+    )
+    .await;
+    let _stop_on_failure = server.shutdown.clone().drop_guard();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let source_task = serve(
+        listener,
+        axum::Router::new().route(
+            "/boards",
+            axum::routing::get({
+                let hits = hits.clone();
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        axum::Json(json!({"priceOpportunities": [], "fundingOpportunities": []}))
+                    }
+                }
+            }),
+        ),
+        server.shutdown.clone(),
+    );
+    let mut approved = approval(&["read:catalog", "read:markets"], &[]);
+    let id = "opportunities";
+    server.wait_status(id, "disabled").await;
+    let change = json!({"enabled":true, "approval":approved});
+    assert_eq!(server.change(id, change).await, StatusCode::NO_CONTENT);
+    server.wait_status(id, "ready").await;
+    let status = async || {
+        server
+            .panel(id, "boards", json!({}))
+            .await
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(status().await["status"], "unconfigured");
+    let settings = json!({"sourceUrl":format!("http://{address}/boards")});
+    approved["net"] = json!(["127.0.0.1:1"]);
+    assert_eq!(
+        server
+            .change(id, json!({"settings":settings,"approval":approved}))
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        server.change(id, json!({"settings":settings})).await,
+        StatusCode::NO_CONTENT
+    );
+    server.wait_status(id, "ready").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match status().await["status"].as_str() {
+                Some("unavailable") => break,
+                Some("loading") => tokio::time::sleep(Duration::from_millis(40)).await,
+                state => panic!("unexpected source state without approval: {state:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    approved["net"] = json!([address.to_string()]);
+    assert_eq!(
+        server.change(id, json!({"approval":approved})).await,
+        StatusCode::NO_CONTENT
+    );
+    server.wait_status(id, "ready").await;
+    let ready = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = status().await;
+            if result["status"] == "ready" {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(hits.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+    let page: Value = server
+        .panel(
+            id,
+            "board.page",
+            json!({"board":"spread","offset":0,"revision":ready["revision"]}),
+        )
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["rows"], json!([]));
+    assert_eq!(
+        server
+            .change(id, json!({"settings":{"sourceUrl":""}}))
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    server.wait_status(id, "ready").await;
+    assert_eq!(status().await["status"], "unconfigured");
+    server.stop().await;
+    source_task.await.unwrap();
 }

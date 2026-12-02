@@ -9,43 +9,11 @@ services:
       - "127.0.0.1:8787:8787"
     volumes:
       - arbitern-data:/data
-      - type: bind
-        source: ${ARBITERN_PLUGIN_REGISTRY_FILE:-./plugins/opportunities/registry.json}
-        target: /app/web/control-ui/dist/plugins/registry.json
-        read_only: true
-        bind:
-          create_host_path: false
-    secrets:
-      - deployment_bearer
     environment:
-      ARBITERN_OPPORTUNITIES_SOURCE_URL: ${ARBITERN_OPPORTUNITIES_SOURCE_URL:-}
       ARBITERN_CONTROL_HOST: 0.0.0.0
       ARBITERN_AUTH_REQUIRED: "true"
       ARBITERN_CONTROL_DATA_DIR: /data
       ARBITERN_CONTROL_UI_DIR: /app/web/control-ui/dist
-      ARBITERN_DEPLOYMENT_BEARER_FILE: /run/secrets/deployment_bearer
-
-  opportunities:
-    build:
-      context: ./plugins/opportunities
-      dockerfile: Dockerfile
-    image: arbitern-opportunities:0.1.0
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8788:8788"
-    volumes:
-      - opportunities-data:/var/lib/arbitern-plugins/opportunities
-    secrets:
-      - deployment_bearer
-    environment:
-      ARBITERN_OPPORTUNITIES_SOURCE_URL: ${ARBITERN_OPPORTUNITIES_SOURCE_URL:-}
-      ARBITERN_CORE_ORIGIN: http://arbitern:8787
-      ARBITERN_DEPLOYMENT_BEARER_FILE: /run/secrets/deployment_bearer
 
 volumes:
   arbitern-data:
-  opportunities-data:
-
-secrets:
-  deployment_bearer:
-    file: ${ARBITERN_DEPLOYMENT_BEARER_SOURCE:-./opportunities.key}

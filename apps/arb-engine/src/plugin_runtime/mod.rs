@@ -93,7 +93,7 @@ impl Installed {
         ensure!(
             row.version == manifest.version
                 && row.id == manifest.id
-                && approval_is_subset(&approval, &manifest.permissions),
+                && approval_is_subset(&approval, &manifest.requested_permissions(&settings)?),
             "invalid stored plugin metadata"
         );
         manifest.validate_settings(&settings)?;
@@ -529,10 +529,7 @@ impl Host {
         if update.enabled == Some(true) && !old.row.enabled && update.approval.is_none() {
             return Err(PluginError::Invalid("啓用前必須確認有效權限"));
         }
-        let approval = update.approval.unwrap_or_else(|| old.approval.clone());
-        if !approval_is_subset(&approval, &old.manifest.permissions) {
-            return Err(PluginError::Invalid("批准權限超出套件聲明"));
-        }
+        let mut approval = update.approval.unwrap_or_else(|| old.approval.clone());
         let mut settings = old.settings.clone();
         for (key, value) in update.settings.unwrap_or_default() {
             if value.is_null() && old.manifest.settings_schema.contains_key(&key) {
@@ -544,6 +541,25 @@ impl Host {
         old.manifest
             .validate_settings(&settings)
             .map_err(|_| PluginError::Invalid("插件設定不符合清單"))?;
+        let requested = old
+            .manifest
+            .requested_permissions(&settings)
+            .map_err(|_| PluginError::Invalid("插件網絡 URL 無效"))?;
+        if old.manifest.network_url_setting.is_some() {
+            // Changing the configured origin removes the previous grant. An approval
+            // submitted in the same request must still be within the new request.
+            for address in old
+                .manifest
+                .requested_permissions(&old.settings)?
+                .net
+                .difference(&requested.net)
+            {
+                approval.net.remove(address);
+            }
+        }
+        if !approval_is_subset(&approval, &requested) {
+            return Err(PluginError::Invalid("批准權限超出套件聲明"));
+        }
         let enabled = update.enabled.unwrap_or(old.row.enabled);
         if enabled == old.row.enabled && approval == old.approval && settings == old.settings {
             return Ok(());
@@ -609,7 +625,9 @@ impl PluginControlPort for Host {
                 "source": if installed.row.bundled { "bundled" } else { "uploaded" },
                 "enabled": installed.row.enabled,
                 "status": entry.worker.as_ref().map_or(if !installed.row.enabled { "disabled" } else if installed.runnable() { "starting" } else { "waiting-config" }, |worker| worker.status()),
-                "permissions": permissions_view(&manifest.permissions), "effectivePermissions": permissions_view(&installed.approval),
+                "permissions": permissions_view(&manifest.requested_permissions(&installed.settings).expect("validated plugin settings")),
+                "networkUrlSetting": manifest.network_url_setting,
+                "effectivePermissions": permissions_view(&installed.approval),
                 "settingsSchema": manifest.settings_schema, "settings": settings,
             }));
         }
@@ -627,10 +645,15 @@ impl PluginControlPort for Host {
         Value::Array(entries.values().map(|entry| {
             let installed = &entry.installed;
             if let Some(panel) = installed.manifest.panel.as_ref().filter(|_| installed.runnable()) {
+                let host_operations: &[&str] = match (installed.row.bundled, installed.row.id.as_str()) {
+                    (true, "opportunities") => &["storage.get", "storage.set", "watch.add"],
+                    (true, "xsec") => &["storage.get", "storage.set", "watch.add", "watch.status", "watch.open", "xsec.candles"],
+                    _ => &[],
+                };
                 json!({
                     "id": installed.row.id, "version": installed.row.version, "title": installed.manifest.title,
                     "entry": format!("/plugin-panels/{}/{}", installed.row.id, panel.entry),
-                    "capabilities": panel.operations, "runtime": true,
+                    "capabilities": panel.operations, "hostOperations": host_operations, "runtime": true,
                 })
             } else {
                 json!({"id": installed.row.id, "runtime": true, "active": false})

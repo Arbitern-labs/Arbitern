@@ -1,13 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { arbiternMarketId } from "../ArbiternPanels";
-import { callPluginPanel, getMinuteCandles, getOpportunityFeed, listPluginRegistry } from "../api/control-api";
+import { callPluginPanel, getMinuteCandles, listPluginRegistry } from "../api/control-api";
 import type { AccountMarketType, Venue } from "../api/contracts";
 import { currentLanguage, t } from "../i18n";
 import { ConfirmDialog, type ConfirmRequest } from "./Chrome";
 
-import { MONITOR_GROUPS_KEY, MONITOR_SELECTED_KEY } from "./monitorWatch";
-
-const OPS = ["opportunities.read", "storage.get", "storage.set", "watch.add", "watch.status", "watch.open", "xsec.import", "xsec.candles"] as const;
+const OPS = ["storage.get", "storage.set", "watch.add", "watch.status", "watch.open", "xsec.candles"] as const;
 type Operation = typeof OPS[number];
 export interface PluginManifest {
   id: string;
@@ -16,6 +14,7 @@ export interface PluginManifest {
   title: string;
   capabilities: string[];
   runtime?: boolean;
+  hostOperations?: Operation[];
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -39,7 +38,8 @@ function manifest(value: unknown): PluginManifest | null {
     if (runtime === true) {
       if (url.origin !== location.origin || url.username || url.password || url.hash
           || !url.pathname.startsWith(`/plugin-panels/${id}/`)) return null;
-      return { id, version, entry: `${url.pathname}${url.search}`, title, capabilities, runtime: true };
+      const hostOperations = Array.isArray(value.hostOperations) ? value.hostOperations.filter(operation) : [];
+      return { id, version, entry: `${url.pathname}${url.search}`, title, capabilities, hostOperations, runtime: true };
     }
     if (!capabilities.every(operation) || !(url.protocol === "https:" || url.protocol === "http:") || url.hostname === location.hostname
         || url.username || url.password || url.hash || !/^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) return null;
@@ -116,20 +116,6 @@ export type PreparePluginWatch = (args: unknown, signal: AbortSignal, pluginId: 
   body: string;
   commit: () => Promise<string>;
 }>;
-
-function importMonitorGroups(id: string) {
-  if (id !== "xsec") throw new Error("Invalid plugin");
-  const marker = "arbitern.plugin.xsec.legacy-imported";
-  if (localStorage.getItem(marker)) return null;
-  const groups: unknown = JSON.parse(localStorage.getItem(MONITOR_GROUPS_KEY) ?? "null");
-  const selected: unknown = JSON.parse(localStorage.getItem(MONITOR_SELECTED_KEY) ?? "null");
-  const legacy = Array.isArray(groups) ? { groups, selected } : null;
-  if (legacy && !storage(id, "storage.get", { key: "groups" })) {
-    storage(id, "storage.set", { key: "groups", value: JSON.stringify(legacy) });
-  }
-  localStorage.setItem(marker, "1");
-  return legacy;
-}
 
 // Allow the next view to start its four reads while the previous view drains.
 const XSEC_CANDLE_READS = 8;
@@ -233,10 +219,11 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
           if (!signal.aborted) port1.postMessage({ id, ...result });
         };
         const requestedOp = typeof op === "string" && op.length <= 80 ? op : null;
-        if (requestedOp === null || !plugin.capabilities.includes(requestedOp)
-            || (!plugin.runtime && !operation(requestedOp))) {
+        const hostOperation = operation(requestedOp) && (!plugin.runtime || plugin.hostOperations?.includes(requestedOp));
+        if (requestedOp === null || (!plugin.capabilities.includes(requestedOp)
+            && !hostOperation) || (!plugin.runtime && !hostOperation)) {
           send({ ok: false, error: "operation_not_allowed" });
-        } else if (plugin.runtime) {
+        } else if (plugin.runtime && !hostOperation) {
           if (busy) { send({ ok: false, error: "busy" }); return; }
           busy = true;
           try {
@@ -263,8 +250,7 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
           busy = true;
           try {
             let result: unknown;
-            if (requestedOp === "opportunities.read") result = await getOpportunityFeed(signal);
-            else if (requestedOp === "watch.add") {
+            if (requestedOp === "watch.add") {
               const watch = await callbacks.current.prepareWatch(args, signal, plugin.id);
               if (signal.aborted) return;
               const accepted = await new Promise<boolean>((resolve) => {
@@ -297,9 +283,6 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
               send({ ok: true, result: null });
               callbacks.current.openWatch(id);
               return;
-            } else if (requestedOp === "xsec.import") {
-              if (!record(args) || Object.keys(args).length !== 0) throw new Error("Invalid import request");
-              result = importMonitorGroups(plugin.id);
             } else if (requestedOp === "storage.get" || requestedOp === "storage.set") result = storage(plugin.id, requestedOp, args);
             else throw new Error("Invalid plugin operation");
             send({ ok: true, result });

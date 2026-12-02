@@ -1,0 +1,11 @@
+{
+  "id": "opportunities",
+  "version": "0.1.0",
+  "title": "機會",
+  "description": "價差與資金費機會榜。",
+  "permissions": { "net": [], "core": { "scopes": ["read:catalog", "read:markets"] } },
+  "networkUrlSetting": "sourceUrl",
+  "settingsSchema": { "sourceUrl": { "type": "string" } },
+  "defaults": { "sourceUrl": "" },
+  "panel": { "entry": "index.html", "operations": ["boards", "board.page", "live"] }
+}

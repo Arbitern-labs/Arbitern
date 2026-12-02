@@ -31,7 +31,16 @@ RUN --mount=type=cache,id=arbitern-npm,target=/root/.npm,sharing=locked \
 COPY web/control-ui/ ./
 RUN npm run build
 
-FROM rust:1.91-bookworm AS engine-builder
+FROM ui-builder AS plugin-builder
+
+COPY plugins/sdk/ /src/plugins/sdk/
+COPY plugins/opportunities/plugin.json plugins/opportunities/*.ts /src/plugins/opportunities/
+COPY plugins/opportunities/panel/ /src/plugins/opportunities/panel/
+COPY plugins/xsec/plugin.json plugins/xsec/*.ts /src/plugins/xsec/
+COPY plugins/xsec/panel/ /src/plugins/xsec/panel/
+RUN node build-plugins.mjs
+
+FROM rust:1.99.1-bookworm AS engine-builder
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends rsync \
@@ -83,6 +92,7 @@ COPY --from=deno-downloader /out/deno /usr/local/bin/deno
 COPY --from=ui-builder /src/web/control-ui/dist /app/web/control-ui/dist
 COPY configs/markets.json configs/strategy.json /app/configs/
 COPY plugins/sdk/ /app/plugins/sdk/
+COPY --from=plugin-builder /src/plugins/bundled /app/plugins/bundled
 
 USER arbitern
 WORKDIR /app

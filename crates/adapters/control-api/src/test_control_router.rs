@@ -8,10 +8,10 @@ use super::{
     EpisodeStatePort, ExchangeEventHub, HedgingRuntime, LedgerService, MarketChangeHub,
     MarketStatsService, MarketStore, MarketType, NewAccount, NotificationConfig,
     NotificationDeliveryError, NotificationService, NotificationStatePort, OperatorLogStatePort,
-    OperatorStateError, OpportunityFeedSource, OpportunityRuntime, PairCatalogStore,
-    PersistedLedgerEvent, RegisteredBboMarket, RegisteredMarketSource, Result, Router,
-    SpreadHistoryError, SpreadHistoryPort, SubscriptionCoordinator, TickStore, TradingResetControl,
-    UiPreferences, async_trait, build_router, core_market_stream,
+    OperatorStateError, OpportunityRuntime, PairCatalogStore, PersistedLedgerEvent,
+    RegisteredBboMarket, RegisteredMarketSource, Result, Router, SpreadHistoryError,
+    SpreadHistoryPort, SubscriptionCoordinator, TickStore, TradingResetControl, UiPreferences,
+    async_trait, build_router, core_market_stream,
 };
 use arb_domain::{
     AccountInstrument, AccountScope, Episode, EpisodeEventQuery, EpisodeFill, EpisodeFillPage,
@@ -629,7 +629,6 @@ fn build_state(
         pair_catalog,
         market_stats: Arc::new(MarketStatsService::new(Vec::new())),
         registered_markets: ports.clone(),
-        opportunity_source: OpportunityFeedSource::new(""),
         history: Arc::default(),
         market_queries: ports.clone(),
         tick_store,

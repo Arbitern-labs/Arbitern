@@ -301,7 +301,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (path === "/markets/minimum-pair-order-amount" || path === "/markets/minimum-order-amount") return send(res, 200, "5");
   if (path === "/markets/leverage-limits") return send(res, 200, { min: "1", max: "50", step: "1" });
   if (path === "/opportunities" && method === "POST") return send(res, 201, { opportunity_id: `mock-opp-${Date.now()}` });
-  if (path === "/opportunity-feed") return send(res, 200, opportunityFeed());
   if (path === "/opportunity-metrics") return send(res, 200, watchMetrics());
   if (path === "/markets/halted") return send(res, 200, []);
   if (path === "/markets/minute-candles") return minuteCandles(res, url.searchParams);
@@ -331,34 +330,6 @@ function rateHistory(res: ServerResponse, q: URLSearchParams) {
 }
 
 /* ---------- 机会页的上游推送（模拟机会服务器）：每个币在若干交易所 / 产品上的一腿盘口，每次读取小幅漂移 ---------- */
-const OPP_BASES = ["BTC", "ETH", "SOL", "DOGE", "PEPE", "XRP", "SUI", "WIF", "ARB", "OP", "TIA", "SEI", "ENA", "ONDO", "JUP", "PYTH"];
-const OPP_MARKETS: Array<[string, string, string, boolean, number | null]> = [
-  ["binance", "spot", "USDT", true, null], ["binance", "futures", "USDT", false, 8], ["okx", "spot", "USDT", true, null], ["okx", "futures", "USDT", false, 8],
-  ["bybit", "futures", "USDT", false, 8], ["bitget", "futures", "USDT", false, 8], ["gate", "futures", "USDT", false, 8], ["hyperliquid", "futures", "USDC", false, 1],
-];
-const oppDev = new Map<string, number>();
-function opportunityFeed(): Json {
-  const now = Date.now();
-  const coins = OPP_BASES.map((base, ci) => {
-    const px = PX[base] ?? 10 ** (((ci * 37) % 40) / 10 - 2);
-    const legs = OPP_MARKETS.filter((_, mi) => (ci + mi) % 5 !== 0).map(([venue, type, quote, spot, hours], mi) => {
-      const instrument = venue === "okx" ? `${base}-${quote}${spot ? "" : "-SWAP"}` : venue === "gate" ? `${base}_${quote}` : venue === "hyperliquid" ? base : `${base}${quote}`;
-      const key = `${venue}:${type}:${instrument}`;
-      const dev = (oppDev.get(key) ?? (Math.sin(ci * 7 + mi * 3) * 0.002 + (ci > 10 && mi === 4 ? 0.006 : 0))) * 0.9 + (Math.random() - 0.5) * 0.0004;
-      oppDev.set(key, dev);
-      const mid = px * (1 + dev), half = mid * 0.0001 * (1 + ci / 4);
-      return {
-        venue, market_type: type, kind: spot ? "spot" : "contract", instrument, base_asset: base, quote_asset: quote,
-        bid: (mid - half).toPrecision(6), ask: (mid + half).toPrecision(6),
-        volume_24h_quote: String(Math.round(10 ** (8.5 - ci / 4 - mi / 6))),
-        funding_rate: spot ? null : String((0.0001 + Math.sin(ci + mi) * 0.0002).toFixed(6)), funding_interval_hours: hours,
-      };
-    });
-    return { base, observed_at: now - Math.round(Math.random() * 1500), legs };
-  });
-  return { source: "mock", coins };
-}
-
 /* ---------- 控制流 WebSocket：最小握手，只下发快照与心跳 ---------- */
 function wsFrame(text: string): Buffer {
   const payload = Buffer.from(text);

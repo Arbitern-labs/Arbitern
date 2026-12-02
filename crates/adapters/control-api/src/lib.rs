@@ -174,11 +174,6 @@ use opening_preview_api::{get_minimum_order_amount, get_minimum_pair_order_amoun
 mod leverage_api;
 use leverage_api::get_leverage_limits;
 
-#[path = "control_api_opportunity_source.rs"]
-mod opportunity_source_api;
-pub use opportunity_source_api::OpportunityFeedSource;
-use opportunity_source_api::get_opportunity_feed;
-
 #[path = "control_api_minute_candles.rs"]
 mod minute_candles_api;
 use minute_candles_api::{CoreHistoryState, get_minute_candles};
@@ -322,7 +317,6 @@ struct ControlApiState {
     pair_catalog: Arc<PairCatalogStore>,
     market_stats: Arc<MarketStatsService>,
     registered_markets: Arc<dyn RegisteredMarketSource>,
-    opportunity_source: OpportunityFeedSource,
     history: Arc<arb_history_service::HistoryService>,
     market_queries: Arc<dyn ControlMarketQuery>,
     tick_store: Arc<TickStore>,
@@ -360,7 +354,6 @@ pub struct ControlApiDependencies {
     pub tick_store: Arc<TickStore>,
     pub market_changes: Arc<MarketChangeHub>,
     pub registered_markets: Arc<dyn RegisteredMarketSource>,
-    pub opportunity_source: OpportunityFeedSource,
     pub pair_catalog: Arc<PairCatalogStore>,
     pub market_stats: Arc<MarketStatsService>,
     pub market_queries: Arc<dyn ControlMarketQuery>,
@@ -517,7 +510,6 @@ pub async fn start_control_api(
         pair_catalog,
         market_stats,
         registered_markets,
-        opportunity_source,
         market_queries,
         market_store,
         account_mirror,
@@ -556,7 +548,6 @@ pub async fn start_control_api(
         pair_catalog,
         market_stats,
         registered_markets,
-        opportunity_source,
         history: Arc::default(),
         market_queries,
         tick_store,
@@ -838,7 +829,6 @@ fn build_router(
             "/api/v1/spread-history",
             get(get_spread_history).delete(clear_spread_history),
         )
-        .route("/api/v1/opportunity-feed", get(get_opportunity_feed))
         .route("/api/v1/opportunity-metrics", get(list_opportunity_metrics))
         .route(
             "/api/v1/opportunity-query",

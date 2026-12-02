@@ -31,7 +31,7 @@ RUN apt-get update \
     && chown -R arbitern:arbitern /app /var/lib/arbitern-plugins/notifications
 
 COPY --from=notifications-builder /out/arb-notifications /usr/local/bin/arb-notifications
-COPY plugins/opportunities/arb-supervisor.mjs /plugin/arb-supervisor.mjs
+COPY plugins/notifications/supervisor.mjs /plugin/supervisor.mjs
 COPY plugins/notifications/panel/ /app/panel/
 
 USER arbitern:arbitern
@@ -44,4 +44,4 @@ ENV ARB_SUPERVISOR_EXECUTABLE=/usr/local/bin/arb-notifications \
 
 EXPOSE 8789
 VOLUME ["/var/lib/arbitern-plugins/notifications"]
-ENTRYPOINT ["node", "/plugin/arb-supervisor.mjs"]
+ENTRYPOINT ["node", "/plugin/supervisor.mjs"]

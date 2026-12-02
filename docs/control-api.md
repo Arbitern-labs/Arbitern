@@ -6,7 +6,7 @@
 
 `GET /api/v1/markets/pair-quotes?symbol=…&symbol=…` 沿用控制台的讀取鑑權。請求須包含兩個不同的公開目錄 `symbol`，格式或數量錯誤回傳 400，未知品種回傳 404。回傳 `{bbo,funding}`，兩個陣列各有兩列，順序與請求一致，列格式沿用 [Core v1 行情讀取](./core-api-v1.md#目錄與行情-rest)的 snapshot 和 funding。查詢只讀內存快照，訂閱由現有擁有者維護。
 
-截面監控在選中或切換配對時讀取其兩腿，並隨既有 30 秒刷新重新取樣。只採用取樣時標記為 `fresh` 的 BBO，任一腿缺少新鮮 BBO 或請求失敗時回退到手續費估算。總覽、配對榜、頂欄摘要、自動選對與超閾值篩選均採用歷史門檻，實時盤口只補入所選配對的當前成本與門檻。分鐘線、回歸比例和加入自選仍由原有流程處理。
+進階機會插件經 Core v1 在選中或切換配對時讀取其兩腿，並隨既有 30 秒刷新重新取樣。只採用取樣時標記為 `fresh` 的 BBO，任一腿缺少新鮮 BBO 或請求失敗時回退到手續費估算。總覽、配對榜、頂欄摘要、自動選對與超閾值篩選均採用歷史門檻，實時盤口只補入所選配對的當前成本與門檻。分鐘線、回歸比例和加入自選仍由原有流程處理。
 
 ## 全賬戶開發清理
 
@@ -197,7 +197,7 @@ PWA 每 5 秒只讀本機樣本，標題僅爲“延遲”，列表只顯示有�
 - 八個交易所 crate 實現 9 個物理 `PairCatalogPort`：arbitern 八個邏輯 Venue，另加 Gate CrossEx 獨立公共協議源。程序啓動先從 SQLite 恢復上次成功目錄，靜態配置只補齊不存在的種子；隨後首刷並每 5 分鐘更新，成功響應只 upsert 實際返回條目，本次缺失項不刪除、不停用且不參與交易判斷。失敗時保留緩存，並按 1–30 秒指數退避重試。Aster Futures/Spot 分別讀取 v3 `exchangeInfo`，公共 WS 使用 `depth20@100ms` 原子更新 BBO。
 - `POST /api/v1/opportunities` 接受目錄中的兩個不同 BBO 市場，以及可選非負 `key_spread_threshold_bps` 和可選正數 `regression_ratio`（不同標的組合的比值迴歸基準，只用於展示，不參與交易；`PUT /api/v1/opportunities/{id}` 同樣接受，未提供時清空）。前端對按比值顯示且尚無迴歸基準的自選組合，在第一份實時行情到達時用兩腿比值寫入一次；之後卡片、詳情與圖表顯示相對它的偏離 %，新建規則默認以它爲迴歸比例。服務端在啓動 Worker 前由 `SubscriptionRegistry` 把選中幣對加入對應產品管線的完整 desired 集合，並同步 reconcile TickStore、MarketStore 與 MarketChangeHub allow-list；Hub 保留既有 receiver，只爲新增 PairId 創建 Watch，並只爲明確歷史 owner 的腿按需建立逐幀流。因此搜索結果不是無法訂閱的展示佔位。
 - `PUT /api/v1/opportunities/{id}` 使用同一請求結構編輯運行期監控。服務端保留原 ID 與 `created_at_ns`，先校驗並激活新兩腿，再原子替換 SQLite 定義和切換 Worker/Projection；新 Worker 啓動失敗會恢復舊定義和舊任務，因此不會用“先刪後建”丟失該 ID 下的價差歷史。由 `strategy.json` 啓動的固定監控不轉換爲運行期定義，修改它仍需更新配置並重啓。
-- `GET /api/v1/opportunity-feed` 是 PWA 機會頁的上游推送讀取端點：`arb-engine` 只讀拉取由 Apps 注入 `arb-control-api` 的機會源 `/api/opportunities`（價差榜與資金費差榜各前 100 行，帶 `maxAgeMs=30000` 只取兩腿盤口 30 秒內更新的組合，低於成交額門檻而停採的市場不推送），按 `marketId` 去重拆成單腿，並按上游每腿的資產身份 `identity` 分組（缺失時回退 `asset`；同名不同資產如 `CAT` 迷因幣與 Caterpillar 股票分成兩組，`base` 都顯示爲 `CAT`，不會互相組合），只保留本系統支持的永續產品（如 MEXC 被丟棄），每條永續腿的資金費優先取上游 `pairFunding[行id].long/short` 中狀態爲 `current` 或 `disconnected`（斷開時保留的最後觀測）的數據（價差榜行內 `funding` 只在兩腿都有效時才非空），否則回退行內比較字段，等待結算的過期費率顯示爲無資金費；資金費榜失敗時只少了該榜的行；上游不可用時 502。返回 `{ source, coins: [{ base, observed_at, legs: [...] }] }`，每條腿爲 `RegisteredMarketView` 身份字段加 `bid`、`ask`、`price_unit`、`volume_24h_quote`、`funding_rate`、`funding_interval_hours`（類型見 `web/control-ui/src/api/contracts.ts` 的 `OpportunityFeed`）。PWA 每秒輪詢；仍保留對舊服務 404 的兼容處理，顯示“機會源未接入”並改爲每分鐘重試。該數據只用於挑選，加入自選仍走 `POST /api/v1/opportunities`，不進入交易熱路徑。
+外部機會榜由機會插件讀取，加入自選仍走 `POST /api/v1/opportunities`。見[內置套件操作](plugin-runtime.md#內置套件操作)。
 - 機會源上游的 `bid/ask` 已按 `priceMultiplier` 換算爲單個標的，`comparisonBid/comparisonAsk` 再統一爲 USDT。本端點直接用後者作爲展示 `bid/ask`，`price_unit` 固定爲 1，不再乘除倍率；缺少比較價的腿不回退到原生報價。原生 `venue/market_type/instrument/quote_asset` 保留，數量倍率單獨放在 `group.divider`，用於加入前提示。表格的“中位價差”繼續按兩腿比較價的中間價計算對稱百分比，與上游 `spreadBps` 的買賣盤口可成交價差口徑不同。
 - `POST /api/v1/opportunity-query` 是保留的純讀兼容能力。目錄只提供候選分組元數據，服務端只對 TickStore 中當前明確訂閱且仍新鮮的組合求值；查詢本身不啓動行情，也不把完整目錄提升成監控範圍。當前 PWA 不調用該端點，也不把派生候選混入監控欄；監控欄只顯示用戶手動創建或配置恢復的 Worker 投影。
 - `DELETE /api/v1/opportunities/{id}` 僅刪除監控，不接受舊兼容策略 ID，也不產生訂單。刪除會先在 SQLite 寫入 tombstone，再取消該定義的 Worker/Projection task 併發送 `opportunity_removed`；如果 `strategy.json` 配置了啓動固定監控，它同樣會被持久停用，進程重啓後不會復活。後臺按完整 owner 集合協調 `SubscriptionRegistry`；最後一個 configured、watched 或租約 owner 消失後，對應 BBO 會退訂，空閒物理管線會停止並等待 Producer/Consumer 排空。

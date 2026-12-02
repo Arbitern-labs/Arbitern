@@ -8,6 +8,6 @@
 .gstack/
 /.claude/worktrees/
 /plugins/opportunities/node_modules/
-/plugins/opportunities/dist/
+/plugins/bundled/
 /opportunities.key
 /history.key

@@ -148,7 +148,7 @@ null
 | `ARBITERN_CONTROL_DATA_DIR` | `$XDG_DATA_HOME/arbitern` 或 `$HOME/.local/share/arbitern` | 數據基目錄；程序會追加 `control`，不要把 `control` 本身作爲變量值 |
 | `ARBITERN_CONTROL_MASTER_KEY` | 首次運行生成本地 `master.key` | 32 字節 Base64 主密鑰；生產環境由祕密存儲注入 |
 
-Core 與獨立機會插件均從運行時環境變量 `ARBITERN_OPPORTUNITIES_SOURCE_URL` 讀取機會源端點。值須爲不含內嵌憑據的 HTTP(S) URL，無默認地址。未配置或無效時，Core 機會接口回傳 502，插件無法啓動。
+機會源地址在工作臺的機會插件設定中配置。見[內置套件操作](plugin-runtime.md#內置套件操作)。
 
 控制服務端口固定爲 `8787`，Vite 開發/預覽 PWA 端口固定爲 `5173`，兩者在端口被佔用時都會直接啓動失敗。默認控制服務只允許 loopback；Docker 通過 `ARBITERN_AUTH_REQUIRED=true` 配合 `ARBITERN_CONTROL_HOST=0.0.0.0` 監聽容器端口。`ARBITERN_PUBLIC_URL` 隻影響通知深鏈，不改變控制面綁定。生產訪問必須先通過 Cloudflare Access；TOTP 可以跳過並在設置頁按需綁定或移除，綁定後纔要求 6 位動態碼。應用不再創建本地賬號或密碼。
 

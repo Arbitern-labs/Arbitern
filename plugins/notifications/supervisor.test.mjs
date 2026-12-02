@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { restartBackoff, supervise } from "./arb-supervisor.mjs";
+import { restartBackoff, supervise } from "./supervisor.mjs";
 
 test("restart delay doubles up to five seconds", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 100].map(restartBackoff), [250, 500, 1000, 2000, 4000, 5000, 5000]);

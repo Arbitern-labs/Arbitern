@@ -1,12 +1,5 @@
 [
   {
-    "id": "opportunities",
-    "version": "0.1.0",
-    "entry": "http://localhost:8788/",
-    "title": "市場機會",
-    "capabilities": ["storage.get", "storage.set", "watch.add"]
-  },
-  {
     "id": "notifications",
     "version": "0.1.0",
     "entry": "http://localhost:8789/",
