@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>通知投遞</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f4f6f8;
+      color: #16202a;
+    }
+    body { margin: 0; padding: 24px; }
+    main { width: min(920px, 100%); margin: 0 auto; }
+    header { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+    h1 { font-size: 1.5rem; margin: 0; }
+    h2 { font-size: 1rem; margin: 0; }
+    button { border: 1px solid #8b9aa8; border-radius: 6px; background: transparent; color: inherit; padding: 6px 10px; cursor: pointer; }
+    button:disabled { cursor: wait; opacity: .55; }
+    .muted, .empty { color: #526272; }
+    .card { background: #fff; border: 1px solid #d6dee5; border-radius: 10px; padding: 18px; margin-top: 18px; }
+    .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
+    .metric { border: 1px solid #d6dee5; border-radius: 8px; padding: 12px; }
+    .metric strong { display: block; font-size: 1.4rem; margin-top: 4px; }
+    .pill { display: inline-block; border-radius: 999px; padding: 3px 9px; font-size: .85rem; background: #e8edf1; }
+    .pill.ok { background: #d8f3e8; color: #176b4c; }
+    .pill.warn { background: #fff0c9; color: #785511; }
+    .pill.error { background: #ffe0e4; color: #8d1f2b; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #d6dee5; border-radius: 8px; overflow: hidden; }
+    th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid #d6dee5; }
+    th { background: #edf2f5; font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    .notice { margin: 18px 0 0; }
+    @media (max-width: 560px) {
+      body { padding: 14px; }
+      .summary { grid-template-columns: 1fr; }
+      th, td { padding: 9px 7px; font-size: .9rem; }
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { background: #11161b; color: #e8eef3; }
+      .card, table { background: #1b232b; border-color: #34424f; }
+      th { background: #202b34; }
+      .muted, .empty { color: #aebbc6; }
+      .pill.ok { background: #153f31; color: #9be3c4; }
+      .pill.warn { background: #4d3b16; color: #f1cf81; }
+      .pill.error { background: #4d2026; color: #ffb3bb; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>通知投遞</h1>
+        <p class="muted">Core 事件流與投遞器狀態</p>
+      </div>
+      <button id="refresh" type="button">重新整理</button>
+    </header>
+    <p id="notice" class="notice" role="status" aria-live="polite">正在讀取…</p>
+    <section class="card" aria-labelledby="overview-title">
+      <h2 id="overview-title">總覽</h2>
+      <div class="summary">
+        <div class="metric"><span class="muted">模式</span><strong id="mode">—</strong></div>
+        <div class="metric"><span class="muted">串流</span><strong id="stream-count">—</strong></div>
+        <div class="metric"><span class="muted">缺口</span><strong id="gap-count">—</strong></div>
+      </div>
+    </section>
+    <section class="card" aria-labelledby="streams-title">
+      <h2 id="streams-title">事件串流</h2>
+      <p id="empty" class="empty">尚無串流資料</p>
+      <table id="streams" hidden>
+        <thead><tr><th scope="col">授權主體數</th><th scope="col">狀態</th><th scope="col">缺口</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+  <script defer src="/panel.js"></script>
+</body>
+</html>

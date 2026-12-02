@@ -289,3 +289,82 @@ docker compose up --build -d
 名稱使用小寫 ASCII 字母、數字、連字符及下劃線，`opportunities` 保留給原有入口。相對 `secretFile` 從清單所在目錄解析。每個身份使用獨立文件及隨機值，格式與機會插件相同。Core 讀取全部部署文件，每個插件只需掛載自己的 bearer。空的授權清單不授予任何卡片或品種事件。公開目錄和行情仍按 v1 的 `read:catalog` 及 `read:markets` 授權。部署身份只接受只讀 scope，卡片命令仍由控制台簽發的令牌授權。
 
 未設清單環境變量時，Core 可以在沒有任何部署祕密文件的情況下啓動。既有 Compose 機會插件繼續使用 `ARBITERN_DEPLOYMENT_BEARER_FILE`。顯式配置的清單或其中的祕密文件若缺失、無效，或身份名稱／bearer 重複，Core 啓動失敗。更新授權、輪換或撤銷後重啓 Core，並在輪換時同步更新對應插件的文件。
+
+### 通知插件（P4b，可選）
+
+通知服務不在基礎 `docker-compose.yml` 中；它由 `docker-compose.notifications.yml` 額外啓用，因此 Core-only 和機會插件部署不受影響。覆蓋文件會把 Core 的面板清單換成 `plugins/notifications/registry.json`（其中同時保留機會與通知項），並把同一份具名身份清單以唯讀方式掛入 Core 和通知容器。
+
+先準備通知身份的 bearer 和操作員祕密文件。文件內容不寫入倉庫；bearer 使用與其他部署身份相同的 `arbitern_` 加無填充 Base64URL 格式，操作員文件由通知服務讀取且不會放入面板或狀態響應：
+
+```sh
+(umask 077; set -C; printf 'arbitern_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > notifications.key)
+(umask 077; set -C; openssl rand -hex 32 > notifications.operator.key)
+sudo chown 10001:10001 notifications.key notifications.operator.key
+docker compose -f docker-compose.yml -f docker-compose.notifications.yml config
+docker compose -f docker-compose.yml -f docker-compose.notifications.yml build notifications
+docker compose -f docker-compose.yml -f docker-compose.notifications.yml up -d arbitern notifications
+```
+
+默認清單中的 `notifications` 身份使用 `read:events`、`read:cards`，並帶有僅供啓動驗證的 `example-card` grants；部署前必須按實際卡片 ID 和完整品種鍵編輯 `plugins/notifications/deployment-identities.json`，再重啓 Core 和通知服務。可用 `ARBITERN_DEPLOYMENT_IDENTITIES_SOURCE` 指向不在倉庫內的同格式清單；可用 `NOTIFICATIONS_BEARER_SOURCE` 和 `NOTIFICATIONS_OPERATOR_SECRET_SOURCE` 指向相應文件。兩個服務均以 UID 10001 讀取祕密，更新權限或輪換 bearer 後必須同步重啓。
+
+清單中的每個 `secretFile` 都必須在兩個容器內可讀。默認單身份使用 Compose secret `/run/secrets/notifications_bearer`；每條連線最多 64 個主體，每個 bearer 最多兩條連線。增加 `notifications-*` 分片時，把分片 bearer 放在宿主機受限目錄，令每項改用該目錄在容器內的絕對路徑，並在兩個服務各增加同一個唯讀目錄掛載。例如：
+
+```yaml
+services:
+  arbitern:
+    volumes:
+      - type: bind
+        source: ${NOTIFICATIONS_SECRET_DIR}
+        target: /run/notifications-secrets
+        read_only: true
+        bind:
+          create_host_path: false
+  notifications:
+    volumes:
+      - type: bind
+        source: ${NOTIFICATIONS_SECRET_DIR}
+        target: /run/notifications-secrets
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+分片清單可將 `secretFile` 寫成 `/run/notifications-secrets/notifications-2.key` 等絕對路徑；不要把該目錄、bearer 或含實際 grants 的私有清單提交到倉庫。這個掛載只在確實使用分片時加入，默認 Compose 仍使用單個 Compose secret。
+
+通知容器使用 `arb-supervisor` 作為入口，監督 `/healthz` 並在 worker 退出或失去響應時按有界退避重啓。supervisor 默認仍以 Node 啓動機會服務；通知鏡像通過 `ARB_SUPERVISOR_EXECUTABLE` 和 JSON 字符串 `ARB_SUPERVISOR_ARGS` 選擇 Rust worker，兩者均不改變機會插件的既有測試路徑。其固定版本鏡像、`notifications-data` 命名卷和插件面板可單獨升級或回滾；基礎 Core 與機會服務不需要改動。面板預設入口為 `http://localhost:8789/`，只以無憑據請求同源 `/status`，響應只展示 `mode` 和每個串流的 `subjects`、`state`、`gaps`。由於工作臺 iframe 使用 opaque origin，`/status` 返回 `Access-Control-Allow-Origin: null`；面板以腳本自身 URL 明確解析 `/status`，不保存 bearer、操作員祕密或渠道內容。
+
+通知鏡像使用 BuildKit，Rust 階段以單一 Cargo job 構建，透過固定 cache mount 複用依賴與編譯產物。靜態面板只在最終階段複製。重複構建可檢查 Rust 產物層命中緩存。
+
+未設 `NOTIFICATIONS_TEST_DESTINATIONS_FILE` 時，服務採用 `log-only` 模式，不向外部渠道投遞；僅在該環境變量指向包含通知配置數組的受限文件時才啓用測試目的地。該文件使用通知服務的 `NotificationConfig` JSON 形狀，不能把祕密直接放入 Compose、清單、面板或日誌。跨主機部署時，將合併清單通過 `ARBITERN_PLUGIN_REGISTRY_FILE` 指向瀏覽器可達的 HTTPS 面板地址，並由外部反向代理保護服務入口。
+
+測試目的地文件也必須從容器內的唯讀路徑讀取。可在本地額外的 Compose 覆蓋中加入以下服務片段（源文件放在倉庫外），再把環境變量設爲容器路徑：
+
+```yaml
+services:
+  notifications:
+    volumes:
+      - type: bind
+        source: ${NOTIFICATIONS_TEST_DESTINATIONS_SOURCE}
+        target: /app/config/test-destinations.json
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      NOTIFICATIONS_TEST_DESTINATIONS_FILE: /app/config/test-destinations.json
+```
+
+未載入這個額外覆蓋時不要設置 `NOTIFICATIONS_TEST_DESTINATIONS_FILE`；Compose 基礎通知覆蓋會保持該變量未設，服務因此維持 `log-only`。
+
+渠道 CRUD 和測試接口與無憑據的 `/status` 分開，所有 `/channels` 路由都要求 `Authorization: Bearer <operator-secret>`：
+
+| 方法與路徑 | 請求形狀 | 說明 |
+|---|---|---|
+| `GET /channels` | — | 返回不含渠道密鑰的已保存渠道 |
+| `POST /channels` | `{alias,cooldown,config}` | 新增渠道；成功返回 `201` 和脫敏視圖 |
+| `PATCH /channels/{id}` | `{alias,cooldown,disabled}` | 更新別名、冷卻毫秒數或停用狀態 |
+| `DELETE /channels/{id}` | — | 刪除已保存渠道 |
+| `POST /channels/test` | `{kind:"saved",id}` 或 `{kind:"config",config}` | 投遞一次測試消息 |
+
+`config` 必須使用現有 `NotificationConfig` 的精確 JSON：`channel` 使用 snake_case，變體字段使用 camelCase。操作員接口只接受有效配置，測試目的地還必須命中 `NOTIFICATIONS_TEST_DESTINATIONS_FILE` 的完整配置 allowlist；未配置 allowlist 時只記錄 `log-only` 結果，不會向外部渠道發送。渠道服務禁用 HTTP redirect，避免配置 URL 被轉向未預期的地址。
+
+游標和事件 ID 在插件卷的 `events.sqlite3` 中持久化。外部 HTTP 已完成而游標／ID 事務尚未提交時若進程崩潰，重連可能重複投遞；渠道端故障或回放缺口也可能使事件未投遞。Core 重啓或回放超出窗口時，缺口會持久顯示並嘗試重新讀取已授權卡片的當前狀態；一次性事件（例如已經消失的狀態轉換）可能無法補回，面板應保留 `resync_required` 或 `gaps` 提示直到恢復。

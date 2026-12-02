@@ -77,6 +77,7 @@ pub enum Judgement {
 struct Input {
     subject: EventSubject,
     judgement: Judgement,
+    notification_lines: Option<Vec<String>>,
     occurred_at_ms: i64,
 }
 
@@ -87,6 +88,7 @@ pub struct CoreEvent {
     pub occurred_at_ms: i64,
     pub subject: EventSubject,
     pub judgement: Judgement,
+    pub notification_lines: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -129,14 +131,25 @@ impl EventPublisher {
                 card_id: card_id.into(),
             },
             judgement,
+            notification_lines: None,
             occurred_at_ms,
         });
     }
 
     pub fn publish(&self, subject: EventSubject, judgement: Judgement) {
+        self.publish_with_notification(subject, judgement, None);
+    }
+
+    pub(crate) fn publish_with_notification(
+        &self,
+        subject: EventSubject,
+        judgement: Judgement,
+        notification_lines: Option<Vec<String>>,
+    ) {
         self.offer(Input {
             subject,
             judgement,
+            notification_lines,
             occurred_at_ms: event_time_ms(),
         });
     }
@@ -250,6 +263,7 @@ impl EventDispatcher {
                             cursor,
                             subject: input.subject,
                             judgement: input.judgement,
+                            notification_lines: input.notification_lines,
                             occurred_at_ms: input.occurred_at_ms,
                         });
                         if replay.events.len() == CAPACITY

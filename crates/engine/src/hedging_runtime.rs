@@ -1631,12 +1631,13 @@ impl HedgingStrategyWorker {
                 CardPriceAlertEvent::Greater { label, .. } => format!("价格指标高于 {label}"),
                 CardPriceAlertEvent::Less { label, .. } => format!("价格指标低于 {label}"),
             };
-            self.runtime_hedgings.publish_judgement(&self.id, || {
-                crate::core_events::Judgement::PriceAlert(event)
-            });
-            self.runtime_hedgings
-                .enqueue_notification(format!("{}: {text}", record.state.display_name))
-                .await;
+            let message = format!("{}: {text}", record.state.display_name);
+            self.runtime_hedgings.publish_judgement_with_notification(
+                &self.id,
+                || crate::core_events::Judgement::PriceAlert(event),
+                std::slice::from_ref(&message),
+            );
+            self.runtime_hedgings.enqueue_notification(message).await;
         }
     }
 
@@ -4340,9 +4341,12 @@ impl ThresholdMonitor {
             let long_label = notification_leg_label(&hedging.long);
             let short_label = notification_leg_label(&hedging.short);
             for judgement in judgements {
-                self.runtime_hedgings
-                    .publish_judgement(&hedging.id, || judgement.event());
                 let message = judgement.message(&long_label, &short_label);
+                self.runtime_hedgings.publish_judgement_with_notification(
+                    &hedging.id,
+                    || judgement.event(),
+                    &message,
+                );
                 if let Err(error) = self.notifications.send(message).await {
                     tracing::warn!(target: "arb_engine::hedging_runtime", hedging = %hedging.id, %error, "threshold notification failed");
                 }

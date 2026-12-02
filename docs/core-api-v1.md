@@ -70,6 +70,8 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 
 事件信封含 `id`、`cursor`、`occurred_at_ms`、`type`、`subject` 和 `data`。主體為 `{card_id}` 或 `{symbol}`。定點十進制使用字串，時間使用整數 Unix 毫秒。
 
+`notification_lines` 是可省略的頂層欄位，值為非空字串陣列。Core 實際產生的閾值和價格提醒附帶既有投遞文案，保留名稱、腿標籤和格式。停牌和復牌附帶品種標籤和原生狀態，同一事件的品種授權不暴露相關策略名稱。其他事件省略此欄位。消費者可按欄位存在與否選擇投遞；其缺失沒有額外判定語義。
+
 | type | data |
 | --- | --- |
 | `card.threshold.triggered` | `threshold_id`、`limit`、`unit`。公式判定以既有通知閾值作為參數，百分比使用比例值（`"0.01"` 為 1%） |

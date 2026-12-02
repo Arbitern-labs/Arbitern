@@ -26,14 +26,30 @@ impl NotificationHttpAdapter {
     ///
     /// Returns an error when the process HTTP client cannot be constructed.
     pub fn new(public_url: Option<String>) -> Result<Self, NotificationDeliveryError> {
-        let client = Client::builder()
-            .timeout(DELIVERY_TIMEOUT)
-            .build()
-            .map_err(|_| {
-                NotificationDeliveryError::Delivery(
-                    "failed to construct notification HTTP client".into(),
-                )
-            })?;
+        Self::with_client(public_url, Client::builder())
+    }
+
+    /// Builds a delivery adapter that sends only to the configured URLs, with redirects disabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process HTTP client cannot be constructed.
+    pub fn without_redirects() -> Result<Self, NotificationDeliveryError> {
+        Self::with_client(
+            None,
+            Client::builder().redirect(reqwest::redirect::Policy::none()),
+        )
+    }
+
+    fn with_client(
+        public_url: Option<String>,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, NotificationDeliveryError> {
+        let client = builder.timeout(DELIVERY_TIMEOUT).build().map_err(|_| {
+            NotificationDeliveryError::Delivery(
+                "failed to construct notification HTTP client".into(),
+            )
+        })?;
         Ok(Self {
             client,
             public_url: public_url.map(|value| value.trim_end_matches('/').to_owned()),
@@ -279,5 +295,164 @@ mod tests {
         let error = rejected("Bark", 500, &"x".repeat(500)).to_string();
         assert!(error.len() < 300);
         assert!(!error.contains(&"x".repeat(201)));
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use adapter_sqlite::SqlitePersistenceAdapter;
+    use arb_domain::Notification;
+    use arb_notification_service::NotificationService;
+    use arb_ports::NotificationStatePort;
+    use axum::{Json, Router, extract::Path, routing::post};
+    use std::sync::{Arc, Mutex};
+
+    struct TlsListener(tokio::net::TcpListener, tokio_rustls::TlsAcceptor);
+
+    impl axum::serve::Listener for TlsListener {
+        type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+        type Addr = std::net::SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            loop {
+                let (stream, addr) = self.0.accept().await.unwrap();
+                if let Ok(stream) = self.1.accept(stream).await {
+                    return (stream, addr);
+                }
+            }
+        }
+
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            self.0.local_addr()
+        }
+    }
+
+    async fn tls_fixture(
+        router: Router,
+    ) -> (String, reqwest::ClientBuilder, tokio::task::JoinHandle<()>) {
+        let tls = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lark_base = format!("https://localhost:{}", tls.local_addr().unwrap().port());
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let tls_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
+            )
+            .unwrap();
+        let server = tokio::spawn(async {
+            axum::serve(TlsListener(tls, Arc::new(tls_config).into()), router)
+                .await
+                .unwrap();
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .add_root_certificate(reqwest::Certificate::from_der(cert.der()).unwrap());
+        (lark_base, client, server)
+    }
+
+    #[tokio::test]
+    async fn fake_http_batch_covers_three_channels_cooldown_disabled_and_partial_failure() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let calls = seen.clone();
+        let router = Router::new().route(
+            "/{*path}",
+            post(move |Path(path): Path<String>, Json(body): Json<Value>| {
+                let calls = calls.clone();
+                async move {
+                    let response = match path.as_str() {
+                        "lark" => json!({"code":0}),
+                        "bark" => json!({"code":200}),
+                        path if path.starts_with("bot") => json!({"ok":true}),
+                        _ => json!({"code":1}),
+                    };
+                    calls.lock().unwrap().push((path, body));
+                    Json(response)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let http_router = router.clone();
+        let server = tokio::spawn(async { axum::serve(listener, http_router).await.unwrap() });
+        let (lark_base, client, tls_server) = tls_fixture(router).await;
+        let db = std::env::temp_dir().join(format!(
+            "arbitern-notification-http-{}.sqlite3",
+            std::process::id()
+        ));
+        let state = Arc::new(SqlitePersistenceAdapter::open(&db).unwrap());
+        let mut adapter = NotificationHttpAdapter::with_client(None, client).unwrap();
+        adapter.telegram_api_base.clone_from(&base);
+        let lark = |path| NotificationConfig::Lark {
+            webhook_url: format!("{lark_base}/{path}"),
+        };
+        for (id, config, disabled) in [
+            ("lark", lark("lark"), false),
+            (
+                "bark",
+                NotificationConfig::Bark {
+                    push_url: format!("{base}/bark"),
+                    level: BarkLevel::Active,
+                    sound: "minuet".into(),
+                    call: false,
+                    volume: 5,
+                },
+                false,
+            ),
+            (
+                "telegram",
+                NotificationConfig::Telegram {
+                    bot_token: format!("123456:{}", "x".repeat(35)),
+                    chat_id: "@ops".into(),
+                    disable_notification: true,
+                },
+                false,
+            ),
+            ("failing", lark("fail"), false),
+            ("disabled", lark("disabled"), true),
+        ] {
+            state
+                .insert_notification(Notification {
+                    id: id.into(),
+                    alias: id.into(),
+                    config,
+                    cooldown_ms: 1000,
+                    disabled,
+                })
+                .await
+                .unwrap();
+        }
+        let service = NotificationService::new(state, Arc::new(adapter));
+        let lines = vec!["标题 <A>".into(), "正文 & B".into()];
+        let report = service.send_at(lines.clone(), 100).await.unwrap();
+        assert_eq!(
+            (report.delivered, report.failed, report.disabled),
+            (3, 1, 1)
+        );
+        assert_eq!(service.send_at(lines, 101).await.unwrap().cooled_down, 4);
+        {
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            assert!(
+                calls.iter().any(|(path, body)| path == "lark"
+                    && body["content"]["text"] == "标题 <A>\n正文 & B")
+            );
+            assert!(calls.iter().any(|(path, body)| path == "bark"
+                && body["title"] == "标题 <A>"
+                && body["body"] == "正文 & B"));
+            assert!(
+                calls
+                    .iter()
+                    .any(|(path, body)| path.ends_with("/sendMessage")
+                        && body["text"] == "<b>标题 &lt;A&gt;</b>\n正文 &amp; B")
+            );
+        }
+        drop(service);
+        std::fs::remove_file(db).unwrap();
+        server.abort();
+        tls_server.abort();
     }
 }
