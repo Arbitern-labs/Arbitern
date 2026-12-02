@@ -166,7 +166,6 @@ async function servePanel(page, origin, id = "xsec", hostOperations = []) {
     entry: `/plugin-panels/${id}/index.html`,
     capabilities: manifest.panel?.operations ?? [],
     hostOperations,
-    runtime: true,
   };
 }
 

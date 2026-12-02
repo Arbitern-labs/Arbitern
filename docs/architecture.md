@@ -34,7 +34,7 @@ Core 負責交易場所接入、行情與歷史資料（含 K 線和費率）、
 
 ## 插件宿主
 
-Apps 在控制面就緒後啓動獨立 supervisor。SQLite Adapter 透過插件持久化端口保存安裝狀態，控制 API 透過另一端口轉發管理與面板訊息。插件子進程只透過本機 Bearer Core v1 或有界的 stdin/stdout 訊框與宿主交互，Core v1 重用現有 scope、grants 與串流撤銷。具名部署身份暫供獨立通知服務使用。見 [插件運行時](plugin-runtime.md)。
+Apps 在控制面就緒後啓動獨立 supervisor。SQLite Adapter 透過插件持久化端口保存安裝狀態，控制 API 透過另一端口轉發管理與面板訊息。插件子進程只透過本機 Bearer Core v1 或有界的 stdin/stdout 訊框與宿主交互，Core v1 重用現有 scope、grants 與串流撤銷。實例令牌由 Core 簽發，隨插件進程退出而撤銷。見 [插件運行時](plugin-runtime.md)。
 
 ## 通知插件
 

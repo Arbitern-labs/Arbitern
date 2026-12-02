@@ -696,10 +696,10 @@ impl PluginControlPort for Host {
                 json!({
                     "id": installed.row.id, "version": installed.row.version, "title": installed.manifest.title,
                     "entry": format!("/plugin-panels/{}/{}", installed.row.id, panel.entry),
-                    "capabilities": panel.operations, "hostOperations": host_operations, "runtime": true,
+                    "capabilities": panel.operations, "hostOperations": host_operations,
                 })
             } else {
-                json!({"id": installed.row.id, "runtime": true, "active": false})
+                json!({"id": installed.row.id, "active": false})
             }
         }).collect())
     }

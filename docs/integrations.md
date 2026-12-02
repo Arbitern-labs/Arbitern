@@ -92,8 +92,8 @@ OKX 私有 REST 時間戳（2026-09-21）：賬戶發現、賬戶同步、歷史
 | Binance | Options | 未接入 | 獨立產品行情接口 | — |
 | Binance | 成交 | 未支持 | Adapter 會拒絕 | — |
 | Lark | 閾值/測試通知 | 多行文本 | webhook `msg_type=text`，`content.text` 以換行連接 | webhook URL |
-| Bark | 閾值/測試通知 | 標題 + 多行正文 | push URL JSON；level/sound/call/volume，可附 PWA icon/deep link | 設備 push URL |
-| Telegram | 閾值/測試通知 | HTML 安全的標題 + 多行正文 | Bot API `sendMessage`，支持 `disable_notification` | bot token + chat id |
+| Bark | 閾值/測試通知 | 標題 + 多行正文 | push URL JSON，使用 `title` 和 `body` | 設備 push URL |
+| Telegram | 閾值/測試通知 | 多行純文字 | Bot API `sendMessage`，使用 `chat_id` 和 `text` | bot token + chat id |
 
 ## 公共 BBO 僅使用 WebSocket
 

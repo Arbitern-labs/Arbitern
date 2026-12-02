@@ -238,29 +238,7 @@ Swarm 沿原配置單副本 stop-first 更新完成；服務健康，6 個賬戶
 
 ### 內置機會與進階機會
 
-基礎鏡像包含三個 Deno 套件。控制資料目錄第一次啓動時會預裝並啓用機會、進階機會和通知，授予其宣告的 Core 權限。操作者可在「系統設定 → 插件」管理套件、授權、外部來源與通知渠道。機會榜地址通過插件設定與精確主機和端口授權配置，操作見[插件運行時](plugin-runtime.md#內置套件操作)。
-
-### 具名部署身份
-
-獨立通知服務暫時依賴具名只讀身份。把 JSON 清單以唯讀方式掛入 Core，並將 `ARBITERN_DEPLOYMENT_IDENTITIES_FILE` 設爲清單路徑。每項須明列 `name`、`secretFile`、`scopes` 和 `grants`。
-
-```json
-[
-  {
-    "name": "external-events",
-    "secretFile": "/run/secrets/external_events_bearer",
-    "scopes": ["read:events", "read:cards"],
-    "grants": {
-      "cardIds": ["example-card"],
-      "symbolKeys": ["binance:spot:BTCUSDT"]
-    }
-  }
-]
-```
-
-名稱使用小寫 ASCII 字母、數字、連字符及下劃線。相對 `secretFile` 從清單所在目錄解析。每個身份使用獨立文件及隨機值，格式爲 `arbitern_` 加 32 字節的無填充 Base64URL。Core 讀取全部部署文件，每個插件只需掛載自己的 bearer。空的授權清單不授予任何卡片或品種事件。公開目錄和行情仍按 v1 的 `read:catalog` 及 `read:markets` 授權。部署身份只接受只讀 scope，卡片命令仍由控制台簽發的令牌授權。
-
-未設清單環境變量時，Core 可以在沒有任何部署祕密文件的情況下啓動。顯式配置的清單或其中的祕密文件若缺失、無效，或身份名稱／bearer 重複，Core 啓動失敗。更新授權、輪換或撤銷後重啓 Core，並在輪換時同步更新對應插件的文件。
+基礎鏡像包含三個 Deno 套件。控制資料目錄首次啓動時預裝並啓用機會、進階機會和通知。機會與進階機會按清單批准目錄與行情讀取，通知的渠道與授權預設為空。刪除結果跨重啓保留，可在設定頁顯式重裝，重裝後由操作者重新啓用和授權。操作者可在「系統設定 → 插件」管理套件、授權、外部來源與通知渠道。機會榜地址通過插件設定與精確主機和端口授權配置，操作見[插件運行時](plugin-runtime.md#內置套件操作)。
 
 ### 內置通知
 

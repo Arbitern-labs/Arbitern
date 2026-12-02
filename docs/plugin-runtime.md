@@ -19,7 +19,7 @@ SQLite `plugins` 表保存身份、版本、來源、安裝時間、啓用、設
 
 ## 實例與 SDK
 
-子進程經 stdin 接收啓動訊框。實例 Bearer 的摘要在 Core 內存中保存，租期 30 秒並隨健康探測續期。退出、停用和配置變更會撤銷 Bearer 與相關串流。插件專用 loopback listener 只掛 `/api/core/v1` 並只接受實例 Bearer。公開 Core v1 接受操作者簽發的令牌，並暫時接受獨立通知服務的具名部署身份。
+子進程經 stdin 接收啓動訊框。實例 Bearer 的摘要在 Core 內存中保存，租期 30 秒並隨健康探測續期。退出、停用和配置變更會撤銷 Bearer 與相關串流。插件專用 loopback listener 只掛 `/api/core/v1` 並只接受實例 Bearer。公開 Core v1 接受操作者簽發的令牌。
 
 Supervisor 最多啓用 8 個插件，每 5 秒探測健康，管道每訊框最多 64 KiB。啓動逾時、退出或失去響應時按 1 至 60 秒退避重啓。關閉時限時執行 `onStop`，之後強制回收。Deno 環境清空，網絡授權限於批准地址及 Core loopback，讀寫限於插件自己的 `data/storage/`。V8 old-space 暫定 128 MiB。應只安裝操作者信任的程式。網絡權限涵蓋連入與連出，域名可解析至私網。CPU、RSS、磁碟硬配額與敵對程式所需的 OS 隔離待確認。
 
