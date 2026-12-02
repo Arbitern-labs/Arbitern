@@ -1,0 +1,25 @@
+[package]
+name = "arb-venue-registry"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+arb-domain.workspace = true
+arb-ports.workspace = true
+adapter-aster.workspace = true
+adapter-binance.workspace = true
+adapter-bitget.workspace = true
+adapter-bybit.workspace = true
+adapter-gate.workspace = true
+adapter-hyperliquid.workspace = true
+adapter-kraken.workspace = true
+adapter-okx.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

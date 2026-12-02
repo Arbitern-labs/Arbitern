@@ -36,7 +36,7 @@ pub use episode_state::{EpisodeStateError, EpisodeStatePort};
 pub use funding_quote::FundingQuotePort;
 pub use market_data::{
     AdapterCommand, AdapterState, AdapterStatus, MarketDataAdapter, MarketStoreWriter,
-    RateHistoryKind, RateHistoryUnsupported,
+    MinuteCandlesUnsupported, RateHistoryKind, RateHistoryUnsupported,
 };
 pub use market_routing::{
     DerivedMarketRouter, MarketPipelineControl, MarketRoute, SubscriptionCoordinator,

@@ -616,68 +616,24 @@ pub(super) async fn hydrate_formula_leg(
 }
 
 pub(super) fn arbitern_formula_market_route(market: &str) -> Result<(Venue, MarketType), ApiError> {
-    let route = match market {
-        "binance-futures" => (Venue::Binance, MarketType::UsdmFutures),
-        "binance-spot" => (Venue::Binance, MarketType::Spot),
-        "binance-stock" => (Venue::Binance, MarketType::Stock),
-        "bybit-futures" => (Venue::Bybit, MarketType::Futures),
-        "bybit-spot" => (Venue::Bybit, MarketType::Spot),
-        "bitget-futures" => (Venue::Bitget, MarketType::Futures),
-        "bitget-spot" => (Venue::Bitget, MarketType::Spot),
-        "gate-futures" => (Venue::Gate, MarketType::Futures),
-        "gate-spot" => (Venue::Gate, MarketType::Spot),
-        "gate-stock" => (Venue::Gate, MarketType::Stock),
-        "okx-futures" => (Venue::Okx, MarketType::Swap),
-        "okx-spot" => (Venue::Okx, MarketType::Spot),
-        "hyperliquid-futures" => (Venue::Hyperliquid, MarketType::Futures),
-        "hyperliquid-spot" => (Venue::Hyperliquid, MarketType::Spot),
-        "aster-futures" => (Venue::Aster, MarketType::Futures),
-        "aster-spot" => (Venue::Aster, MarketType::Spot),
-        "kraken-futures" => (Venue::Kraken, MarketType::Futures),
-        "kraken-spot" => (Venue::Kraken, MarketType::Spot),
-        "gate-crossex-futures" => (Venue::GateCrossEx, MarketType::Futures),
-        "gate-crossex-spot" => (Venue::GateCrossEx, MarketType::Spot),
-        _ => {
-            return Err(ApiError::bad_request(
-                "invalid_formula_evaluation",
-                format!("arbitern 市场不存在：{market}。"),
-            ));
-        }
-    };
-    Ok(route)
+    arb_history_service::legacy_market_route(market).ok_or_else(|| {
+        ApiError::bad_request(
+            "invalid_formula_evaluation",
+            format!("arbitern 市场不存在：{market}。"),
+        )
+    })
 }
 
 pub(super) fn arbitern_formula_market_id(
     venue: Venue,
     market_type: MarketType,
 ) -> Option<&'static str> {
-    match (venue, market_type) {
-        (Venue::Binance, MarketType::UsdmFutures) => Some("binance-futures"),
-        (Venue::Binance, MarketType::Spot) => Some("binance-spot"),
-        (Venue::Binance, MarketType::Stock) => Some("binance-stock"),
-        (Venue::Bybit, MarketType::Futures) => Some("bybit-futures"),
-        (Venue::Bybit, MarketType::Spot) => Some("bybit-spot"),
-        (Venue::Bitget, MarketType::Futures) => Some("bitget-futures"),
-        (Venue::Bitget, MarketType::Spot) => Some("bitget-spot"),
-        (Venue::Gate, MarketType::Futures) => Some("gate-futures"),
-        (Venue::Gate, MarketType::Spot) => Some("gate-spot"),
-        (Venue::Gate, MarketType::Stock) => Some("gate-stock"),
-        (Venue::Okx, MarketType::Swap) => Some("okx-futures"),
-        (Venue::Okx, MarketType::Spot) => Some("okx-spot"),
-        (Venue::Hyperliquid, MarketType::Futures) => Some("hyperliquid-futures"),
-        (Venue::Hyperliquid, MarketType::Spot) => Some("hyperliquid-spot"),
-        (Venue::Aster, MarketType::Futures) => Some("aster-futures"),
-        (Venue::Aster, MarketType::Spot) => Some("aster-spot"),
-        (Venue::Kraken, MarketType::Futures) => Some("kraken-futures"),
-        (Venue::Kraken, MarketType::Spot) => Some("kraken-spot"),
-        (Venue::Gate, MarketType::CrossExFutures) | (Venue::GateCrossEx, MarketType::Futures) => {
-            Some("gate-crossex-futures")
-        }
-        (Venue::Gate, MarketType::CrossExSpot) | (Venue::GateCrossEx, MarketType::Spot) => {
-            Some("gate-crossex-spot")
-        }
-        _ => None,
-    }
+    let (venue, market_type) = match (venue, market_type) {
+        (Venue::Gate, MarketType::CrossExFutures) => (Venue::GateCrossEx, MarketType::Futures),
+        (Venue::Gate, MarketType::CrossExSpot) => (Venue::GateCrossEx, MarketType::Spot),
+        route => route,
+    };
+    arb_history_service::legacy_market_id(venue, market_type)
 }
 
 pub(super) fn parse_formula_overrides(

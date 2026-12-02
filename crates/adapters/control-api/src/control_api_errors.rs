@@ -227,3 +227,13 @@ impl From<super::OpportunityError> for ApiError {
         }
     }
 }
+
+impl From<arb_history_service::HistoryError> for ApiError {
+    fn from(error: arb_history_service::HistoryError) -> Self {
+        Self::new(
+            StatusCode::from_u16(error.status).expect("valid history status"),
+            error.code,
+            error.message,
+        )
+    }
+}

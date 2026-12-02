@@ -878,7 +878,7 @@ async function handleApi(route, state) {
     const to = Number(url.searchParams.get("to"));
     assert(from > 0 && to > from && to - from <= 30 * 86400_000, "history reads require an explicit bounded window");
     (state.historyRequests ??= []).push({ source, id, period, from, to });
-    if (source === "opportunity") {
+    if (source === "opportunity" && !state.emptySpreadHistory) {
       const periodMilliseconds = {
         "1m": 60_000,
         "5m": 5 * 60_000,
@@ -1889,6 +1889,40 @@ async function assertXsecPairQuotes(page, state) {
   }
 }
 
+const HISTORY_ORIGIN = "http://localhost:8790";
+
+async function assertHistoryPluginOutage(page, state) {
+  state.historyPluginEnabled = true;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await button(page, "稍后设置").click();
+  await workbenchTab(page, "公開歷史").click();
+  const panel = page.frameLocator('iframe[title="公開歷史"]');
+  await panel.locator("#symbol").fill("okx:swap:BTC-USDT-SWAP");
+  await panel.locator("#load-candles").click();
+  await assertVisible(panel.locator("#candles tbody tr").first(), "sandbox history query");
+
+  state.historyPluginDown = true;
+  state.emptySpreadHistory = true;
+  await page.evaluate(() => {
+    window.historyChartLabels = new Set();
+    const original = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (label, ...args) {
+      if (this.canvas.closest(".wb-chart")) window.historyChartLabels.add(label);
+      return original.call(this, label, ...args);
+    };
+  });
+  await workbenchTab(page, "自选").click();
+  await page.locator('[data-card="w:opp-existing"] article').click();
+  await waitForCount(() => state.historyPluginFailures ?? 0, 1, "unreachable history plugin");
+  const detail = page.getByRole("region", { name: "价差详情" });
+  await assertVisible(detail.locator(".wb-chart canvas").first(), "live chart without historical points");
+  const watch = state.opportunities.find((row) => row.id === "opp-existing");
+  state.opportunities = state.opportunities.map((row) => row === watch ? { ...watch, gross_spread_bps: "543" } : row);
+  broadcast(state);
+  await page.waitForFunction(() => window.historyChartLabels.has("+5.43%"));
+  assert.equal(await detail.locator(".wb-chart .empty").count(), 0);
+}
+
 async function run() {
   const flows = [
     ["latency", "status bar latency and polling", assertExecutionApiLatency],
@@ -1902,6 +1936,7 @@ async function run() {
     ["fr", "futures-ratio precision, regression, and basis conversion", assertWorkbenchRatio],
     ["risk", "native-pair filtering, stale quotes, risk, and terminal", assertWorkbenchRisk],
     ["xsec", "selected pair quotes, stale BBO fallback, and regression-ratio watch", assertXsecPairQuotes],
+    ["history", "sandbox history panel and live chart with the history plugin down", assertHistoryPluginOutage],
   ];
   const focused = new Map([
     ["--accounts-only", ["accounts"]],
@@ -1914,6 +1949,7 @@ async function run() {
     ["--pair-identity-only", ["spot", "risk"]],
     ["--risk-only", ["risk"]],
     ["--xsec-only", ["xsec"]],
+    ["--history-only", ["history"]],
   ]);
   const args = process.argv.slice(2);
   for (const arg of args) assert(focused.has(arg), `unknown workflow mode ${arg}`);
@@ -1942,7 +1978,12 @@ async function run() {
     page = await context.newPage();
     await page.clock.install();
     page.setDefaultTimeout(DEFAULT_TIMEOUT);
-    page.on("pageerror", (error) => pageErrors.push(String(error.stack || error)));
+    page.on("pageerror", (error) => {
+      // Playwright's service-worker blocker runs in the opaque iframe too.
+      if (state.historyPluginEnabled && error.name === "SecurityError"
+          && error.message.includes("Service worker is disabled because the context is sandboxed")) return;
+      pageErrors.push(String(error.stack || error));
+    });
     page.on("response", (response) => {
       const responseUrl = new URL(response.url());
       const expectedEpisodeFailure = responseUrl.pathname === "/api/v1/episodes"
@@ -1956,6 +1997,7 @@ async function run() {
     });
     page.on("requestfailed", (request) => {
       const error = request.failure()?.errorText || "failed";
+      if (state.historyPluginDown && request.url().startsWith(`${HISTORY_ORIGIN}/api/`)) return;
       // Changed/unmounted views cancel their obsolete read-only requests.
       const pathname = new URL(request.url()).pathname;
       if (error === "net::ERR_ABORTED" && (request.method() === "GET" && (pathname.startsWith("/api/v1/") || pathname === "/plugins/registry.json")
@@ -1968,6 +2010,33 @@ async function run() {
       // checks navigation only and keeps the run offline.
       if (requestUrl.href === "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js") {
         await route.fulfill({ contentType: "application/javascript", body: "" });
+        return;
+      }
+      if (state.historyPluginEnabled && requestUrl.pathname === "/plugins/registry.json" && requestUrl.origin === origin) {
+        await responseJson(route, [{ id: "history", version: "0.1.0", entry: HISTORY_ORIGIN, title: "公開歷史", capabilities: [] }]);
+        return;
+      }
+      if (state.historyPluginEnabled && requestUrl.origin === HISTORY_ORIGIN) {
+        if (requestUrl.pathname.startsWith("/api/")) {
+          assert.equal(route.request().headers().authorization, undefined);
+          assert.equal(route.request().headers().cookie, undefined);
+          if (state.historyPluginDown) {
+            state.historyPluginFailures = (state.historyPluginFailures ?? 0) + 1;
+            await route.abort("connectionrefused");
+          } else {
+            assert.equal(requestUrl.searchParams.get("symbol"), "okx:swap:BTC-USDT-SWAP");
+            await route.fulfill({
+              headers: { ...jsonHeaders, "access-control-allow-origin": "*" },
+              json: { candles: [{ timestamp: Date.now(), open: "1", high: "1", low: "1", close: "1", volume: "2" }] },
+            });
+          }
+        } else {
+          const file = requestUrl.pathname === "/" ? "index.html" : "panel.js";
+          await route.fulfill({
+            path: path.join(REPO_ROOT, "plugins/history/panel", file),
+            contentType: file === "index.html" ? "text/html" : "application/javascript",
+          });
+        }
         return;
       }
       if (requestUrl.origin !== origin) {

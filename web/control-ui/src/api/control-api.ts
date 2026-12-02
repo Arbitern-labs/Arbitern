@@ -645,18 +645,30 @@ export async function listHaltedMarkets(signal?: AbortSignal): Promise<import(".
 }
 
 export async function getMinuteCandles(
-  market: string, pair: string, from: number, to: number, signal?: AbortSignal,
+  market: string, pair: string, from: number, to: number, signal?: AbortSignal, pluginEntry?: string,
 ): Promise<import("./contracts").MinuteCandlesResponse> {
   const query = new URLSearchParams({ market, pair, from: String(from), to: String(to) });
-  return getJson(`${API_BASE}/markets/minute-candles?${query}`, signal);
+  return getPublicHistory(`${API_BASE}/markets/minute-candles?${query}`, signal, pluginEntry);
 }
 
 /** 一条腿的溢价指数或已结算资金费率历史，单次最多 24 小时；交易所没有公开接口时返回 501。 */
 export async function getRateHistory(
-  market: string, pair: string, kind: import("./contracts").RateHistoryKind, from: number, to: number, signal?: AbortSignal,
+  market: string, pair: string, kind: import("./contracts").RateHistoryKind, from: number, to: number, signal?: AbortSignal, pluginEntry?: string,
 ): Promise<import("./contracts").RateHistoryResponse> {
   const query = new URLSearchParams({ market, pair, kind, from: String(from), to: String(to) });
-  return getJson(`${API_BASE}/markets/rate-history?${query}`, signal);
+  return getPublicHistory(`${API_BASE}/markets/rate-history?${query}`, signal, pluginEntry);
+}
+
+async function getPublicHistory<T>(path: string, signal?: AbortSignal, pluginEntry?: string): Promise<T> {
+  if (!pluginEntry) return getJson(path, signal);
+  const timeout = AbortSignal.timeout(35_000);
+  const response = await fetch(new URL(path, pluginEntry), {
+    credentials: "omit",
+    redirect: "error",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  if (!response.ok) throw await responseError(response);
+  return (await response.json()) as T;
 }
 
 export async function getSpreadHistory(

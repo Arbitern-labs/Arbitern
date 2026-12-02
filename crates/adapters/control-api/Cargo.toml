@@ -8,6 +8,7 @@ version.workspace = true
 test-support = []
 
 [dependencies]
+arb-history-service.workspace = true
 aes-gcm.workspace = true
 anyhow.workspace = true
 arb-domain.workspace = true

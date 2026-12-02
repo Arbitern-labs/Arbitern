@@ -26,9 +26,13 @@ Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴�
 
 `apps/notifications` 是獨立的程序裝配入口。它使用 Core v1 事件串流接收已判定的通知，透過既有通知 State 和 Delivery Ports 使用命名卷內的渠道設定及三渠道 HTTP Adapter。Core 和插件共用 `crates/notification-service` 的逐渠道冷卻、並行投遞和測試訊息，各自擁有獨立的狀態和生命週期。插件直接依賴共享服務、Domain、Ports 和所需 Adapters，Core Engine 及其應用裝配都在程序邊界另一側。事件的發佈沿用背景巡檢和執行鎖釋放後的邊界。
 
+## 公開歷史插件
+
+P4c 的公開歷史插件以 Core v1 目錄解析完整品種，再經共用 Venue 註冊表及公開行情 Port 回源。Core 與插件各持有自己的 `HistoryService` 和分鐘線分段快取，兩者共用窗口規則及資料投影。
+
 ## Venue 與產品構造
 
-應用的靜態 `venue_registry` 統一提供八所與 Gate CrossEx 的公開行情、私有帳戶、
+共用的靜態 `arb-venue-registry` 統一提供八所與 Gate CrossEx 的公開行情、私有帳戶、
 執行／恢復、帳戶發現、錢包權益和交易對目錄。對外支持清單由 `PIPELINES` 和
 `SUPPORTED_ACCOUNT_ROUTES` 定義，內部帳戶工廠可涵蓋額外產品。應用傳入已按產品篩選的
 元數據與憑據，Adapter 配置各自的合約單位、帳戶模式與初始化步驟。Gate CrossEx 保留外部

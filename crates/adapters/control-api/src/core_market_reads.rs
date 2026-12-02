@@ -8,8 +8,8 @@ use super::{
     raw_query_pairs, reject_unknown_query_fields, unix_timestamp_ns,
 };
 use arb_domain::{
-    AccessTokenScope, InstrumentMetadata, InstrumentTradingStatus, MarketType, PairCatalogEntry,
-    PairMarketKind, PairUnderlying, TickType, Venue,
+    AccessTokenScope, InstrumentMetadata, InstrumentTradingStatus, MarketChannel, MarketType,
+    PairCatalogEntry, PairMarketKind, PairUnderlying, Subscription, TickType, Venue,
 };
 use arb_engine_core::{AccessTokenService, MarketStore, PairCatalogStore, TickStore};
 use axum::{
@@ -26,6 +26,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone)]
 pub(super) struct CoreReadState {
     catalog: Arc<PairCatalogStore>,
+    market_queries: Option<Arc<dyn arb_ports::ControlMarketQuery>>,
     market_store: Arc<MarketStore>,
     ticks: Arc<TickStore>,
     pub(super) tokens: Arc<AccessTokenService>,
@@ -35,6 +36,7 @@ impl From<&ControlApiState> for CoreReadState {
     fn from(state: &ControlApiState) -> Self {
         Self {
             catalog: state.pair_catalog.clone(),
+            market_queries: Some(state.market_queries.clone()),
             market_store: state.market_store.clone(),
             ticks: state.tick_store.clone(),
             tokens: state.access_tokens.clone(),
@@ -95,6 +97,8 @@ struct CatalogItem {
     #[serde(flatten)]
     item: CatalogPageItemView,
     trading_status: Option<InstrumentTradingStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_history_symbol: Option<String>,
 }
 
 impl CoreReadState {
@@ -105,7 +109,28 @@ impl CoreReadState {
             .instrument(&symbol)
             .await
             .map(|m| m.trading_status);
+        let native_history_symbol = self
+            .market_queries
+            .as_ref()
+            .filter(|_| entry.venue == Venue::GateCrossEx)
+            .and_then(|queries| {
+                queries.native_history_subscription(&Subscription {
+                    venue: entry.venue,
+                    market_type: entry.market_type,
+                    instrument: entry.instrument.clone(),
+                    channel: MarketChannel::BestBidAsk,
+                })
+            })
+            .map(|native| {
+                format!(
+                    "{}:{}:{}",
+                    native.venue.as_str(),
+                    native.market_type.as_str(),
+                    native.instrument
+                )
+            });
         CatalogItem {
+            native_history_symbol,
             symbol,
             item: entry.into(),
             trading_status,

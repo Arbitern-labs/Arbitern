@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getOpportunityFeed } from "../api/control-api";
 import { t } from "../i18n";
 import { ConfirmDialog, type ConfirmRequest } from "./Chrome";
+
+export const HistoryPluginEntry = createContext<string | undefined>(undefined);
 
 const OPS = ["opportunities.read", "storage.get", "storage.set", "watch.add"] as const;
 type Operation = typeof OPS[number];

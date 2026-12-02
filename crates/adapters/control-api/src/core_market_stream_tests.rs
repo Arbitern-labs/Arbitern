@@ -102,6 +102,7 @@ impl Fixture {
             .collect();
         catalog.seed(entries.clone()).await;
         let reads = CoreReadState {
+            market_queries: None,
             catalog,
             market_store,
             ticks,

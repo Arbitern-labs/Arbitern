@@ -1,0 +1,16 @@
+[package]
+name = "arb-history-service"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arb-domain.workspace = true
+arb-ports.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

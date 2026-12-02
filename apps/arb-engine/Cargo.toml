@@ -5,6 +5,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+arb-venue-registry.workspace = true
 anyhow.workspace = true
 aes-gcm.workspace = true
 async-trait.workspace = true

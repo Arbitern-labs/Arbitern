@@ -340,6 +340,7 @@ dependencies = [
  "anyhow",
  "arb-domain",
  "arb-engine-core",
+ "arb-history-service",
  "arb-ports",
  "async-trait",
  "axum",
@@ -395,6 +396,7 @@ dependencies = [
  "arb-domain",
  "arb-engine-core",
  "arb-ports",
+ "arb-venue-registry",
  "async-trait",
  "axum",
  "base64",
@@ -439,6 +441,43 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "arb-history"
+version = "0.1.0"
+dependencies = [
+ "adapter-polling",
+ "anyhow",
+ "arb-control-api",
+ "arb-domain",
+ "arb-engine-core",
+ "arb-history-service",
+ "arb-ports",
+ "arb-venue-registry",
+ "async-trait",
+ "axum",
+ "reqwest",
+ "rust_decimal",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tower-http",
+ "url",
+]
+
+[[package]]
+name = "arb-history-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arb-domain",
+ "arb-ports",
+ "rust_decimal",
+ "serde",
+ "tokio",
 ]
 
 [[package]]
@@ -498,6 +537,24 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "arb-venue-registry"
+version = "0.1.0"
+dependencies = [
+ "adapter-aster",
+ "adapter-binance",
+ "adapter-bitget",
+ "adapter-bybit",
+ "adapter-gate",
+ "adapter-hyperliquid",
+ "adapter-kraken",
+ "adapter-okx",
+ "anyhow",
+ "arb-domain",
+ "arb-ports",
+ "tokio",
 ]
 
 [[package]]

@@ -161,6 +161,7 @@ async fn read_routes_enforce_scopes_and_preserve_fixture_subscriptions() {
         .unwrap();
 
     let read_state = CoreReadState {
+        market_queries: None,
         catalog,
         market_store,
         ticks,

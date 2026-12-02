@@ -368,3 +368,19 @@ services:
 `config` 必須使用現有 `NotificationConfig` 的精確 JSON：`channel` 使用 snake_case，變體字段使用 camelCase。操作員接口只接受有效配置，測試目的地還必須命中 `NOTIFICATIONS_TEST_DESTINATIONS_FILE` 的完整配置 allowlist；未配置 allowlist 時只記錄 `log-only` 結果，不會向外部渠道發送。渠道服務禁用 HTTP redirect，避免配置 URL 被轉向未預期的地址。
 
 游標和事件 ID 在插件卷的 `events.sqlite3` 中持久化。外部 HTTP 已完成而游標／ID 事務尚未提交時若進程崩潰，重連可能重複投遞；渠道端故障或回放缺口也可能使事件未投遞。Core 重啓或回放超出窗口時，缺口會持久顯示並嘗試重新讀取已授權卡片的當前狀態；一次性事件（例如已經消失的狀態轉換）可能無法補回，面板應保留 `resync_required` 或 `gaps` 提示直到恢復。
+
+### 公開歷史插件（P4c，可選）
+
+在部署平台為 `history_bearer` 注入獨立祕密。Compose 可用 `HISTORY_BEARER_SOURCE` 指定檔案，默認讀取被 Git 忽略的 `history.key`。預設清單宣告具名 `history` 身份，只授予 `read:catalog`。服務經 Core v1 目錄核對完整品種鍵，再直接透過公開行情適配器讀取。面板與工作臺瀏覽器請求只攜帶公開查詢參數。
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.history.yml config
+docker compose -f docker-compose.yml -f docker-compose.history.yml build history
+docker compose -f docker-compose.yml -f docker-compose.history.yml up -d arbitern history
+```
+
+公開歷史的本地監聽端口為 8790。正式部署將 registry 的 `history` 入口設為和工作臺不同主機名的 HTTPS origin，並把該 origin 路由到插件。通知與歷史同時啟用時，透過共用的 `ARBITERN_PLUGIN_REGISTRY_FILE` 與 `ARBITERN_DEPLOYMENT_IDENTITIES_SOURCE` 提供合併清單，保留機會、通知和歷史項及各自的授權。
+
+`history-settings` 卷只存放可選的 `settings.json`，支持正整數 `max_concurrent_reads`，默認 8。分鐘線快取隨進程重建。確認 `/healthz`、工作臺面板握手及一筆代表性品種查詢。升級或回滾時固定鏡像版本與相符的 registry，保留相容設定後只重建 `history` 服務。移除 registry 的 `history` 項可讓工作臺改讀既有 Core 歷史路由。插件配置存在但服務失聯時，工作臺繼續繪製 Core 價差歷史與實時報價，公開歷史回填暫缺。
+
+插件公開提供 `GET /api/v1/markets/minute-candles`（`interval=1m|5m`）及 `GET /api/v1/markets/rate-history`（`kind=premium|funding`）。兩者以 `symbol=venue:market_type:instrument` 或既有 `market` 和 `pair` 指定品種，`from` 與 `to` 使用 Unix 毫秒。窗口、聚合、欄位與既有控制 API 共用。缺原生歷史回 501，目錄不可用或交易所讀取超時回 503。

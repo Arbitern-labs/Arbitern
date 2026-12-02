@@ -47,6 +47,11 @@ pub enum RateHistoryKind {
 #[error("public {0:?} history is unsupported for this market")]
 pub struct RateHistoryUnsupported(pub RateHistoryKind);
 
+/// This product has no public native one-minute candle source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("public minute candles are unavailable for this market")]
+pub struct MinuteCandlesUnsupported;
+
 #[derive(Debug, Clone)]
 pub struct AdapterStatus {
     pub venue: Venue,
@@ -105,7 +110,7 @@ pub trait MarketDataAdapter: Send + Sync {
         _from_ns: i64,
         _to_ns: i64,
     ) -> Result<Vec<KlinePoint>, Box<dyn std::error::Error + Send + Sync>> {
-        Err("public minute candles are unavailable for this market".into())
+        Err(Box::new(MinuteCandlesUnsupported))
     }
 
     /// Reads public premium-index or settled-funding history without subscriptions or Store writes.

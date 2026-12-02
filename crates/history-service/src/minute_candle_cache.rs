@@ -20,7 +20,7 @@ use std::{
     time::Instant,
 };
 
-const MINUTE_NS: i64 = 60_000_000_000;
+use crate::candles::MINUTE_NS;
 /// 分段长度：与前端价差图补缺口的分段一致，24 小时查询最多 4 段。
 const CHUNK_NS: i64 = 6 * 60 * MINUTE_NS;
 /// 分段结束后再等 2 分钟才视为定稿，避开交易所最后一根 K 线的发布延迟。

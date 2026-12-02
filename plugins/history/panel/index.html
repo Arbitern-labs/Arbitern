@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>行情歷史</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f4f6f8;
+      color: #16202a;
+    }
+    body { margin: 0; padding: 24px; }
+    main { width: min(1120px, 100%); margin: 0 auto; }
+    header { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+    h1 { font-size: 1.5rem; margin: 0; }
+    h2 { font-size: 1rem; margin: 0; }
+    label { display: grid; gap: 5px; font-size: .9rem; }
+    input, select, button { font: inherit; }
+    input, select { width: 100%; box-sizing: border-box; border: 1px solid #8b9aa8; border-radius: 6px; background: #fff; color: inherit; padding: 7px 9px; }
+    button { border: 1px solid #8b9aa8; border-radius: 6px; background: transparent; color: inherit; padding: 7px 11px; cursor: pointer; }
+    button:disabled { cursor: wait; opacity: .55; }
+    .muted, .empty { color: #526272; }
+    .card { background: #fff; border: 1px solid #d6dee5; border-radius: 10px; padding: 18px; margin-top: 18px; }
+    .controls { display: grid; grid-template-columns: minmax(250px, 2fr) repeat(4, minmax(100px, 1fr)) auto; gap: 12px; align-items: end; }
+    .actions { display: flex; gap: 8px; }
+    .notice { margin: 18px 0 0; }
+    .error { color: #8d1f2b; }
+    .results { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .result { min-width: 0; }
+    .result h2 { display: flex; justify-content: space-between; gap: 12px; }
+    .count { font-size: .85rem; font-weight: 400; color: #526272; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #d6dee5; border-radius: 8px; overflow: hidden; margin-top: 12px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #d6dee5; white-space: nowrap; }
+    th { background: #edf2f5; font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    .scroll { overflow-x: auto; }
+    pre { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #edf2f5; border-radius: 7px; padding: 12px; margin: 12px 0 0; font-size: .85rem; }
+    @media (max-width: 860px) {
+      body { padding: 14px; }
+      .controls, .results { grid-template-columns: 1fr 1fr; }
+      .controls label:first-child, .actions { grid-column: 1 / -1; }
+    }
+    @media (max-width: 560px) {
+      .controls, .results { grid-template-columns: 1fr; }
+      .controls label:first-child, .actions { grid-column: auto; }
+      th, td { padding: 8px 7px; font-size: .9rem; }
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { background: #11161b; color: #e8eef3; }
+      input, select, .card, table { background: #1b232b; border-color: #34424f; }
+      th, pre { background: #202b34; }
+      .muted, .empty, .count { color: #aebbc6; }
+      .error { color: #ffb3bb; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>行情歷史</h1>
+        <p class="muted">查詢公開分鐘 K 線、溢價與已結算資金費率</p>
+      </div>
+    </header>
+
+    <section class="card" aria-labelledby="query-title">
+      <h2 id="query-title">查詢</h2>
+      <div class="controls">
+        <label>Symbol
+          <input id="symbol" type="text" placeholder="venue:market_type:instrument" autocomplete="off" spellcheck="false">
+        </label>
+        <label>開始（毫秒）
+          <input id="from" type="number" inputmode="numeric" step="1">
+        </label>
+        <label>結束（毫秒）
+          <input id="to" type="number" inputmode="numeric" step="1">
+        </label>
+        <label>週期
+          <select id="interval">
+            <option value="1m">1m</option>
+            <option value="5m">5m</option>
+          </select>
+        </label>
+        <label>費率類型
+          <select id="kind">
+            <option value="premium">Premium</option>
+            <option value="funding">Funding</option>
+          </select>
+        </label>
+        <div class="actions">
+          <button id="load-candles" type="button">讀取 K 線</button>
+          <button id="load-rates" type="button">讀取費率</button>
+        </div>
+      </div>
+    </section>
+
+    <p id="notice" class="notice muted" role="status" aria-live="polite">請輸入 Symbol 與時間範圍。</p>
+
+    <section class="results" aria-label="查詢結果">
+      <article class="card result" aria-labelledby="candles-title">
+        <h2 id="candles-title">分鐘 K 線 <span id="candle-count" class="count">—</span></h2>
+        <p id="candles-empty" class="empty">尚無 K 線資料</p>
+        <div class="scroll">
+          <table id="candles" hidden>
+            <thead><tr><th scope="col">時間</th><th scope="col">開</th><th scope="col">高</th><th scope="col">低</th><th scope="col">收</th><th scope="col">成交額</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <pre id="candles-raw" hidden></pre>
+      </article>
+      <article class="card result" aria-labelledby="rates-title">
+        <h2 id="rates-title">費率歷史 <span id="rate-count" class="count">—</span></h2>
+        <p id="rates-empty" class="empty">尚無費率資料</p>
+        <div class="scroll">
+          <table id="rates" hidden>
+            <thead><tr><th scope="col">時間</th><th scope="col">數值</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <pre id="rates-raw" hidden></pre>
+      </article>
+    </section>
+  </main>
+  <script defer src="/panel.js"></script>
+</body>
+</html>

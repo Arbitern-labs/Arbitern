@@ -6,7 +6,6 @@
 //! 表、不解析交易所协议，也不向浏览器暴露内部 `watch`、Store 锁、凭据或 Adapter 私有载荷。
 
 mod auth;
-mod minute_candle_cache;
 
 use anyhow::{Context, Result};
 use arb_domain::{
@@ -182,7 +181,7 @@ use opportunity_source_api::get_opportunity_feed;
 
 #[path = "control_api_minute_candles.rs"]
 mod minute_candles_api;
-use minute_candles_api::get_minute_candles;
+use minute_candles_api::{CoreHistoryState, get_minute_candles};
 #[path = "control_api_rate_history.rs"]
 mod rate_history_api;
 use rate_history_api::get_rate_history;
@@ -323,8 +322,7 @@ struct ControlApiState {
     market_stats: Arc<MarketStatsService>,
     registered_markets: Arc<dyn RegisteredMarketSource>,
     opportunity_source: OpportunityFeedSource,
-    minute_candles: Arc<crate::minute_candle_cache::MinuteCandleCache>,
-    five_minute_candles: Arc<crate::minute_candle_cache::MinuteCandleCache>,
+    history: Arc<arb_history_service::HistoryService>,
     market_queries: Arc<dyn ControlMarketQuery>,
     tick_store: Arc<TickStore>,
     market_store: Arc<MarketStore>,
@@ -543,12 +541,7 @@ pub async fn start_control_api(
         market_stats,
         registered_markets,
         opportunity_source,
-        minute_candles: Arc::default(),
-        five_minute_candles: Arc::new(
-            crate::minute_candle_cache::MinuteCandleCache::with_max_chunks(
-                crate::minute_candle_cache::FIVE_MINUTE_MAX_CHUNKS,
-            ),
-        ),
+        history: Arc::default(),
         market_queries,
         tick_store,
         market_store,
