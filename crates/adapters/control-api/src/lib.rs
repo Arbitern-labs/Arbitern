@@ -216,6 +216,7 @@ use accounts_api::{
 #[path = "control_api_auth.rs"]
 mod auth_api;
 pub mod core_bearer;
+mod core_event_stream;
 mod core_market_stream;
 mod core_v0;
 pub use auth_api::control_bind_address;
@@ -331,6 +332,7 @@ struct ControlApiState {
     operator_logs: Arc<dyn OperatorLogStatePort>,
     notification_service: Arc<NotificationService>,
     access_tokens: Arc<AccessTokenService>,
+    event_stream: Option<arb_engine_core::core_events::EventStream>,
     hedging_runtime: Arc<HedgingRuntime>,
     exchange_events: Arc<ExchangeEventHub>,
     spread_history: Arc<dyn SpreadHistoryPort>,
@@ -371,6 +373,7 @@ pub struct ControlApiDependencies {
     pub spread_history: Arc<dyn SpreadHistoryPort>,
     pub notification_service: Arc<NotificationService>,
     pub access_tokens: Arc<AccessTokenService>,
+    pub event_stream: arb_engine_core::core_events::EventStream,
     pub exchange_events: Arc<ExchangeEventHub>,
 }
 
@@ -510,6 +513,7 @@ pub async fn start_control_api(
         spread_history,
         notification_service,
         access_tokens,
+        event_stream,
         exchange_events,
         subscriptions,
         ..
@@ -552,6 +556,7 @@ pub async fn start_control_api(
         operator_logs,
         notification_service,
         access_tokens,
+        event_stream: Some(event_stream),
         hedging_runtime,
         exchange_events,
         spread_history,
@@ -839,7 +844,15 @@ fn build_router(
         )
         .route("/api/v1/health", get(health));
     let reads = core_v0::CoreReadState::from(&state);
-    let core = core_v0::router(reads.clone()).merge(core_market_stream::router(reads, streams));
+    let mut core =
+        core_v0::router(reads.clone()).merge(core_market_stream::router(reads, streams.clone()));
+    if let Some(events) = &state.event_stream {
+        core = core.merge(core_event_stream::router(
+            events.clone(),
+            state.access_tokens.clone(),
+            streams,
+        ));
+    }
     api.layer(middleware::from_fn_with_state(
         state.clone(),
         trading_reset_api::mutation_guard,

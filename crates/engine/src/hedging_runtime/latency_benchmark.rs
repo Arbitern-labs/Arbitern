@@ -172,6 +172,7 @@ async fn run<F>(
                     round * lanes + lane,
                     pair,
                     Some(&market),
+                    None,
                 )
                 .await;
             }

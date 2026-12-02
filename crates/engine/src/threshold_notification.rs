@@ -1,6 +1,6 @@
-//! `arbitern` Threshold 命中判定与四行通知消息生成纯函数。
+//! `arbitern` Threshold 命中判定與既有四行通知的格式化。
 //!
-//! 输入是 Threshold 定义、公式上下文、Hedging 名称及两腿标识，输出零个或多个已格式化消息；周期
+//! 输入是 Threshold 定义、公式上下文、Hedging 名称及两腿标识，輸出類型化命中，由調用方另行格式化通知；周期
 //! 调度、冷却、渠道选择、外部投递、状态持久化和策略目标计算不属于本模块。
 
 use crate::{FormulaRuntimeInput, build_formula_context};
@@ -12,6 +12,34 @@ use rust_decimal::Decimal;
 /// The caller owns scheduling and delivery. This pure function preserves the `arbitern` rule that only
 /// thresholds with both a notification value and a parameter can emit, and uses that notification
 /// value as formula parameter `#0`.
+pub(crate) fn threshold_judgements<'a>(
+    thresholds: &'a [ThresholdDefinition],
+    input: FormulaRuntimeInput<'a>,
+) -> impl Iterator<Item = ThresholdJudgement<'a>> {
+    thresholds.iter().filter_map(move |threshold| {
+        let notify = threshold.notify?;
+        let dimension = threshold.param.as_ref()?.dimension;
+        let formula = BooleanFormula::parse(&threshold.expression).ok()?;
+        let params = [Some(notify)];
+        let context = build_formula_context(
+            &formula.variables(),
+            FormulaRuntimeInput {
+                params: &params,
+                ..input
+            },
+        );
+        formula
+            .evaluate(&context)
+            .ok()?
+            .then_some(ThresholdJudgement {
+                threshold,
+                limit: notify,
+                dimension,
+            })
+    })
+}
+
+/// Formats matching judgements for the existing notification consumer.
 #[must_use]
 pub fn threshold_notification_messages(
     thresholds: &[ThresholdDefinition],
@@ -19,34 +47,38 @@ pub fn threshold_notification_messages(
     long_label: &str,
     short_label: &str,
 ) -> Vec<Vec<String>> {
-    thresholds
-        .iter()
-        .filter_map(|threshold| {
-            let notify = threshold.notify?;
-            let param = threshold.param.as_ref()?;
-            let formula = BooleanFormula::parse(&threshold.expression).ok()?;
-            let params = [Some(notify)];
-            let context = build_formula_context(
-                &formula.variables(),
-                FormulaRuntimeInput {
-                    params: &params,
-                    ..input
-                },
-            );
-            formula.evaluate(&context).ok()?.then(|| {
-                vec![
-                    threshold.name.clone(),
-                    format!("多 {long_label}"),
-                    format!("空 {short_label}"),
-                    format!(
-                        "{} {}",
-                        param.label,
-                        format_dimension(notify, param.dimension)
-                    ),
-                ]
-            })
-        })
+    threshold_judgements(thresholds, input)
+        .map(|judgement| judgement.message(long_label, short_label))
         .collect()
+}
+
+pub(crate) struct ThresholdJudgement<'a> {
+    threshold: &'a ThresholdDefinition,
+    limit: Decimal,
+    dimension: FormulaDimension,
+}
+
+impl ThresholdJudgement<'_> {
+    pub(crate) fn event(&self) -> crate::core_events::Judgement {
+        crate::core_events::Judgement::Threshold {
+            threshold_id: self.threshold.id.clone(),
+            limit: self.limit,
+            unit: self.dimension,
+        }
+    }
+
+    pub(crate) fn message(&self, long_label: &str, short_label: &str) -> Vec<String> {
+        vec![
+            self.threshold.name.clone(),
+            format!("多 {long_label}"),
+            format!("空 {short_label}"),
+            format!(
+                "{} {}",
+                self.threshold.param.as_ref().unwrap().label,
+                format_dimension(self.limit, self.dimension)
+            ),
+        ]
+    }
 }
 
 fn format_dimension(value: Decimal, dimension: FormulaDimension) -> String {
@@ -132,7 +164,7 @@ mod tests {
             threshold("long.ask_price < #0", Some(Decimal::new(1, 2))),
             threshold("long.ask_price >= #0", None),
         ];
-        let messages = threshold_notification_messages(
+        let judgements: Vec<_> = threshold_judgements(
             &thresholds,
             FormulaRuntimeInput {
                 now_ns: 1_000,
@@ -153,9 +185,17 @@ mod tests {
                     account_liquidation_probability: None,
                 },
             },
-            "OKX BTC",
-            "Binance BTC",
-        );
+        )
+        .collect();
+        assert!(matches!(
+            judgements[0].event(),
+            crate::core_events::Judgement::Threshold { threshold_id, limit, unit: FormulaDimension::Percent }
+                if threshold_id == "spread-alert" && limit == Decimal::new(1, 2)
+        ));
+        let messages: Vec<_> = judgements
+            .iter()
+            .map(|judgement| judgement.message("OKX BTC", "Binance BTC"))
+            .collect();
         assert_eq!(
             messages,
             vec![vec![

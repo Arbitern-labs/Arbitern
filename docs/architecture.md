@@ -57,6 +57,8 @@ Engine 的 `HedgingRuntime` 管理每張卡片的 Worker，訂閱兩腿行情 Wa
 
 舊雙腿 `Ready` 總 gate、Episode 放行、`single_round` 目標鎖存、固定目標/網格/Formula 自動交易和週期正常下單不屬於當前架構。正常雙腿執行 Future 返回後，在組合鎖內非阻塞投遞一次結果日誌，再結束評估並釋鎖。控制面讀取內存診斷與賬本事實。
 
+Apps 在策略和品種巡檢啓動前裝配進程內事件分發器。Engine 從既有卡片與品種判定產生類型化輸出，Tick 與修復於原組合鎖釋放後非阻塞送出。分發器分配游標並維護回放，控制 API 驗證 Bearer 權限、過濾主體和編碼 WebSocket 幀。既有通知服務繼續消費原判定。見 [Core v1 事件流](./core-api-v1.md)。
+
 ## 賬戶、修復和卡片
 
 AccountMirror 保存精確賬戶產品的權威倉位、餘額、風險、訂單及 pending Intent。請求可能已發出的未知單保留原 client ID；RepairCoordinator 每 333ms 掃描，發送後至少 4.8 秒查詢原 locator，不能換 ID 重發。Tick pending 超過 8 秒的重調使用原數量和新 ID，普通最多 2 次，風險減倉最多 12 次；兩個 pending 或次數耗盡進入 stopTrade。 已取得終態的 Intent 保留爲已確認增量，直到權威倉位覆蓋：版本更新的私有流倉位幀，或一次 REST 快照——該快照須在結果確認至少一個查單間隔之後發起、請求期間該倉位 Intent 未變且數量與權威倉位一致（Binance/Aster 的 REST 倉位版本是 `updateTime`，不大於私有流事件時間，不能按版本比較覆蓋）。修復器按查單間隔重複請求快照直至覆蓋；未知訂單不受影響。

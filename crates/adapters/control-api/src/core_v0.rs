@@ -20,7 +20,7 @@ use axum::{
     routing::get,
 };
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize, de::IntoDeserializer};
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone)]
@@ -206,25 +206,11 @@ pub(super) async fn resolve_symbols(
         ));
     }
     for symbol in symbols {
-        let invalid = || {
-            ApiError::bad_request(
+        if arb_domain::parse_market_pair(symbol).is_none() {
+            return Err(ApiError::bad_request(
                 "invalid_symbol",
                 "symbol 須為 venue:market_type:instrument。",
-            )
-        };
-        let mut parts = symbol.splitn(3, ':');
-        let venue = parts.next().unwrap_or_default();
-        let market = parts.next().ok_or_else(invalid)?;
-        let instrument = parts
-            .next()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(invalid)?;
-        let _: Venue = Venue::deserialize(venue.into_deserializer())
-            .map_err(|_: serde::de::value::Error| invalid())?;
-        let _: MarketType = MarketType::deserialize(market.into_deserializer())
-            .map_err(|_: serde::de::value::Error| invalid())?;
-        if instrument.chars().any(char::is_control) {
-            return Err(invalid());
+            ));
         }
     }
     state

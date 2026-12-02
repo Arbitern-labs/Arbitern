@@ -64,7 +64,7 @@ impl CardForcedCloses {
         store: &RuntimeHedgingStore,
         positions: &StrategyPositions,
         now_ns: i64,
-    ) -> Vec<CardForcedClose> {
+    ) -> (Vec<CardForcedClose>, Vec<String>) {
         let fills: Vec<_> = self.fills.lock().await.drain(..).collect();
         if !store
             .global_settings()
@@ -72,11 +72,12 @@ impl CardForcedCloses {
             .unwrap_or_default()
             .adl_liq_clean
         {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let mut records = store.snapshot().await;
         records.sort_by(|a, b| a.state.hedging.id.cmp(&b.state.hedging.id));
         let mut jobs = Vec::new();
+        let mut stopped_cards = Vec::new();
         for fill in fills {
             if positions.has_forced_fill(&fill).await {
                 continue;
@@ -240,14 +241,17 @@ impl CardForcedCloses {
                 }
                 let card = store.card(&id).await;
                 let mut card = card.lock().await;
-                card.stopped = true;
+                let stopped = !std::mem::replace(&mut card.stopped, true);
                 card.single_leg = true;
                 card.ab_pending = None;
                 card.pause_to_persist = true;
+                if stopped {
+                    stopped_cards.push(id);
+                }
             }
             jobs.extend(planned);
         }
-        jobs
+        (jobs, stopped_cards)
     }
 
     async fn reserve(

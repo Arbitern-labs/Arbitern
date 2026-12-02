@@ -219,6 +219,30 @@ fn migrate_operator_log_envelope(connection: &Connection) -> Result<(), Persiste
         .map_err(storage_error)
 }
 
+/// Adds the per-identity access-token grant document without rewriting existing token rows.
+/// Missing grants on a pre-P3a database therefore decode as an empty, deny-by-default grant.
+fn migrate_access_token_grants(connection: &Connection) -> Result<(), PersistenceError> {
+    let has_column = connection
+        .prepare("PRAGMA table_info(access_tokens)")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(storage_error)?
+        .iter()
+        .any(|column| column == "grants_json");
+    if !has_column {
+        connection
+            .execute(
+                "ALTER TABLE access_tokens ADD COLUMN grants_json TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )
+            .map_err(storage_error)?;
+    }
+    Ok(())
+}
+
 /// `SQLite` implementation of the database-neutral immutable [`PersistencePort`].
 ///
 /// Every operation opens a short-lived connection and runs on Tokio's blocking pool. This keeps
@@ -246,6 +270,7 @@ impl SqlitePersistenceAdapter {
         };
         let mut connection = adapter.open_connection()?;
         connection.execute_batch(MIGRATION).map_err(storage_error)?;
+        migrate_access_token_grants(&connection)?;
         migrate_hedging_display_names(&connection)?;
         migrate_spread_threshold_params_to_bps(&mut connection)?;
         migrate_operator_log_envelope(&connection)?;
@@ -510,6 +535,13 @@ fn decode_access_token_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccessTo
         scopes: serde_json::from_str(row.get_ref(5)?.as_str()?).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
                 5,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        grants: serde_json::from_str(row.get_ref(6)?.as_str()?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                6,
                 rusqlite::types::Type::Text,
                 Box::new(error),
             )
@@ -2577,6 +2609,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn legacy_access_tokens_migrate_to_empty_event_grants() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(MIGRATION).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE access_tokens DROP COLUMN grants_json;
+             INSERT INTO access_tokens (id, alias, token_hash, scopes_json, created_at_ns)
+             VALUES ('legacy', 'legacy', 'fixture', '[\"read:markets\"]', 1);",
+            )
+            .unwrap();
+        migrate_access_token_grants(&connection).unwrap();
+        migrate_access_token_grants(&connection).unwrap();
+        let token = connection.query_row(
+            "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json, grants_json
+             FROM access_tokens WHERE id = 'legacy'",
+            [],
+            decode_access_token_row,
+        ).unwrap();
+        assert_eq!(
+            token.scopes,
+            [arb_domain::AccessTokenScope::ReadMarkets].into()
+        );
+        assert!(token.grants.is_empty());
+    }
+
     #[tokio::test]
     async fn card_global_settings_funding_snapshot_and_pause_survive_reopen() {
         let database = TestDatabase::new();
@@ -3519,6 +3577,7 @@ mod tests {
             alias: "reset token".into(),
             token_hash: "b".repeat(64),
             scopes: [arb_domain::AccessTokenScope::ReadMarkets].into(),
+            grants: arb_domain::AccessTokenGrant::default(),
             created_at_ns: 1,
             last_used_at_ns: None,
         };
@@ -5603,6 +5662,10 @@ mod tests {
                 arb_domain::AccessTokenScope::ReadMarkets,
             ]
             .into(),
+            grants: arb_domain::AccessTokenGrant {
+                card_ids: ["card-one".into()].into(),
+                symbol_keys: ["binance:spot:BTCUSDT".into()].into(),
+            },
             created_at_ns: 1_000,
             last_used_at_ns: None,
         };
@@ -5631,6 +5694,7 @@ mod tests {
         let listed = adapter.list_access_tokens().await.unwrap();
         assert_eq!(listed[0].alias, "renamed-agent");
         assert_eq!(listed[0].scopes, token.scopes);
+        assert_eq!(listed[0].grants, token.grants);
         assert_eq!(listed[0].last_used_at_ns, Some(61_000_000_000));
 
         adapter.revoke_access_token(&token.id).await.unwrap();

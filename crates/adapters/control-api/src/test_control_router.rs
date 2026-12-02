@@ -502,6 +502,7 @@ pub(super) fn build(
         shutdown.clone(),
     ));
     let state = ControlApiState {
+        event_stream: None,
         reset_cleanup: ports.clone(),
         auth,
         auth_required: true,

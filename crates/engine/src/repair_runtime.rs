@@ -5,7 +5,7 @@
 //! 独立组合锁执行单腿减仓；目标零的人工全平逐腿处理并撤查旧单，不受自动卡片停单门禁。
 //! 人工全平在挂单与 REST 核验后收尾，包含真实合约已归零但仍有本卡残留分账的情况。
 //! 互不冲突的操作有限并发，每轮 join 后再扫描，取消时 join 所有执行。
-//! prepare/place 期间不访问日志/SQLite，执行返回后一次非阻塞提交日志。
+//! prepare/place 期间不访问日志/SQLite，执行返回后一次非阻塞提交日志；判定事件在原组合锁释放后发布。
 //! 卡片配置、checkpoint 和利润由独立后台循环持久化；慢写入或失败不阻塞原单查询。
 //! 本模块不计算正常交易信号，不追逐普通/FR 全局目标，不产生旧版成交比例补齐。
 
@@ -47,6 +47,7 @@ struct PairRepairJob {
     long_key: crate::PairLegLockKey,
     short_key: crate::PairLegLockKey,
     lock: PairLockToken,
+    judgements: Arc<Mutex<DeferredRepairEvents>>,
 }
 
 impl PairRepairJob {
@@ -57,6 +58,7 @@ impl PairRepairJob {
             long_key: pair_lock_key(&record.state.hedging.long),
             short_key: pair_lock_key(&record.state.hedging.short),
             lock,
+            judgements: Arc::default(),
         }
     }
 
@@ -67,6 +69,28 @@ impl PairRepairJob {
     fn matches(&self, record: &HedgingRecord) -> bool {
         self.long_key == pair_lock_key(&record.state.hedging.long)
             && self.short_key == pair_lock_key(&record.state.hedging.short)
+    }
+}
+
+/// Repair can hold its lock across scans. A prolonged failure remains bounded, and a gap is
+/// reported only once the original lock lifecycle permits publication.
+#[derive(Default)]
+struct DeferredRepairEvents {
+    events: Vec<(i64, crate::core_events::Judgement)>,
+    dropped: u64,
+}
+
+impl DeferredRepairEvents {
+    fn extend(&mut self, judgements: Vec<crate::core_events::Judgement>) {
+        let len = self.events.len() + judgements.len();
+        if self.dropped > 0 || len > crate::core_events::CAPACITY {
+            self.dropped += u64::try_from(len).unwrap();
+            self.events.clear();
+        } else {
+            let timestamp = crate::core_events::event_time_ms();
+            self.events
+                .extend(judgements.into_iter().map(|event| (timestamp, event)));
+        }
     }
 }
 
@@ -270,7 +294,7 @@ impl RepairCoordinator {
     /// A slow order can still delay the next round, but not every peer in this one.
     #[allow(clippy::too_many_lines)] // Keep priority, lock acquisition and joined execution phases together.
     async fn scan_once(&self) -> Result<()> {
-        let forced = self
+        let (forced, stopped_cards) = self
             .accounts
             .forced_closes
             .plan_pending(
@@ -341,7 +365,7 @@ impl RepairCoordinator {
                 .collect::<Vec<_>>()
         };
         for job in stale_jobs {
-            let _ = self.locks.release(&job.lock).await;
+            self.release_job(job).await;
         }
         let covered_legs: HashSet<_> = records
             .iter()
@@ -390,8 +414,16 @@ impl RepairCoordinator {
             .buffer_unordered(REPAIR_CONCURRENCY)
             .collect::<Vec<_>>()
             .await;
-        self.run_forced_closes().await?;
-        Ok(())
+        let result = self.run_forced_closes().await;
+        for id in stopped_cards {
+            self.runtime_hedgings.publish_judgement(&id, || {
+                crate::core_events::Judgement::StopTrade {
+                    stopped: true,
+                    reason_code: "forced_account_close",
+                }
+            });
+        }
+        result
     }
 
     /// Consume finite, frozen compensation commands. A submitted chunk is never recreated from
@@ -424,8 +456,11 @@ impl RepairCoordinator {
                 self.forced_jobs.lock().await.push_back(job);
                 continue;
             };
-            let result = self.execute_forced_close(&mut job).await;
+            let mut judgements = Vec::new();
+            let result = self.execute_forced_close(&mut job, &mut judgements).await;
             self.locks.release(&lock).await;
+            self.runtime_hedgings
+                .publish_judgements(&job.record.state.hedging.id, judgements);
             result?;
             if job.remaining > Decimal::ZERO {
                 self.forced_jobs.lock().await.push_back(job);
@@ -434,7 +469,11 @@ impl RepairCoordinator {
         Ok(())
     }
 
-    async fn execute_forced_close(&self, job: &mut crate::CardForcedClose) -> Result<()> {
+    async fn execute_forced_close(
+        &self,
+        job: &mut crate::CardForcedClose,
+        judgements: &mut Vec<crate::core_events::Judgement>,
+    ) -> Result<()> {
         let h = &job.record.state.hedging;
         let (leg, role, label) = if job.leg == arb_domain::EpisodeLeg::Long {
             (&h.long, HedgingLegRole::Long, "long")
@@ -510,6 +549,9 @@ impl RepairCoordinator {
                 execution: ports.execution.as_ref(),
             })
             .await;
+        judgements.extend(crate::execution_helpers::execution_failure(
+            job.leg, &result,
+        ));
         self.trade_logs
             .emit_repair_result(&h.id, label, leg, &result);
         match result {
@@ -555,15 +597,20 @@ impl RepairCoordinator {
             self.finish(job).await;
             return;
         }
+        let mut judgements = Vec::new();
         let result = if record.state.hedging.is_manual_close() {
-            self.repair_once(&record).await
+            self.reduce_card_with_judgements(&record, &mut judgements)
+                .await
         } else {
             let (result, ()) = tokio::join!(
-                self.repair_once(&record),
+                self.reduce_card_with_judgements(&record, &mut judgements),
                 self.query_pending_orders(&record)
             );
             result
         };
+        if !judgements.is_empty() && self.runtime_hedgings.publishes_events() {
+            job.judgements.lock().await.extend(judgements);
+        }
         match result {
             Ok(RepairPass::KeepLock) => {}
             Ok(RepairPass::Release) => self.finish(job).await,
@@ -653,10 +700,6 @@ impl RepairCoordinator {
             .await
             .insert(hedging.id.clone(), job.clone());
         Some(job)
-    }
-
-    async fn repair_once(&self, record: &HedgingRecord) -> Result<RepairPass> {
-        self.reduce_card_once(record).await
     }
 
     /// Repeated original-order queries, independent of normal HTTP completion. The
@@ -829,8 +872,21 @@ impl RepairCoordinator {
                 None
             }
         };
-        if removed.is_some() {
-            let _ = self.locks.release(&job.lock).await;
+        if let Some(removed) = removed {
+            self.release_job(removed).await;
+        }
+    }
+
+    async fn release_job(&self, job: PairRepairJob) {
+        let _ = self.locks.release(&job.lock).await;
+        if let Some(publisher) = self.runtime_hedgings.event_publisher() {
+            let judgements = std::mem::take(&mut *job.judgements.lock().await);
+            if judgements.dropped > 0 {
+                publisher.record_drops(judgements.dropped);
+            }
+            for (occurred_at_ms, event) in judgements.events {
+                publisher.card_at(job.id(), event, occurred_at_ms);
+            }
         }
     }
 }
@@ -1182,6 +1238,48 @@ mod tests {
             test_trade_logs().0,
             CancellationToken::new(),
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repair_judgements_wait_for_the_retained_combo_lock() {
+        use crate::core_events::{EventDispatcher, Judgement};
+
+        let record = repair_record("event-repair");
+        let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
+        let shutdown = CancellationToken::new();
+        let (dispatcher, publisher, stream) = EventDispatcher::start(shutdown.clone()).unwrap();
+        coordinator
+            .runtime_hedgings
+            .install_event_publisher(publisher);
+        let mut reader = stream.subscribe(None).unwrap();
+        let job = coordinator.try_start_job(&record).await.unwrap();
+        job.judgements
+            .lock()
+            .await
+            .extend(vec![Judgement::ExecutionFailed {
+                leg: arb_domain::EpisodeLeg::Long,
+                phase: "submit",
+                reason_code: "fixture",
+            }]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), reader.next())
+                .await
+                .is_err()
+        );
+        coordinator.finish(job).await;
+        let event = tokio::time::timeout(Duration::from_secs(1), reader.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event.judgement, Judgement::ExecutionFailed { .. }));
+        let released = coordinator
+            .try_start_job(&record)
+            .await
+            .expect("repair lock is free");
+        coordinator.finish(released).await;
+        shutdown.cancel();
+        dispatcher.join().await;
     }
 
     struct VerificationSnapshot {
@@ -3727,7 +3825,7 @@ mod tests {
         let coordinator = repair_fixture(&[a.clone(), b.clone()]).await;
         let fill = forced_fill(&a, Decimal::from(3), "shared-adl");
         coordinator.accounts.forced_closes.observe(&fill).await;
-        let jobs = coordinator
+        let (jobs, _) = coordinator
             .accounts
             .forced_closes
             .plan_pending(
@@ -3751,7 +3849,7 @@ mod tests {
         assert!(allocation.unallocated_quantity.is_zero());
         let next = forced_fill(&b, Decimal::ONE, "shared-adl-next");
         coordinator.accounts.forced_closes.observe(&next).await;
-        let jobs = coordinator
+        let (jobs, _) = coordinator
             .accounts
             .forced_closes
             .plan_pending(
@@ -3779,7 +3877,7 @@ mod tests {
         let mut fill = forced_fill(&a, Decimal::ONE, "liquidation");
         fill.cause = arb_domain::AccountOrderCause::Liquidation;
         coordinator.accounts.forced_closes.observe(&fill).await;
-        let jobs = coordinator
+        let (jobs, _) = coordinator
             .accounts
             .forced_closes
             .plan_pending(

@@ -8,6 +8,9 @@ use crate::{CardBooks, TradingModeState};
 #[derive(Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent flags represent orthogonal card state; none is an alternative phase.
 pub struct CardState {
+    pub(crate) tick_judgements: Vec<crate::core_events::Judgement>,
+    pub(crate) event_risk: (bool, bool),
+    pub(crate) event_fx_blocked: bool,
     pub books: CardBooks,
     pub price_alert: crate::CardPriceAlertState,
     pub started_at_ns: Option<i64>,

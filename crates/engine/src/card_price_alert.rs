@@ -81,11 +81,23 @@ pub enum CardPriceAlertEvent {
     PriceChange {
         open_change_percent: Option<Decimal>,
         close_change_percent: Option<Decimal>,
+        limit: Decimal,
+        unit: &'static str,
     },
     /// A ratio point is strictly above the configured greater threshold.
-    Greater { label: String },
+    Greater {
+        label: String,
+        value: Decimal,
+        limit: Decimal,
+        unit: &'static str,
+    },
     /// A ratio point is strictly below the configured less threshold.
-    Less { label: String },
+    Less {
+        label: String,
+        value: Decimal,
+        limit: Decimal,
+        unit: &'static str,
+    },
 }
 
 /// Result of evaluating both card alert families.
@@ -128,8 +140,9 @@ pub fn evaluate_card_price_alerts(
         input.now_ms.saturating_sub(timestamp) > CARD_PRICE_ALERT_COOLDOWN_MS
     });
     if price_change_due
+        && let Some(limit) = options.price_alert
         && should_trigger_price_change_alert(
-            options.price_alert,
+            Some(limit),
             input.open_change_percent,
             input.close_change_percent,
             options.price_alert_only_rise,
@@ -138,19 +151,50 @@ pub fn evaluate_card_price_alerts(
         events.push(CardPriceAlertEvent::PriceChange {
             open_change_percent: input.open_change_percent,
             close_change_percent: input.close_change_percent,
+            limit,
+            unit: "percent",
         });
         next_state.last_warning_at_ms = Some(input.now_ms);
     }
 
-    if price_change_due && display.less_triggered {
+    let unit = if input.is_ratio {
+        if input.regression.is_some_and(|value| value > Decimal::ZERO) {
+            "percent"
+        } else {
+            "decimal"
+        }
+    } else {
+        "bps"
+    };
+    if price_change_due
+        && display.less_triggered
+        && let Some((value, limit)) = [display.open, display.close]
+            .into_iter()
+            .flatten()
+            .min()
+            .zip(display.less)
+    {
         events.push(CardPriceAlertEvent::Less {
             label: display.less_label.clone(),
+            value,
+            limit,
+            unit,
         });
         next_state.last_warning_at_ms = Some(input.now_ms);
     }
-    if price_change_due && display.greater_triggered {
+    if price_change_due
+        && display.greater_triggered
+        && let Some((value, limit)) = [display.open, display.close]
+            .into_iter()
+            .flatten()
+            .max()
+            .zip(display.greater)
+    {
         events.push(CardPriceAlertEvent::Greater {
             label: display.greater_label.clone(),
+            value,
+            limit,
+            unit,
         });
         next_state.last_warning_at_ms = Some(input.now_ms);
     }

@@ -25,6 +25,7 @@ struct ClosingRatio {
 /// 单进程内所有活跃 Hedging 的当前配置与动态目标。
 #[derive(Default)]
 pub struct RuntimeHedgingStore {
+    events: std::sync::OnceLock<crate::core_events::EventPublisher>,
     pub positions: Arc<crate::StrategyPositions>,
     notifications: Mutex<VecDeque<String>>,
     pub notification_ready: tokio::sync::Notify,
@@ -46,6 +47,45 @@ fn rate_key(leg: &HedgingLeg) -> ((arb_domain::Venue, arb_domain::RateBucket), u
 }
 
 impl RuntimeHedgingStore {
+    /// Installs the producer before starting the card workers.
+    ///
+    /// # Panics
+    /// Panics if a publisher has already been installed on this store.
+    pub fn install_event_publisher(&self, publisher: crate::core_events::EventPublisher) {
+        assert!(
+            self.events.set(publisher).is_ok(),
+            "event publisher already installed"
+        );
+    }
+
+    pub(crate) fn publishes_events(&self) -> bool {
+        self.event_publisher().is_some()
+    }
+
+    pub(crate) fn publish_judgement(
+        &self,
+        id: &str,
+        make: impl FnOnce() -> crate::core_events::Judgement,
+    ) {
+        if let Some(events) = self.event_publisher() {
+            events.card(id, make());
+        }
+    }
+
+    pub(crate) fn publish_judgements(
+        &self,
+        id: &str,
+        judgements: Vec<crate::core_events::Judgement>,
+    ) {
+        for judgement in judgements {
+            self.publish_judgement(id, || judgement);
+        }
+    }
+
+    pub(crate) fn event_publisher(&self) -> Option<&crate::core_events::EventPublisher> {
+        self.events.get()
+    }
+
     pub async fn set_global_settings(&self, settings: Option<arb_domain::CardGlobalSettings>) {
         *self.global_settings.write().await = settings;
         *self.held_cost.lock().await = None;
@@ -248,23 +288,31 @@ impl RuntimeHedgingStore {
     /// message as the card error and let the background owner persist Disabled. Memory only;
     /// manual close and already paused cards are left untouched.
     pub async fn pause_for_funds(&self, id: &str, message: String) -> bool {
+        self.pause_for_funds_transition(id, message).await.0
+    }
+
+    pub(crate) async fn pause_for_funds_transition(
+        &self,
+        id: &str,
+        message: String,
+    ) -> (bool, bool) {
         let Some(record) = self.shared(id).await else {
-            return false;
+            return (false, false);
         };
         {
             let mut record = record.write().await;
             if record.state.hedging.status != arb_domain::HedgingStatus::Running {
-                return false;
+                return (false, false);
             }
             record.state.hedging.status = arb_domain::HedgingStatus::Disabled;
         }
         let card = self.card(id).await;
         let mut card = card.lock().await;
-        card.stopped = true;
+        let changed = !std::mem::replace(&mut card.stopped, true);
         card.funds_paused = true;
         card.execution_error = Some(message);
         card.pause_to_persist = true;
-        true
+        (true, changed)
     }
 
     pub async fn shared(&self, id: &str) -> Option<SharedRuntimeHedgingRecord> {

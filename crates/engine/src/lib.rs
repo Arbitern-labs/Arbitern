@@ -18,6 +18,7 @@ mod card_funding;
 mod card_funding_runtime;
 mod card_price_alert;
 mod card_rebalance;
+pub mod core_events;
 mod episode;
 mod episode_runtime;
 mod exchange_event;

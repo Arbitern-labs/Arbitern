@@ -58,7 +58,7 @@ if ! printf '%s\n' "$hot_path_source" | grep -q 'execution-contract: hot-path-en
   exit 1
 fi
 hot_path_storage_matches="$(printf '%s\n' "$hot_path_source" | rg -n \
-  'ControlStatePort|load_hedging|load_strategy|write_hedging_target|NumericFormula::parse|SQLite|try_emit_batch|PairRepairJob|\.enqueue\(|repairs\.|wake\.notify' || true)"
+  'ControlStatePort|load_hedging|load_strategy|write_hedging_target|NumericFormula::parse|SQLite|try_emit_batch|PairRepairJob|\.enqueue\(|repairs\.|wake\.notify|\.try_send\(' || true)"
 if [[ -n "$hot_path_storage_matches" ]]; then
   echo "execution contract violation: Tick-to-place touches storage, log queue, or repair" >&2
   echo "$hot_path_storage_matches" >&2
@@ -69,6 +69,19 @@ if printf '%s\n' "$hot_path_source" | rg -n 'tokio::time::(interval|interval_at|
   echo "execution contract violation: normal orders gained a periodic driver" >&2
   failed=1
 fi
+
+# The event publisher is reached only from the unlocked portion of Tick and repair.
+if printf '%s\n' "$hot_path_source" | awk '
+  /async fn evaluate_tick\(/ { tick = 1 }
+  tick && /self.locks.release\(&lock\)/ { unlocked = 1 }
+  /publish_judgement/ && !unlocked { bad = 1 }
+  /async fn evaluate_locked\(/ { unlocked = 0 }
+  END { exit !bad }
+'; then
+  echo "execution contract violation: Tick event publication before unlocking" >&2
+  failed=1
+fi
+require_literal crates/engine/src/core_events.rs 'self.tx.try_send('
 
 # Forced compensation is derived from private facts, and card persistence has an independent
 # owner. No storage failure may prevent original-order queries on the next scan.
@@ -135,7 +148,7 @@ require_literal crates/engine/src/repair_runtime/manual_close.rs 'close_only: tr
 require_literal crates/engine/src/repair_runtime/manual_close.rs 'self.query_pending_orders(record).await;'
 require_literal crates/engine/src/strategy_positions.rs 'closing_cards.contains(&id)'
 
-require_literal crates/engine/src/repair_runtime/manual_close.rs 'self.finish_manual_close(record).await?'
+require_literal crates/engine/src/repair_runtime/manual_close.rs 'self.finish_manual_close(record, judgements).await?'
 require_literal crates/engine/src/repair_runtime/manual_close.rs 'supervisor.reconcile_now().await?'
 require_literal crates/engine/src/strategy_positions.rs '!order_retired(&state, order)'
 

@@ -55,10 +55,11 @@ pub use market::{
     TICK_TYPE_COUNT, TickType, TickValue,
 };
 pub use operator::{
-    ACCESS_TOKEN_PREFIX, ALL_OPERATOR_LOG_LEVELS, AccessTokenRecord, AccessTokenScope,
-    AccessTokenView, BARK_SOUNDS, BarkLevel, HEDGING_DIAGNOSTIC_LOG_EVENT, NewOperatorLogRecord,
-    Notification, NotificationChannel, NotificationConfig, NotificationUpdate, NotificationView,
-    OperatorLogCursor, OperatorLogLevel, OperatorLogPage, OperatorLogQuery, OperatorLogRecord,
+    ACCESS_TOKEN_PREFIX, ALL_OPERATOR_LOG_LEVELS, AccessTokenGrant, AccessTokenRecord,
+    AccessTokenScope, AccessTokenView, BARK_SOUNDS, BarkLevel, HEDGING_DIAGNOSTIC_LOG_EVENT,
+    NewOperatorLogRecord, Notification, NotificationChannel, NotificationConfig,
+    NotificationUpdate, NotificationView, OperatorLogCursor, OperatorLogLevel, OperatorLogPage,
+    OperatorLogQuery, OperatorLogRecord,
 };
 pub use order::{
     ClientOrderId, ClientOrderIdError, ExecutionQuote, LeverageLimits, OrderAcknowledgement,
@@ -88,6 +89,23 @@ pub use venue::Venue;
 #[must_use]
 pub fn market_pair(venue: Venue, market_type: MarketType, instrument: &str) -> String {
     format!("{}:{}:{instrument}", venue.as_str(), market_type.as_str())
+}
+
+/// Parses the full market key, retaining any colons inside the native instrument.
+#[must_use]
+pub fn parse_market_pair(key: &str) -> Option<(Venue, MarketType, &str)> {
+    use serde::{Deserialize, de::value::StrDeserializer};
+
+    let (venue, rest) = key.split_once(':')?;
+    let (market, instrument) = rest.split_once(':')?;
+    if instrument.trim().is_empty() || instrument.chars().any(char::is_control) {
+        return None;
+    }
+    Some((
+        Venue::deserialize(StrDeserializer::<serde::de::value::Error>::new(venue)).ok()?,
+        MarketType::deserialize(StrDeserializer::<serde::de::value::Error>::new(market)).ok()?,
+        instrument,
+    ))
 }
 
 /// Builds the allocation-free numeric key carried by realtime market frames.

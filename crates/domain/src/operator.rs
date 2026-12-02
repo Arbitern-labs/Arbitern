@@ -311,6 +311,47 @@ pub enum AccessTokenScope {
     ReadCatalog,
     #[serde(rename = "read:markets")]
     ReadMarkets,
+    #[serde(rename = "read:events")]
+    ReadEvents,
+    #[serde(rename = "read:cards")]
+    ReadCards,
+}
+
+/// Explicit resources an access-token identity may read in addition to its coarse scopes.
+///
+/// Empty sets are intentionally deny-by-default for the corresponding resource family.  The
+/// key in `symbol_keys` is the complete `venue:market_type:instrument` identity, rather than a
+/// display symbol that could collide across products or venues.
+#[derive(Debug, Clone, Eq, PartialEq, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessTokenGrant {
+    #[serde(default, rename = "cardIds")]
+    pub card_ids: BTreeSet<String>,
+    #[serde(default, rename = "symbolKeys")]
+    pub symbol_keys: BTreeSet<String>,
+}
+
+impl AccessTokenGrant {
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.card_ids.iter().all(|id| valid_id(id))
+            && self.symbol_keys.iter().all(|key| valid_symbol_key(key))
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.card_ids.is_empty() && self.symbol_keys.is_empty()
+    }
+
+    #[must_use]
+    pub fn allows_card(&self, card_id: &str) -> bool {
+        self.card_ids.contains(card_id)
+    }
+
+    #[must_use]
+    pub fn allows_symbol(&self, symbol_key: &str) -> bool {
+        self.symbol_keys.contains(symbol_key)
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -319,6 +360,7 @@ pub struct AccessTokenRecord {
     pub alias: String,
     pub token_hash: String,
     pub scopes: BTreeSet<AccessTokenScope>,
+    pub grants: AccessTokenGrant,
     pub created_at_ns: i64,
     pub last_used_at_ns: Option<i64>,
 }
@@ -329,6 +371,7 @@ impl AccessTokenRecord {
         valid_id(&self.id)
             && valid_alias(&self.alias)
             && !self.scopes.is_empty()
+            && self.grants.is_valid()
             && self.token_hash.len() == 64
             && self.token_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
             && self.created_at_ns >= 0
@@ -343,6 +386,7 @@ impl AccessTokenRecord {
             id: self.id.clone(),
             alias: self.alias.clone(),
             scopes: self.scopes.clone(),
+            grants: self.grants.clone(),
             created_at: self.created_at_ns / 1_000_000,
             last_used_at: self.last_used_at_ns.map(|timestamp| timestamp / 1_000_000),
         }
@@ -354,6 +398,8 @@ pub struct AccessTokenView {
     pub id: String,
     pub alias: String,
     pub scopes: BTreeSet<AccessTokenScope>,
+    #[serde(default, skip_serializing_if = "AccessTokenGrant::is_empty")]
+    pub grants: AccessTokenGrant,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
     #[serde(rename = "lastUsedAt")]
@@ -400,6 +446,10 @@ fn valid_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn valid_symbol_key(value: &str) -> bool {
+    value.len() <= 256 && crate::parse_market_pair(value).is_some()
 }
 
 fn valid_alias(value: &str) -> bool {
@@ -473,11 +523,33 @@ mod tests {
             alias: "agent".into(),
             token_hash: "a".repeat(64),
             scopes: [AccessTokenScope::ReadMarkets].into(),
+            grants: AccessTokenGrant::default(),
             created_at_ns: 1,
             last_used_at_ns: None,
         };
         assert!(token.is_valid());
         assert_eq!(token.public_view().alias, "agent");
+    }
+
+    #[test]
+    fn token_grants_require_full_symbol_keys_and_round_trip_wire_names() {
+        let grants = AccessTokenGrant {
+            card_ids: ["card-1".into()].into(),
+            symbol_keys: ["binance:spot:BTCUSDT".into()].into(),
+        };
+        assert!(grants.is_valid());
+        assert!(valid_symbol_key("hyperliquid:futures:market:SYMBOL"));
+        assert!(!valid_symbol_key("unknown:spot:SYMBOL"));
+        assert!(grants.allows_card("card-1"));
+        assert!(grants.allows_symbol("binance:spot:BTCUSDT"));
+        assert!(!grants.allows_symbol("BTCUSDT"));
+        assert_eq!(
+            serde_json::to_value(grants).unwrap(),
+            serde_json::json!({
+                "cardIds": ["card-1"],
+                "symbolKeys": ["binance:spot:BTCUSDT"]
+            })
+        );
     }
 
     #[test]
@@ -501,6 +573,7 @@ mod tests {
             alias: "agent".into(),
             token_hash: "a".repeat(64),
             scopes: [AccessTokenScope::ReadMarkets].into(),
+            grants: AccessTokenGrant::default(),
             created_at_ns: 1_234_000_000,
             last_used_at_ns: Some(2_345_000_000),
         }

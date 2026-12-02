@@ -50,6 +50,7 @@ pub(super) struct StreamRuntime {
     shutdown: CancellationToken,
     tasks: TaskTracker,
     quotas: Quotas,
+    event_quotas: Quotas,
 }
 
 impl StreamRuntime {
@@ -62,7 +63,24 @@ impl StreamRuntime {
             shutdown,
             tasks: TaskTracker::new(),
             quotas: Arc::default(),
+            event_quotas: Arc::default(),
         }
+    }
+
+    pub(super) fn open_event_slot(&self, identity: String) -> Result<Slot, ApiError> {
+        Slot::open(
+            self.event_quotas.clone(),
+            identity,
+            "此令牌最多兩條事件連線。",
+        )
+    }
+
+    pub(super) fn session_token(&self) -> tokio_util::task::task_tracker::TaskTrackerToken {
+        self.tasks.token()
+    }
+
+    pub(super) fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
     }
 
     pub(super) async fn join(&self) {
@@ -72,14 +90,14 @@ impl StreamRuntime {
     }
 }
 
-struct Slot {
+pub(super) struct Slot {
     quotas: Quotas,
     identity: String,
     id: u64,
 }
 
 impl Slot {
-    fn open(quotas: Quotas, identity: String) -> Result<Self, ApiError> {
+    fn open(quotas: Quotas, identity: String, message: &str) -> Result<Self, ApiError> {
         let id = NEXT_LEASE.fetch_add(1, Ordering::Relaxed);
         {
             let mut quotas = quotas.lock().unwrap();
@@ -88,7 +106,7 @@ impl Slot {
                 return Err(ApiError::new(
                     StatusCode::TOO_MANY_REQUESTS,
                     "connection_quota",
-                    "此令牌最多兩條行情連線。",
+                    message,
                 ));
             }
             slots.insert(id, 0);
@@ -181,7 +199,11 @@ async fn upgrade(
             "訪問令牌已撤銷。",
         ));
     }
-    let slot = Slot::open(state.runtime.quotas.clone(), identity.id)?;
+    let slot = Slot::open(
+        state.runtime.quotas.clone(),
+        identity.id,
+        "此令牌最多兩條行情連線。",
+    )?;
     let task = state.runtime.tasks.token();
     Ok(ws
         .max_message_size(16 * 1024)

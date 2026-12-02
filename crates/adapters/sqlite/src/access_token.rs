@@ -21,12 +21,13 @@ impl AccessTokenStatePort for SqlitePersistenceAdapter {
             ));
         }
         let scopes_json = serde_json::to_string(&token.scopes).map_err(operator_storage_error)?;
+        let grants_json = serde_json::to_string(&token.grants).map_err(operator_storage_error)?;
         self.with_operator_connection(move |connection| {
             connection
                 .execute(
                     "INSERT INTO access_tokens
-                     (id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                     (id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json, grants_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         token.id,
                         token.alias,
@@ -34,6 +35,7 @@ impl AccessTokenStatePort for SqlitePersistenceAdapter {
                         token.created_at_ns,
                         token.last_used_at_ns,
                         scopes_json,
+                        grants_json,
                     ],
                 )
                 .map(|_| ())
@@ -48,7 +50,8 @@ impl AccessTokenStatePort for SqlitePersistenceAdapter {
         self.with_operator_connection(|connection| {
             let mut statement = connection
                 .prepare(
-                    "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json
+                    "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json,
+                            grants_json
                      FROM access_tokens ORDER BY created_at_ns DESC, id DESC",
                 )
                 .map_err(operator_storage_error)?;
@@ -147,7 +150,8 @@ impl SqlitePersistenceAdapter {
             connection
                 .query_row(
                     &format!(
-                        "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json
+                        "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json,
+                              grants_json
                               FROM access_tokens WHERE {column} = ?1"
                     ),
                     params![value],
