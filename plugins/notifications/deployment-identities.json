@@ -1,0 +1,10 @@
+[
+  {
+    "name": "notifications",
+    "secretFile": "/run/secrets/notifications_bearer",
+    "scopes": ["read:events", "read:cards"],
+    "grants": {
+      "cardIds": ["example-card"]
+    }
+  }
+]

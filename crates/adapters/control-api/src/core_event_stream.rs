@@ -192,6 +192,8 @@ struct EventFrame<'a> {
     kind: &'static str,
     subject: Value,
     data: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notification_lines: Option<&'a [String]>,
 }
 
 fn event_frame(event: &CoreEvent) -> EventFrame<'_> {
@@ -274,6 +276,7 @@ fn event_frame(event: &CoreEvent) -> EventFrame<'_> {
         kind,
         subject,
         data,
+        notification_lines: event.notification_lines.as_deref(),
     }
 }
 
@@ -372,6 +375,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn notification_display_lines_are_additive_to_the_instrument_event() {
+        let event = CoreEvent {
+            id: "fixture".into(),
+            cursor: "position".into(),
+            occurred_at_ms: 12,
+            subject: EventSubject::Instrument {
+                symbol: "binance:spot:BTCUSDT".into(),
+            },
+            notification_lines: Some(vec!["合约已停止交易：BTCUSDT（交易所状态 HALTED）".into()]),
+            judgement: Judgement::Halted {
+                trading_status: arb_domain::InstrumentTradingStatus::Halted,
+            },
+        };
+        let wire = serde_json::to_value(event_frame(&event)).unwrap();
+        assert_eq!(wire["type"], "instrument.halted");
+        assert_eq!(wire["data"]["trading_status"], "halted");
+        assert_eq!(
+            wire["notification_lines"],
+            json!(["合约已停止交易：BTCUSDT（交易所状态 HALTED）"])
+        );
+    }
+
+    #[test]
     fn event_envelope_uses_fixed_point_strings() {
         use rust_decimal::Decimal;
         let event = CoreEvent {
@@ -381,6 +407,7 @@ mod tests {
             subject: EventSubject::Card {
                 card_id: "card-id".to_owned(),
             },
+            notification_lines: None,
             judgement: Judgement::StopLoss {
                 triggered_at_ms: 12,
                 value: Decimal::new(13, 1),

@@ -166,7 +166,7 @@ async fn report(
         lines,
     } = report;
     let trading_status = metadata.trading_status;
-    events.publish(
+    events.publish_with_notification(
         EventSubject::Instrument {
             symbol: arb_domain::market_pair(
                 metadata.venue,
@@ -179,6 +179,7 @@ async fn report(
         } else {
             Judgement::Resumed { trading_status }
         },
+        Some(vec![lines[0].clone()]),
     );
     if halted {
         tracing::warn!(target: LOG_TARGET,

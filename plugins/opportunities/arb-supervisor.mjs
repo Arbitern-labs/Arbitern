@@ -11,6 +11,20 @@ const STOP_TIMEOUT_MS = 5000;
 
 export const restartBackoff = (attempt) => Math.min(5000, 250 * 2 ** attempt);
 
+function configuredArgs(raw, fallback) {
+  if (raw === undefined) return fallback;
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`ARB_SUPERVISOR_ARGS must be a JSON array: ${error.message}`);
+  }
+  if (!Array.isArray(value) || value.some((arg) => typeof arg !== "string")) {
+    throw new Error("ARB_SUPERVISOR_ARGS must be a JSON array of strings");
+  }
+  return value;
+}
+
 async function healthy(port, signal) {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
@@ -40,11 +54,14 @@ async function stopChild(child, signal) {
 export async function supervise({
   server = fileURLToPath(new URL("server.mjs", import.meta.url)),
   port = process.env.PORT ?? "8788",
+  executable = process.env.ARB_SUPERVISOR_EXECUTABLE ?? process.execPath,
+  args = configuredArgs(process.env.ARB_SUPERVISOR_ARGS,
+    executable === process.execPath ? [server] : []),
   stop,
 }) {
   let attempt = 0;
   while (!stop.aborted) {
-    const child = spawn(process.execPath, [server], {
+    const child = spawn(executable, args, {
       env: { ...process.env, PORT: port },
       stdio: "inherit",
     });

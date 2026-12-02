@@ -4,6 +4,7 @@
 //! 资金不足时只在内存把运行中卡片切为停用并保留错误，由后台持久化负责写库；
 //! 默认比值使用开仓成交更新的卡片比例，缺失时缓存首次平仓比例；全局风控传播至所有卡片，
 //! 总持仓以未删除卡片的两腿开仓成本汇总并缓存 8 秒。账本持有审计与分账，输出共享句柄或内存快照。
+//! 已判定的通知由本模块转发给事件分发器和后台通知队列。
 //! 本模块不持久化、不计算交易信号、不分配组合锁，也不提供 Episode 开仓许可或自动补仓批次。
 
 use arb_domain::{Hedging, HedgingLeg, HedgingRecord, StoredHedging};
@@ -71,6 +72,21 @@ impl RuntimeHedgingStore {
     ) {
         if let Some(events) = self.event_publisher() {
             events.card(id, make());
+        }
+    }
+
+    pub(crate) fn publish_judgement_with_notification(
+        &self,
+        id: &str,
+        make: impl FnOnce() -> crate::core_events::Judgement,
+        lines: &[String],
+    ) {
+        if let Some(events) = self.event_publisher() {
+            events.publish_with_notification(
+                crate::core_events::EventSubject::Card { card_id: id.into() },
+                make(),
+                Some(lines.to_vec()),
+            );
         }
     }
 

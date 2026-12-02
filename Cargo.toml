@@ -5,6 +5,8 @@ members = [
     "crates/domain",
     "crates/ports",
     "crates/engine",
+    "crates/notification-service",
+    "apps/notifications",
     "crates/adapters/binance",
     "crates/adapters/okx",
     "crates/adapters/polling",
@@ -38,6 +40,7 @@ arb-domain = { path = "crates/domain" }
 arb-control-api = { path = "crates/adapters/control-api" }
 arb-engine-core = { path = "crates/engine" }
 arb-ports = { path = "crates/ports" }
+arb-notification-service = { path = "crates/notification-service" }
 adapter-binance = { path = "crates/adapters/binance" }
 adapter-okx = { path = "crates/adapters/okx" }
 adapter-polling = { path = "crates/adapters/polling" }

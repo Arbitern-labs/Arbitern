@@ -1,0 +1,38 @@
+[package]
+name = "arb-notifications"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+adapter-notification.workspace = true
+adapter-sqlite.workspace = true
+anyhow.workspace = true
+arb-domain.workspace = true
+arb-notification-service.workspace = true
+arb-ports.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tower-http = { workspace = true, features = ["cors"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tower = { workspace = true, features = ["util"] }

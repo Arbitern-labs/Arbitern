@@ -504,13 +504,70 @@ async fn benchmark_latency_slow_ws() {
     .await;
 }
 
+async fn publish_and_receive_instrument_transitions(
+    events: &EventPublisher,
+    live: &mut WebSocketStream<DuplexStream>,
+) -> Vec<Value> {
+    use arb_domain::InstrumentTradingStatus;
+
+    let mut instruments = Vec::new();
+    for halted in [true, false] {
+        for symbol in [
+            "binance:usdm_futures:BTCUSDT",
+            "binance:spot:BTCUSDT",
+            "binance:spot:ETHUSDT",
+        ] {
+            events.publish(
+                EventSubject::Instrument {
+                    symbol: symbol.into(),
+                },
+                if halted {
+                    Judgement::Halted {
+                        trading_status: InstrumentTradingStatus::Halted,
+                    }
+                } else {
+                    Judgement::Resumed {
+                        trading_status: InstrumentTradingStatus::Trading,
+                    }
+                },
+            );
+        }
+        for symbol in ["binance:spot:BTCUSDT", "binance:spot:ETHUSDT"] {
+            let event = recv_event(live).await;
+            assert_eq!(event["subject"], json!({"symbol":symbol}));
+            assert_eq!(
+                event["type"],
+                if halted {
+                    "instrument.halted"
+                } else {
+                    "instrument.resumed"
+                }
+            );
+            instruments.push(event);
+        }
+    }
+    events.publish(
+        EventSubject::Instrument {
+            symbol: "binance:usdm_futures:BTCUSDT".into(),
+        },
+        Judgement::Resumed {
+            trading_status: InstrumentTradingStatus::Trading,
+        },
+    );
+    instruments
+}
+
 #[tokio::test]
 async fn events_authorize_exact_subjects_and_filter_replay_and_live() {
-    use arb_domain::{AccessTokenGrant, InstrumentTradingStatus};
+    use arb_domain::AccessTokenGrant;
     let fixture = Fixture::start(Arc::default(), Arc::default(), 0).await;
     let grants = AccessTokenGrant {
         card_ids: ["card-a".to_owned()].into(),
-        symbol_keys: ["binance:spot:BTCUSDT".to_owned()].into(),
+        symbol_keys: [
+            "binance:spot:BTCUSDT".to_owned(),
+            "binance:spot:ETHUSDT".to_owned(),
+        ]
+        .into(),
         ..Default::default()
     };
     let token = fixture
@@ -524,7 +581,7 @@ async fn events_authorize_exact_subjects_and_filter_replay_and_live() {
         .issue_events("symbol reader", &[AccessTokenScope::ReadEvents], grants)
         .await;
     let catalog = fixture.issue(AccessTokenScope::ReadCatalog).await;
-    let path = "/api/core/v1/events/stream?card_id=card-a&symbol=binance:spot:BTCUSDT";
+    let path = "/api/core/v1/events/stream?card_id=card-a&symbol=binance:spot:BTCUSDT&symbol=binance:spot:ETHUSDT";
     assert_eq!(
         http_status(fixture.connect_path(&catalog.token, path).await),
         403
@@ -564,33 +621,17 @@ async fn events_authorize_exact_subjects_and_filter_replay_and_live() {
     );
     let card = recv_event(&mut live).await;
     assert_eq!(card["subject"], json!({"card_id":"card-a"}));
-    fixture.events.publish(
-        EventSubject::Instrument {
-            symbol: "binance:spot:BTCUSDT".into(),
-        },
-        Judgement::Halted {
-            trading_status: InstrumentTradingStatus::Halted,
-        },
-    );
-    let symbol = recv_event(&mut live).await;
-    assert_eq!(symbol["type"], "instrument.halted");
-
-    fixture.events.publish(
-        EventSubject::Instrument {
-            symbol: "binance:usdm_futures:BTCUSDT".into(),
-        },
-        Judgement::Resumed {
-            trading_status: InstrumentTradingStatus::Trading,
-        },
-    );
+    let instruments = publish_and_receive_instrument_transitions(&fixture.events, &mut live).await;
     let checkpoint = recv(&mut live).await;
     assert_eq!(checkpoint["type"], "checkpoint");
-    assert_ne!(checkpoint["cursor"], symbol["cursor"]);
+    assert_ne!(checkpoint["cursor"], instruments.last().unwrap()["cursor"]);
     let resume = format!("{path}&cursor={}", initial["cursor"].as_str().unwrap());
     let mut replay = fixture.connect_path(&token.token, &resume).await.unwrap();
     assert_eq!(recv(&mut replay).await, initial);
     assert_eq!(recv_event(&mut replay).await, card);
-    assert_eq!(recv_event(&mut replay).await, symbol);
+    for event in instruments {
+        assert_eq!(recv_event(&mut replay).await, event);
+    }
     assert_eq!(recv(&mut replay).await, checkpoint);
     assert_eq!(
         http_status(fixture.connect_path(&token.token, path).await),

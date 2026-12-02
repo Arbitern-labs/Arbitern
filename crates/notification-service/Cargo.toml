@@ -1,0 +1,19 @@
+[package]
+name = "arb-notification-service"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+arb-domain.workspace = true
+arb-ports.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+
+[lints]
+workspace = true
