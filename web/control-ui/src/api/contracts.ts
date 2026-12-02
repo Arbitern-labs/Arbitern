@@ -289,8 +289,7 @@ export type PluginRegistryEntry = {
   title: string;
   entry: string;
   capabilities: string[];
-  runtime: true;
-} | { id: string; runtime: true; active: false };
+} | { id: string; active: false };
 
 export interface AccessTokenView {
   id: string;

@@ -274,7 +274,7 @@ Handler 校驗 PairCatalog 身份後，複用 `MarketPipelineManager` 工廠與 
 | 監控 | 多個 `watch<PairStrategyState>` | `Evaluated` 固定 A/B 身份並映射較優可執行方向：`+A−B` 使用 A ask 與 B bid，`−A+B` 使用 A bid 與 B ask；每腿只返回該方向的價格與可用數量 | 可選固定及運行期 Worker 已接入 |
 | 策略 | HedgingRuntime、AccountMirror、收斂器和訂單狀態 | 按公式資源計算 strategist target，投影雙腿 Long/Short 方向、非負 target/actual 和可正可負 remaining delta | 賬戶綁定的 20 產品 prepare/place/confirm/recovery 已接 |
 | 記錄 | SQLite `PersistencePort` + `EpisodeStatePort` | 最新事實；Episode 彙總與 scoped fills/fundings | Episode 與腿級事實篩選/複合遊標、60 秒 funding 回填和 10/30 秒終局歷史對賬已接；通用事實賬本仍只有最新 200 條 |
-| 設置 | arbitern 資源、賬戶、通知、令牌和運行狀態 | 指標/閾值/策略 CRUD 與內置恢復、邏輯賬戶增改刪、通知增刪改/測試、令牌簽發/改名/撤銷、六級日誌篩選與分頁 | 可見項均接真實 API；不提供設備配對或會話管理，統計頁只陳述當前已加載事實，市場列表讀取當前 last-known-good 配置快照 |
+| 設置 | arbitern 資源、賬戶、插件、令牌和運行狀態 | 指標/閾值/策略 CRUD 與內置恢復、邏輯賬戶增改刪、插件管理及通知面板測試、令牌簽發/改名/撤銷、六級日誌篩選與分頁 | 可見項均接真實 API；不提供設備配對或會話管理，統計頁只陳述當前已加載事實，市場列表讀取當前 last-known-good 配置快照 |
 
 機會 DTO 的 `a_leg`、`b_leg` 固定沿用市場註冊順序，`direction` 爲 `long_a_short_b` 或 `short_a_long_b`，並返回可空的 `key_spread_threshold_bps` 與 `regression_ratio` 供編輯表單還原。`status` 爲 `live`、`waiting_for_market_data` 或 `blocked`；後兩種狀態保留最後一次有效報價和監控卡片，只有顯式 DELETE 才發送 `opportunity_removed`。`+A−B` 方向返回 A 的 ask 價量與 B 的 bid 價量；`−A+B` 方向返回 A 的 bid 價量與 B 的 ask 價量，因此每腿只顯示本方向實際使用的一個價格與一個可用數量。`gross_spread_bps` 與該方向一致，使用和價差歷史、內置價差循環策略相同的對稱可執行價差公式，來自兩個方向中較優的扣費前結果；較優只表示數值較大，不等於已達到開倉閾值。手續費不從該值扣除；成交後以 `TradeFill`、`FeeFact` 和 `FundingPayment` 在“記錄/統計”中展示。
 
@@ -309,10 +309,11 @@ PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目
 
 - 工作臺訂單（2026-10-13）：`GET /api/v1/hedgings/{id}/orders?limit=1..=500`（默認 100）按卡片歸屬（訂單意圖的 `ownership.hedging`）讀取賬本里最近的訂單意圖，新的在前，每條附該訂單的最新交易所狀態（先按 client order id，再經同一產品下單 ACK 的原生訂單號關聯；Hyperliquid 回報只帶 cloid 哈希，靠後者關聯）：`{items:[{client_order_id,venue_order_id,side:"long"|"short",direction:"buy"|"sell",quantity,price,reduce_only,status,filled_quantity,average_price,code,message,created_at}]}`。`status` 爲 `pending`、`partially_filled`、`filled`、`cancelled`、`rejected`，沒有任何狀態回報且已超過 4.8 秒時爲 `unknown`；`message` 是交易所狀態原因。只讀展示，不參與執行或恢復決策。
 
-### 8. arbitern 資源、通知與訪問令牌
+### 8. arbitern 資源、插件與訪問令牌
 
 - `/api/v1/strategies`、`/metrics`、`/thresholds` 提供列表、新增、更新、刪除；內置資源還提供 `POST /{id}/restore`。Strategy 列表接受 `source=any|builtin|custom`、字符串 `cursor` 和非負 `limit`，按 `id ASC` 返回 `{items:[{strategy,attached}],cursor}`；`attached` 是引用該策略的 Hedging 數量。閾值的 `notify` 由獨立 Threshold Monitor 每 5 秒對所有 Hedging 評估，不改變行情監控值或 Strategy 目標。
 - Formula Strategy、Metric、Threshold 的新增/更新/刪除公開寫響應全部爲 void；底層生成的資源 ID 和 Strategy 參數清理布爾值不暴露給瀏覽器，PWA 成功後重新讀取列表。內置 Strategy 的名稱、說明、表達式、參數數量/標籤/維度由服務端和 UI 同時鎖定，僅參數 min/max/step/default 數值可調；啓動遷移會恢復結構並保留這些數值。
+- 插件套件管理、授權和面板 API 見[工作臺介面](plugin-runtime.md#工作臺介面)。
 - `/api/v1/tokens` 提供列表/簽發，`PUT` 改名、`DELETE` 撤銷；明文只在簽發響應出現一次。
 - 界面語言：`GET /api/v1/ui-preferences` 公開返回 `{"language": "zh-TW" | "en" | null}`，`null` 表示全新部署尚未選擇，PWA 會先顯示語言選擇頁。`PUT /api/v1/ui-preferences` 接收 `{"language": ...}` 並寫入控制數據目錄的 `ui-preferences.json`；尚未選擇前允許在 TOTP 登錄前寫入，選定後修改需要正常會話與 CSRF。語言隻影響 PWA 文案，後端錯誤、日誌和交易所返回文本仍爲原文。
 - 控制 API 的 `GET /api/v1/setup/status` 返回 `totp_enabled` 與部署開關；未綁定時業務 API 直接沿用 Cloudflare Access 身份。`POST /api/v1/setup` 生成 TOTP 綁定信息，`POST /api/v1/setup/confirm` 校驗首次動態碼並建立會話；綁定後 `POST /api/v1/auth/login` 只接收 `totp_code`，`GET /api/v1/auth/session` 與 `POST /api/v1/auth/logout` 管理短期瀏覽器會話。`DELETE /api/v1/auth/totp` 需要已驗證會話和 CSRF，移除 TOTP 後恢復爲僅使用 Zero Trust。首次引導可跳過，設置頁可後續綁定或移除。

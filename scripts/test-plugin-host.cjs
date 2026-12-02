@@ -136,11 +136,11 @@ async function run() {
       const target = new URL(route.request().url()).pathname;
       if (target === "/api/v1/plugin-registry") {
         return route.fulfill({ json: available ? [
-          { id: "test-panel", runtime: true, version: "1.0.0", entry: testEntry, title: "Test panel", capabilities: [], hostOperations },
-          { id: "offline", runtime: true, version: "1.0.0", entry: offlineEntry, title: "Offline panel", capabilities: [] },
-          { id: "runtime-probe", runtime: true, version: "1.0.0", entry: runtimeEntry, title: "Runtime probe", capabilities: ["echo"] },
+          { id: "test-panel", version: "1.0.0", entry: testEntry, title: "Test panel", capabilities: [], hostOperations },
+          { id: "offline", version: "1.0.0", entry: offlineEntry, title: "Offline panel", capabilities: [] },
+          { id: "runtime-probe", version: "1.0.0", entry: runtimeEntry, title: "Runtime probe", capabilities: ["echo"] },
         ] : [
-          { id: "test-panel", runtime: true, active: false },
+          { id: "test-panel", active: false },
         ] });
       }
       if (target.startsWith("/api/v1/plugin-packages/") && target.endsWith("/panel")) {

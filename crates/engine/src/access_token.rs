@@ -1,7 +1,7 @@
 //! 控制面访问令牌的签发、摘要校验、元数据变更与撤销通知。
 //!
 //! 管理请求通过 `AccessTokenStatePort` 读写状态，签发时返回一次明文，验证时返回脱敏身份。
-//! 公開入口接收只讀部署身份，插件專用入口驗證短期進程身份。撤銷後通知流式消費者。
+//! 公開入口驗證操作者簽發的持久令牌，插件專用入口驗證短期進程身份。撤銷後通知流式消費者。
 //! 文件读取、HTTP 鉴权、会话和数据库实现由调用者负责。
 
 use arb_domain::{
@@ -15,11 +15,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use subtle::{ConditionallySelectable, ConstantTimeEq};
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::sync::{Mutex, broadcast};
 
-const DEPLOYMENT_ID_PREFIX: &str = "deployment:";
 const PLUGIN_ID_PREFIX: &str = "plugin:";
 const INSTANCE_TTL: Duration = Duration::from_secs(30);
 
@@ -34,7 +33,6 @@ pub struct IssuedAccessToken {
 #[derive(Clone)]
 pub struct AccessTokenService {
     state: Arc<dyn AccessTokenStatePort>,
-    deployment: Arc<Vec<AccessTokenRecord>>,
     instances: Arc<Mutex<HashMap<String, PluginInstance>>>,
     plugin_only: bool,
     last_used_writes: Arc<Mutex<HashMap<String, i64>>>,
@@ -52,7 +50,6 @@ impl AccessTokenService {
     pub fn new(state: Arc<dyn AccessTokenStatePort>) -> Self {
         Self {
             state,
-            deployment: Arc::default(),
             instances: Arc::default(),
             plugin_only: false,
             last_used_writes: Arc::new(Mutex::new(HashMap::new())),
@@ -132,62 +129,6 @@ impl AccessTokenService {
         if let Some(instance) = self.instances.lock().await.remove(token_id) {
             let _ = self.revocations.send(instance.identity.id);
         }
-    }
-
-    /// Registers a named, process-local read identity with explicit subject grants.
-    ///
-    /// # Errors
-    ///
-    /// Rejects invalid names, invalid permissions, malformed tokens and duplicates.
-    pub fn with_deployment_identity(
-        mut self,
-        name: &str,
-        token: &str,
-        scopes: BTreeSet<AccessTokenScope>,
-        grants: AccessTokenGrant,
-    ) -> Result<Self, AccessTokenServiceError> {
-        if name.is_empty()
-            || !name.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
-            })
-            || scopes.is_empty()
-            || scopes.contains(&AccessTokenScope::CommandCards)
-            || !grants.command_card_ids.is_empty()
-            || !grants.is_valid()
-        {
-            return Err(AccessTokenServiceError::InvalidRequest(
-                "invalid deployment identity name or permissions".into(),
-            ));
-        }
-        let token = token.trim();
-        if token
-            .strip_prefix(ACCESS_TOKEN_PREFIX)
-            .and_then(|secret| URL_SAFE_NO_PAD.decode(secret).ok())
-            .is_none_or(|secret| secret.len() != 32)
-        {
-            return Err(AccessTokenServiceError::InvalidRequest(
-                "invalid deployment bearer format".into(),
-            ));
-        }
-        let id = format!("{DEPLOYMENT_ID_PREFIX}{name}");
-        let token_hash = hash_token(token);
-        if self.deployment.iter().any(|record| {
-            record.id == id || bool::from(record.token_hash.as_bytes().ct_eq(token_hash.as_bytes()))
-        }) {
-            return Err(AccessTokenServiceError::InvalidRequest(
-                "duplicate deployment identity name or bearer".into(),
-            ));
-        }
-        Arc::make_mut(&mut self.deployment).push(AccessTokenRecord {
-            id,
-            alias: name.into(),
-            scopes,
-            grants,
-            token_hash,
-            created_at_ns: 0,
-            last_used_at_ns: None,
-        });
-        Ok(self)
     }
 
     /// Issues a `arbitern`-compatible `arbitern_` token and persists only its SHA-256 digest.
@@ -283,18 +224,6 @@ impl AccessTokenService {
                 })
                 .map(|instance| instance.identity.clone()));
         }
-        // Compare every fixed-length digest before branching on the result.
-        let mut matched = u64::MAX;
-        for (index, record) in (0_u64..).zip(self.deployment.iter()) {
-            let equal = record.token_hash.as_bytes().ct_eq(hash.as_bytes());
-            matched = u64::conditional_select(&matched, &index, equal);
-        }
-        if let Some(record) = usize::try_from(matched)
-            .ok()
-            .and_then(|index| self.deployment.get(index))
-        {
-            return Ok(Some(record.public_view()));
-        }
         let Some(mut record) = self.state.find_access_token_by_hash(&hash).await? else {
             return Ok(None);
         };
@@ -349,12 +278,6 @@ impl AccessTokenService {
                     && instance.expires > now
                     && instance.identity.scopes.contains(&scope)
             }));
-        }
-        if id.starts_with(DEPLOYMENT_ID_PREFIX) {
-            return Ok(self
-                .deployment
-                .iter()
-                .any(|record| record.id == id && record.scopes.contains(&scope)));
         }
         Ok(self
             .state
@@ -499,38 +422,6 @@ mod tests {
             self.records.write().await.retain(|record| record.id != id);
             Ok(())
         }
-    }
-
-    #[tokio::test]
-    async fn named_deployment_identity_is_ephemeral() {
-        let state = Arc::new(State::default());
-        let token = format!("{ACCESS_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode([42; 32]));
-        let scopes = [AccessTokenScope::ReadEvents, AccessTokenScope::ReadCards];
-        let service = AccessTokenService::new(state.clone())
-            .with_deployment_identity(
-                "notifications",
-                &format!("{token}\n"),
-                scopes.into(),
-                AccessTokenGrant::default(),
-            )
-            .unwrap();
-        let identity = service.verify(&token, 1).await.unwrap().unwrap();
-        assert_eq!(identity.scopes, scopes.into());
-        assert!(identity.grants.is_empty());
-        for scope in scopes {
-            assert!(service.has_active_scope(&identity.id, scope).await.unwrap());
-        }
-        assert!(service.list().await.unwrap().is_empty());
-        assert_eq!(state.touches.load(Ordering::Relaxed), 0);
-
-        let restarted = AccessTokenService::new(state);
-        assert!(restarted.verify(&token, 2).await.unwrap().is_none());
-        assert!(
-            !restarted
-                .has_active_scope(&identity.id, scopes[0])
-                .await
-                .unwrap()
-        );
     }
 
     #[tokio::test]

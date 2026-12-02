@@ -20,7 +20,7 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 - [控制 API](/crates/adapters/control-api/src/lib.rs)：固定使用端口 `8787`，默認綁定 `127.0.0.1:8787`；Docker 顯式設置 `ARBITERN_AUTH_REQUIRED=true` 後才允許非 loopback 綁定。未綁定 TOTP 時業務 API 直接信任已經完成的上游 Access 准入；綁定後除 health、綁定和登錄入口外統一校驗 HttpOnly 會話 Cookie 與寫請求 CSRF token。一般控制請求體上限爲 32 KiB。插件上傳及面板轉發分別使用 10 MiB 與 60 KiB 上限；賬戶驗證只返回產品、交易所錯誤碼、最多 240 個無控制字符的錯誤消息和固定權限摘要，不返回 header、簽名、請求 URL 或完整私有響應。
 - [賬戶憑據與能力庫](/apps/arb-engine/src/account_store.rs)：schema v3 分離交易所 `exchange_account_id` 與全局唯一用戶 `alias`，持久化上一次成功發現的產品能力和賬戶模式，並以邏輯記錄 ID、Venue 和交易所 UID 作爲 AES-256-GCM AAD；Kraken 密文包含 Spot/Futures 兩組 Key/Secret，Aster 只保存 EVM 私鑰。v1/v2 記錄原子升級後標記爲待身份重發現，早期缺少身份標誌的 v3 記錄按待重發現兼容讀取並原子補寫，Gate CrossEx 同憑據舊記錄併入 Gate 邏輯賬戶；遷移後與已有 arbitern `(exchange account ID, Venue)` 主鍵碰撞的舊記錄不會啓動重複賬戶運行時。Unix 目錄/文件權限分別爲 `0700`/`0600`，臨時文件落盤後原子替換。
 - [賬戶運行時](/apps/arb-engine/src/account_runtime.rs)：向 API 暴露逐市場階段、計數、成功時間與狀態說明；已知錯誤映射爲固定診斷，其他 Adapter 錯誤去控制字符並截斷到 180 字符。Adapter 錯誤類型不得包含 header、簽名、憑據或完整私有載荷，祕密只保留在服務端 Adapter 實例。
-- [SQLite 賬本](/crates/adapters/sqlite/src/lib.rs)：由事實/控制/Operator 狀態 Port 注入，默認路徑爲控制目錄下 `ledger.sqlite3`；會話和訪問令牌只存 SHA-256 摘要，但通知 `config_json` 包含 webhook、Bark push URL 或 Telegram bot token/chat id 的明文 JSON，因此數據庫、WAL、SHM 與備份必須作爲同一高敏感數據集保護。
+- [SQLite 賬本](/crates/adapters/sqlite/src/lib.rs)：由事實/控制/Operator 狀態 Port 注入，默認路徑爲控制目錄下 `ledger.sqlite3`；會話和訪問令牌只存 SHA-256 摘要，插件敏感設定則保存在 `plugins.settings_json`，其中通知渠道可含 webhook URL 或目的地憑據，因此數據庫、WAL、SHM 與備份必須作爲同一高敏感數據集保護。
 - 通知 URL 與 Telegram chat ID 只經敏感插件設定寫入。控制 API 和通知面板省略敏感值以及服務商響應。Deno 網絡只批准精確渠道地址及插件用 Core loopback，HTTP 重新導向停用。見[通知設定](plugin-runtime.md#通知設定)。
 
 ## 訪問令牌
@@ -29,11 +29,11 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 
 `/api/v1` 拒絕 Bearer，包含 TOTP 尚未綁定或應用認證關閉時。控制台沿用既有上游准入，以及 TOTP 綁定後的 Cookie 和寫請求 CSRF。`/api/core/v1` 的只讀 REST 和行情 WebSocket 使用獨立的 Bearer 鑑權。缺少、無效或已撤銷的令牌回傳 401，缺少所需 scope 回傳 403。兩個 scope 的品種授權集合均為當前公開目錄。行情流以令牌 ID 限制連線及品種，撤銷後即取消已有流。見 [Core v1 行情 WebSocket](./core-api-v1.md#行情-websocket)。
 
-Core 啓動時可為獨立通知服務載入多個具名部署身份，每個身份有獨立 bearer 文件、只讀 scope 及顯式卡片／品種授權。Core 只在內存保存摘要，驗證時以固定時間比對全部部署摘要，再決定是否使用持久令牌查詢。部署身份不進入 SQLite 或 `/api/v1/tokens`，按各自的身份 ID 使用 WebSocket 配額。輪換與撤銷由部署配置及 Core 重啓生效。見 [具名部署身份](./deployment.md#具名部署身份)。
+受管插件使用 Core 簽發的短期實例令牌，僅可連接專用 loopback Core v1 入口。令牌只在進程內保存摘要，退出、停用或重新配置時撤銷。公開 Core v1 使用操作者簽發的持久令牌。見[插件運行時](plugin-runtime.md#實例與-sdk)。
 
-插件面板以 `sandbox="allow-scripts"` 建立 opaque origin。能力以部署清單與宿主白名單的交集爲準，重載及卸載時撤銷舊通道。插件儲存與控制台狀態分開，控制台 Cookie、CSRF 和 Core Bearer 均不透過通道傳送。`watch.add` 只在工作臺確認方向後由宿主送出控制台寫入。部署與協議見 [工作臺插件面板](deployment.md#工作臺插件面板)。
+插件面板以 `sandbox="allow-scripts"` 建立 opaque origin。面板操作以已安裝套件的清單爲準，內置套件的宿主操作另由宿主白名單授權，重載及卸載時撤銷舊通道。插件儲存與控制台狀態分開，控制台 Cookie、CSRF 和 Core Bearer 均不透過通道傳送。`watch.add` 只在工作臺確認方向後由宿主送出控制台寫入。部署與協議見 [工作臺插件面板](deployment.md#工作臺插件面板)。
 
-SQLite 管理的插件使用獨立的 loopback Core v1。實例 Bearer 明文從 stdin 交付，摘要只留在 Core 內存，停用、重啓、撤銷時即失效。面板 API 按已批准的清單操作轉發，插件靜態資源路由不含控制端點。敏感設定保存在受保護的控制資料庫，介面省略敏感值。安裝範圍限操作者信任的程式，CPU、RSS、磁碟和更強的 OS 檔案／網絡隔離待確認。見 [插件運行時](plugin-runtime.md)。
+實例 Bearer 明文經 stdin 交付。面板 API 按已批准的清單操作轉發，插件靜態資源路由不含控制端點。敏感設定保存在受保護的控制資料庫，介面省略敏感值。安裝範圍限操作者信任的程式，CPU、RSS、磁碟和更強的 OS 檔案／網絡隔離待確認。見 [插件運行時](plugin-runtime.md)。
 
 
 SQLite 的 `access_tokens` 建表定義直接增加必要的 `scopes_json` 欄位。P2a 使用新 schema 的資料庫，既有無權限欄位的 ledger 不會自動升級。
@@ -105,4 +105,4 @@ cargo audit
 
 ### 通知插件
 
-插件的 Core bearer 與渠道管理的操作員 bearer 由不同祕密文件注入。操作員請求經插件自身驗證，任何渠道讀取亦只返回公開視圖。面板公開聚合串流狀態及主體數，實際卡片和品種清單仍由部署身份的 grants 限定。渠道 SQLite 保存原始渠道配置，卷、臨時文件和備份按渠道憑據保護。實送須配置獨立測試目的地的精確白名單，插件的投遞客戶端禁止重導向。見 [通知插件部署](./deployment.md#通知插件p4b可選)。
+通知插件的渠道管理沿用工作臺的 Cookie／CSRF 保護。Core 的插件管理 API 省略敏感渠道設定，實例只接收獲批卡片與品種的事件，且僅可投遞至已批准的精確主機與端口。控制資料卷和備份包含渠道憑據，應按敏感資料保護。HTTP 投遞禁止重導向。見[通知設定](plugin-runtime.md#通知設定)。

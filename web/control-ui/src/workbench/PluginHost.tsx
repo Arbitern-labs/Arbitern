@@ -22,13 +22,13 @@ const operation = (value: unknown): value is Operation => OPS.some((op) => op ==
 
 function manifest(value: unknown): PluginManifest | null {
   if (!record(value)) return null;
-  const { id, version, entry, title, capabilities, runtime } = value;
+  const { id, version, entry, title, capabilities } = value;
   if (typeof id !== "string" || !/^[a-z0-9-]{1,48}$/.test(id)
       || typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(version)
       || typeof title !== "string" || !title.trim() || Array.from(title).length > 80
       || typeof entry !== "string" || !Array.isArray(capabilities)
       || !capabilities.every((capability) => typeof capability === "string" && capability.length > 0 && capability.length <= 80)
-      || runtime !== true || value.active === false) return null;
+      || value.active === false) return null;
   try {
     const url = new URL(entry, location.origin);
     if (url.origin !== location.origin || url.username || url.password || url.hash

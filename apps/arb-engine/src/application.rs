@@ -51,7 +51,7 @@ use arb_ports::{AdapterStatus, MarketPipelineControl, PairCatalogStatePort};
 use std::{
     env,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -204,8 +204,8 @@ impl Application {
         let mut runtime = start_domain_services(&state, &markets, &config).await?;
         println!("启动阶段 4/5 完成：Engine 运行时已就绪");
 
-        // 5. 启动控制面：此时依赖的 Store、账户和策略状态都已经存在。
-        println!("启动阶段 5/5：正在启动通知与本地控制台");
+        // 5. 启动事件流、插件宿主和控制面：此时依赖的 Store、账户和策略状态都已经存在。
+        println!("启动阶段 5/5：正在启动事件流、插件宿主与本地控制台");
         let control = start_control_services(&state, &markets, &mut runtime, &config).await?;
         println!("启动阶段 5/5 完成：所有运行时组件已启动");
 
@@ -285,7 +285,7 @@ impl Application {
         // 校准只拥有公共时钟请求；先 join 以免退出后仍有一次性网络任务存活。
         self.clock_calibration.join().await;
         self.funding_runtime.join().await;
-        // 状态巡检只读 Store 并发送通知，先于行情与控制面停止。
+        // 状态巡检只读 Store 并发布 Core 事件，先于行情与控制面停止。
         self.control.instrument_status.join().await;
 
         // 等待所有行情 owner 停止写入。控制 API 同时 join 行情流并释放连接租约。
@@ -652,12 +652,7 @@ async fn start_control_services(
     runtime: &mut RuntimeServices,
     config: &LoadedConfiguration,
 ) -> Result<RunningControlServices> {
-    let access_tokens = Arc::new(crate::deployment_identities::load(
-        AccessTokenService::new(state.persistence.clone()),
-        std::env::var_os("ARBITERN_DEPLOYMENT_IDENTITIES_FILE")
-            .as_deref()
-            .map(Path::new),
-    )?);
+    let access_tokens = Arc::new(AccessTokenService::new(state.persistence.clone()));
     // 在品種巡檢和策略恢復之前裝配事件隊列。全局取消事件分發器，控制面先停止流會話。
     let (event_dispatcher, event_publisher, event_stream) =
         arb_engine_core::core_events::EventDispatcher::start(state.shutdown.child_token())?;

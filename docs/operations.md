@@ -92,7 +92,7 @@ cargo run -p arb-engine -- configs/markets.json configs/strategy.json
 
 源碼運行默認限制爲 loopback；Docker 使用 `ARBITERN_AUTH_REQUIRED=true` 時可將 `ARBITERN_CONTROL_HOST` 設爲 `0.0.0.0`。PWA 的可跳過綁定建議和後續登錄頁面都只處理 TOTP，不再顯示或保存本地用戶名、密碼和初始化 Token。舊 schema v1 啓動時原子升級到 v2：若已綁定 TOTP 則保留加密 Secret，所有舊會話作廢；未綁定時繼續僅使用 Cloudflare Access。
 
-首次運行會在運行用戶數據目錄生成本地賬戶主密鑰、加密賬戶文件、`ledger.sqlite3` 和獨立的 `spread-history.sqlite3`。主 SQLite 包含不可變賬戶事實、幣對目錄緩存、監控定義/tombstone、arbitern 資源、Hedging 控制配置、成交後風險減倉檢查點、通知祕密配置和訪問令牌摘要；逐 Tick Formula 動態目標只存在內存。價差歷史庫只保存明確監控與 active Hedging 的 owner 映射、真實 1 分鐘雙方向聚合、每桶收盤 BBO 和完整 BBO 關鍵點；升級前的 5 分鐘桶僅供 5 分鐘及以上查詢。生產部署應顯式注入獨立保存的 `ARBITERN_CONTROL_MASTER_KEY`，並把兩個 SQLite 及各自 WAL/SHM 與備份作爲敏感數據保護。在“簽發令牌”中生成的明文 token 只顯示一次。通知測試會真實訪問所選服務商，離線測試只驗證請求映射，不能證明 webhook/token 有效。
+首次運行會在運行用戶數據目錄生成本地賬戶主密鑰、加密賬戶文件、`ledger.sqlite3` 和獨立的 `spread-history.sqlite3`。主 SQLite 包含不可變賬戶事實、幣對目錄緩存、監控定義/tombstone、arbitern 資源、Hedging 控制配置、成交後風險減倉檢查點、插件安裝、授權與敏感設定，以及操作者訪問令牌摘要；逐 Tick Formula 動態目標只存在內存。價差歷史庫只保存明確監控與 active Hedging 的 owner 映射、真實 1 分鐘雙方向聚合、每桶收盤 BBO 和完整 BBO 關鍵點；升級前的 5 分鐘桶僅供 5 分鐘及以上查詢。生產部署應顯式注入獨立保存的 `ARBITERN_CONTROL_MASTER_KEY`，並把兩個 SQLite 及各自 WAL/SHM 與備份作爲敏感數據保護。在“簽發令牌”中生成的明文 token 只顯示一次。通知插件的投遞記錄保存在其獨立 SQLite。面板測試向所選且獲批的目的地發送訊息。見[通知設定](plugin-runtime.md#通知設定)。
 
 如果配置了固定監控，兩腿首次都有有效 BBO 後，控制檯只打印一次“固定策略首次評估完成”。高頻後續評估保留在進程內最新狀態中，不逐 Tick 打印，避免標準輸出進入行情熱路徑。
 

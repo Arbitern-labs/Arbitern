@@ -12,7 +12,6 @@ mod application;
 mod architecture_contract;
 mod clock_runtime;
 mod config;
-mod deployment_identities;
 mod diagnostic_journal;
 mod dynamic_config;
 mod log_runtime;
