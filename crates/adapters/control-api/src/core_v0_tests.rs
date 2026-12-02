@@ -4,7 +4,7 @@
 use super::*;
 use arb_domain::{InstrumentKind, MarketFrame, ReferenceData, RiskLimitSource, Subscription};
 use arb_engine_core::{MarketChangeHub, SubscriptionRegistry};
-use arb_ports::{MarketPipelineControl, MarketRoute, SubscriptionCoordinator};
+use arb_ports::{AuthPort, MarketPipelineControl, MarketRoute, SubscriptionCoordinator};
 use axum::{
     body::{Body, to_bytes},
     http::{Request, header},
@@ -160,12 +160,13 @@ async fn read_routes_enforce_scopes_and_preserve_fixture_subscriptions() {
         .await
         .unwrap();
 
-    let app = router(CoreReadState {
+    let read_state = CoreReadState {
         catalog,
         market_store,
         ticks,
         tokens: tokens.clone(),
-    });
+    };
+    let app = router(read_state.clone());
     let read_catalog = Some(catalog_token.token.as_str());
     let read_markets = Some(markets_token.token.as_str());
     let specs = format!("/markets/specs?symbol={CONTRACT}&symbol={SPOT}");
@@ -253,6 +254,24 @@ async fn read_routes_enforce_scopes_and_preserve_fixture_subscriptions() {
     assert_eq!(quotes["items"][1]["status"], "unavailable");
     assert!(quotes["items"][1]["data"].is_null());
 
+    let pair = read_pair_quotes(
+        &read_state,
+        Some(&format!("symbol={CONTRACT}&symbol={SPOT}")),
+    )
+    .await
+    .unwrap();
+    let pair = serde_json::to_value(pair).unwrap();
+    assert_eq!(pair["bbo"], quotes["items"]);
+    assert_eq!(pair["funding"], funding["items"]);
+    for query in [
+        format!("symbol={CONTRACT}"),
+        format!("symbol={CONTRACT}&symbol={CONTRACT}"),
+        format!("symbol={CONTRACT}&symbol={SPOT}&symbol={SPOT}"),
+        format!("symbol={CONTRACT}&symbol={SPOT}&other=1"),
+    ] {
+        assert!(read_pair_quotes(&read_state, Some(&query)).await.is_err());
+    }
+
     for query in [
         "",
         "?symbol=malformed",
@@ -282,6 +301,104 @@ async fn read_routes_enforce_scopes_and_preserve_fixture_subscriptions() {
     assert_eq!(*pipelines.0.lock().unwrap(), subscriptions);
     assert!(changes.subscribe(contract.pair_id()).await.is_some());
     assert!(changes.subscribe(spot.pair_id()).await.is_none());
+}
+
+#[tokio::test]
+async fn control_pair_quotes_require_a_session_and_reject_bearer() {
+    let directory = std::env::temp_dir().join(format!(
+        "arbitern-pair-quotes-{}",
+        crate::random_resource_id().unwrap()
+    ));
+    let auth = Arc::new(crate::AuthService::load(&directory).unwrap());
+    let (secret, _) = auth.begin_totp_setup().await.unwrap();
+    let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, &secret).unwrap();
+    let session = auth
+        .confirm_totp_setup(&crate::auth::current_totp_code(&secret))
+        .await
+        .unwrap();
+    let catalog = Arc::new(PairCatalogStore::new());
+    catalog
+        .seed([
+            PairCatalogEntry::new(Venue::Okx, MarketType::Swap, "BTC-USDT-SWAP", "BTC", "USDT"),
+            PairCatalogEntry::new(Venue::Okx, MarketType::Spot, "BTC-USDT", "BTC", "USDT"),
+        ])
+        .await;
+    let ticks = Arc::new(TickStore::new());
+    let markets = Arc::new(MarketStore::new());
+    let subscriptions = Arc::new(
+        SubscriptionRegistry::new(
+            [(Venue::Okx, MarketType::Swap)],
+            Arc::new(PipelineFixture::default()),
+            ticks.clone(),
+            Arc::new(MarketChangeHub::new()),
+            markets.clone(),
+        )
+        .unwrap(),
+    );
+    let tokens = crate::test_support::access_token_service();
+    let issued = tokens
+        .issue(
+            "market fixture".into(),
+            [AccessTokenScope::ReadMarkets].into(),
+            1,
+        )
+        .await
+        .unwrap();
+    let (app, accounts) = crate::test_control_router::build(
+        &directory,
+        auth,
+        catalog,
+        ticks,
+        markets,
+        subscriptions,
+        tokens,
+    );
+    let uri = format!("/api/v1/markets/pair-quotes?symbol={CONTRACT}&symbol={SPOT}");
+    let cookie = format!("arbitern_session={}", session.session_token);
+    let bearer = format!("Bearer {}", issued.token);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(&uri)
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let quotes: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        quotes,
+        serde_json::json!({
+            "bbo": [
+                {"symbol": CONTRACT, "status": "unavailable", "data": null},
+                {"symbol": SPOT, "status": "unavailable", "data": null}
+            ],
+            "funding": [
+                {"symbol": CONTRACT, "status": "unavailable", "data": null},
+                {"symbol": SPOT, "status": "not_applicable", "data": null}
+            ]
+        })
+    );
+    for request in [
+        Request::get(&uri),
+        Request::get(&uri).header(header::AUTHORIZATION, &bearer),
+        Request::get(&uri)
+            .header(header::COOKIE, &cookie)
+            .header(header::AUTHORIZATION, &bearer),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    drop(app);
+    accounts.join().await.unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[path = "core_market_stream_tests.rs"]

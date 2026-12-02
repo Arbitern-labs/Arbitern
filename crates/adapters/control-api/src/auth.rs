@@ -341,7 +341,7 @@ fn totp_code(secret: &[u8], counter: u64) -> u32 {
 }
 
 #[cfg(test)]
-fn current_totp_code(secret: &[u8]) -> String {
+pub(super) fn current_totp_code(secret: &[u8]) -> String {
     format!(
         "{:06}",
         totp_code(secret, now_seconds() / TOTP_STEP_SECONDS)

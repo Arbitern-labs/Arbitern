@@ -2326,6 +2326,11 @@ export const en: Readonly<Record<string, string>> = {
   "{0} 腿合约已停止交易（交易所状态 {1}），行情不再更新；请从自选移除。": "Leg {0} contract has stopped trading (exchange status {1}); quotes no longer update. Please remove it from the watchlist.",
   "{0}阶段": "Stage {0}",
   "虚线：本地无数据，按交易所成交价估算，非可成交{0}": "Dashed: no local data; estimated from exchange trade prices, not an executable {0}",
+  // workbench/PluginHost.tsx
+  "正在加载插件…": "Loading plugin…",
+  "插件暂不可用": "Plugin unavailable",
+  "确认加入自选": "Confirm add to watchlist",
+  "买入 {0}，卖出 {1}。": "Buy {0} and sell {1}.",
   // workbench/MonitorPage.tsx
   "截面价差监控": "Cross-sectional spread monitor",
   "存储芯片": "Memory chips",

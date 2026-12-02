@@ -53,6 +53,8 @@ Adapter 單測只使用脫敏協議夾具，覆蓋認證、分頁、時間、數
 
 ## 控制檯
 
+P2d 驗證先在 `web/control-ui` 運行 `npm run build`，再用 `ARBITERN_PLAYWRIGHT_MODULE` 指定 Playwright 模塊，執行 `node scripts/test-plugin-host.cjs` 和 `node scripts/test-ui-workflow.cjs --xsec-only`。前者驗證 sandbox、握手、操作白名單、儲存上限、舊通道、宿主確認與 Cookie/CSRF、面板故障和空清單。後者驗證只查所選配對、資金費和新鮮 BBO、盤口抵達前後的配對順序與超閾值數量、過期 BBO 回退、分鐘線及回歸比例。兩者均使用本地 mock。完整控制路由的配對報價測試另驗證 TOTP 會話 Cookie 可讀取 `{bbo,funding}`，Bearer 回傳 401。
+
 新版工作臺人工全平專項：運行 `node scripts/test-workbench-close-all.cjs`（沿用 `ARBITERN_PLAYWRIGHT_MODULE` 與可選 `ARBITERN_TEST_BROWSER_PATH`）。腳本自行在 `127.0.0.1:5192` 啓動 Vite mock，驗證人工全平期間開關顯示暫停且保存鎖定，兩腿平完後開關解鎖，保存清倉前的草稿仍發送 `disabled + quantity=0`；同時檢查普通運行/只減倉/暫停及清倉完成後的保存狀態。所有 HTTP/WS 請求只允許本地 mock，結束後關閉測試服務和瀏覽器，不連接實盤賬戶。
 
 人工全平殘留分賬迴歸：`cargo test -p arb-engine --bin arb-engine repair_runtime::tests::manual_close` 覆蓋合約分賬非零、賬戶已空時，經當前掛單及 REST 覈驗後持久 reset、自動停用和重啓回放；參數覆蓋 Binance UM、OKX Swap、Bybit Futures、Gate CrossEx。REST 失敗、真實倉位重新非零或本腿仍有未知原單時保留分賬/身份；共享賬戶的其他卡片不受影響。`node scripts/test-manual-close-card.cjs` 使用本地 SSR 驗證 A 爲零、B 爲 0.08 CL 時顯示 `清倉 0.08 CL`，零與未知持倉分別顯示 `0` 和 `--`，英文標籤及只帶卡片 ID 的 bodyless close 請求不變。

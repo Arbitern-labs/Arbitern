@@ -330,7 +330,7 @@
 //   max(成本下限, k × σ, q 分位)：σ 与分位只用前 20 个同类已结束时段的收盘点（至少 10 个，周末至少 3 个），
 //   成本下限 = 4 次成交手续费 + 最低利润；当前读数再用实时盘口的一次开平滑点抬高下限（参考上游 Memory Gap Monitor 2026-11-24 版）；
 //   方向 = |比值偏离| 30 分钟内的变化（±0.10% 以内为持平）。
-// 所选配对另给出：扣成本净价差估算（盘口与资金费来自后端 /opportunity-feed，手续费为页面参数）、
+// 所选配对另给出：扣成本净价差估算（盘口与资金费来自控制面配对报价，手续费为页面参数）、
 //   按本配对历史超阈值事件统计的偏离收窄 50% / 80% / 归零所需时间，以及相关性骤降、单腿放量、单边漂移的风险提示。
 // k、q、手续费与最低利润可在“关于本组 → 设置”中调整，存本浏览器。
 // 页面分两层：第一层是监控组总览（每组一张卡片，列出最接近阈值的配对，后台为所有组读取分钟线）；
@@ -393,7 +393,7 @@
       rk_vol: '{s} volume is {x}× its usual for this session; one-sided news can move the ratio away.',
       rk_drift: '{a} / {b} has drifted the same way over the last 10 sessions of this type ({x}σ); the current deviation runs with that drift.',
       cost_net: 'After costs ≈ {net}', cost_parts: '(deviation {d} − fees {fee} − bid/ask {slip}, one round trip)', cost_noBook: '(deviation {d} − fees {fee}; no live bid/ask: {why})',
-      cost_noFeed: 'opportunity feed not connected', cost_noLeg: 'the feed has no recent quote for a leg', cost_fund: 'funding (sell leg receives − buy leg pays) {f} per 8 h',
+      cost_noFeed: 'pair quotes unavailable', cost_noLeg: 'no fresh quote for a leg', cost_fund: 'funding (sell leg receives − buy leg pays) {f} per 8 h',
       thr_parts: 'threshold ±{thr} set by {by} (cost floor {floor}{kv}, P{q} {qv})', thr_kv: ', {k}σ {kv}', by_live: 'live bid/ask + fees + minimum profit', by_cost: 'the cost floor', by_sigma: 'k × σ', by_q: 'the percentile',
       cfg_k: 'σ multiplier k (0 = off)', cfg_q: 'Percentile q', cfg_fee: 'Fee per fill (%)', cfg_edge: 'Minimum profit after costs (%)',
       cfg_note: 'Threshold = the largest of: 4 fills of fees + minimum profit; k × σ; the q percentile. σ and the percentile use the previous 20 sessions of the same type. Fees are not read from your account; set the rate you pay. Saved in this browser.',
@@ -450,7 +450,7 @@
       rk_vol: '{s} 成交额为本时段平常的 {x} 倍，单边消息可能让比值继续偏离。',
       rk_drift: '{a} / {b} 近 10 个同类时段持续同向漂移（{x}σ），当前偏离与漂移同向。',
       cost_net: '扣成本净价差 ≈ {net}', cost_parts: '（偏离 {d} − 手续费 {fee} − 盘口 {slip}，一次开平）', cost_noBook: '（偏离 {d} − 手续费 {fee}；没有实时盘口：{why}）',
-      cost_noFeed: '机会源未接入', cost_noLeg: '机会源没有某条腿的最新报价', cost_fund: '资金费（卖腿收 − 买腿付）每 8 小时 {f}',
+      cost_noFeed: '配对报价暂不可用', cost_noLeg: '某条腿没有最新报价', cost_fund: '资金费（卖腿收 − 买腿付）每 8 小时 {f}',
       thr_parts: '阈值 ±{thr} 取自{by}（成本下限 {floor}{kv}、P{q} {qv}）', thr_kv: '、{k}σ {kv}', by_live: '实时盘口 + 手续费 + 最低利润', by_cost: '成本下限', by_sigma: 'k × σ', by_q: '分位数',
       cfg_k: 'σ 倍数 k（0 = 不用）', cfg_q: '分位数 q', cfg_fee: '每次成交手续费（%）', cfg_edge: '扣成本后最低利润（%）',
       cfg_note: '阈值取三者最大：4 次成交手续费 + 最低利润；k × σ；q 分位。σ 与分位都用前 20 个同类时段。手续费不读取账户费率，请填你的实际费率。保存在本浏览器。',
@@ -542,28 +542,47 @@
   })();
   const cfgSig = () => `${cfg.k}|${cfg.q}|${cfg.fee}|${cfg.edge}`;
   const feeRt = () => 4 * cfg.fee;                 // 两腿开平共 4 次成交的手续费，相对单腿名义，%
-  // 实时盘口与资金费：后端机会源 /opportunity-feed（与机会页同源），按交易所 + 市场类型 + 品种匹配成员，只用 2 分钟内的。
-  // 机会源未接入或不含该品种时没有盘口，成本只按手续费估算。
-  const books = new Map(), BOOK_AGE = 2 * MIN; let booksOk = null;
-  const bookKey = (venue, type, inst) => `${venue}|${type}|${inst}`;
-  async function loadBooks() {
+  // 只读所选配对的 Core 投影。缺盘口时保留手续费估算，切换配对时作废旧请求。
+  const books = new Map(), BOOK_AGE = 2 * MIN; let booksOk = null, booksPair = '', booksRequest = null;
+  const selectedSymbols = () => view === 'group' && views ? chartPair().map(s => MEM[s].id).sort() : [];
+  async function loadBooks(refresh = false) {
+    const symbols = selectedSymbols(), key = JSON.stringify(symbols);
+    if (!refresh && key === booksPair) return;
+    booksRequest?.abort();
+    if (key !== booksPair) { booksPair = key; books.clear(); booksOk = null; }
+    if (symbols.length !== 2) return;
+    const request = new AbortController();
+    booksRequest = request;
+    const q = new URLSearchParams();
+    symbols.forEach(symbol => q.append('symbol', symbol));
     try {
-      const r = await fetch(`${API}/opportunity-feed`, { cache: 'no-store', credentials: 'same-origin' });
-      if (r.status === 404) { booksOk = false; books.clear(); return; }
-      if (!r.ok) return;
-      const j = await r.json(); books.clear();
-      (j.coins || []).forEach(c => (c.legs || []).forEach(l => {
-        const bid = +l.bid, ask = +l.ask;
-        if (bid > 0 && ask >= bid) books.set(bookKey(l.venue, l.market_type, l.instrument), { bid, ask, f: l.funding_rate == null ? null : +l.funding_rate, fh: +l.funding_interval_hours, spot: l.kind === 'spot', t: +c.observed_at });
-      }));
+      const r = await fetch(`${API}/markets/pair-quotes?${q}`, { cache: 'no-store', credentials: 'same-origin', signal: request.signal });
+      if (!r.ok) throw new Error('pair quotes unavailable');
+      const j = await r.json();
+      if (request.signal.aborted) return;
+      books.clear();
+      const funding = new Map(j.funding.map(row => [row.symbol, row]));
+      for (const row of j.bbo) {
+        if (row.status !== 'fresh' || !row.data) continue;
+        const { bid_price, ask_price, received_at_ns } = row.data;
+        const bid = +bid_price, ask = +ask_price, f = funding.get(row.symbol);
+        if (bid > 0 && ask >= bid) books.set(row.symbol, {
+          bid, ask, t: received_at_ns / 1e6, spot: f?.status === 'not_applicable',
+          f: f?.data?.rate ?? null, interval: +f?.data?.interval_ns,
+        });
+      }
       booksOk = true;
-    } catch (e) { /* 保留上一次 */ }
+    } catch (e) {
+      if (request.signal.aborted) return;
+      books.clear(); booksOk = false;
+    }
+    renderAll();
   }
   // 一个成员的盘口：买卖价差（%，相对中间价）与按 8 小时折算的资金费率（%；现货为 0，未知为 NaN）
   function quoteOf(s) {
-    const m = MEM[s], q = m && books.get(bookKey(m.venue, m.marketType, m.instrument));
+    const m = MEM[s], q = m && books.get(m.id);
     if (!q || !(now() - q.t < BOOK_AGE)) return null;
-    return { spr: (q.ask - q.bid) / ((q.ask + q.bid) / 2) * 100, f8: q.spot ? 0 : q.f != null && q.fh > 0 ? q.f * 100 * 8 / q.fh : NaN };
+    return { spr: (q.ask - q.bid) / ((q.ask + q.bid) / 2) * 100, f8: q.spot ? 0 : q.f != null && q.interval > 0 ? q.f * 100 * 8 * 3600e9 / q.interval : NaN };
   }
   // 卖出 a、买入 b 的成本：一次开平两腿各付一次完整买卖价差（相对单腿名义 = 两腿价差之和）；资金费 = 卖腿收 − 买腿付（每 8 小时）
   function costOf(a, b) {
@@ -825,9 +844,9 @@
   }
   // 一个配对现在的比值偏离（带符号，x / y）、当前时段阈值、|比值偏离| 30 分钟变化（+ 扩大，− 收窄）。
   // 当前读数的阈值至少覆盖实时盘口一次开平的滑点 + 手续费 + 最低利润；历史时段没有盘口，只用手续费 + 最低利润。
-  function pairState(x, y) {
+  function pairState(x, y, withBook) {
     const v = views; if (!v) return { d: NaN, thr: NaN, d30: NaN };
-    const d = rdev(v.cur, x, y), base = v.curS ? v.curS.thr[pairKey(x, y)] : NaN, slip = costOf(x, y).slip;
+    const d = rdev(v.cur, x, y), base = v.curS ? v.curS.thr[pairKey(x, y)] : NaN, slip = withBook ? costOf(x, y).slip : null;
     const live = isFinite(base) && slip != null ? slip + feeRt() + cfg.edge : NaN;
     return { d, thr: live > base ? live : base, base, live, d30: v.prev ? Math.abs(d) - Math.abs(rdev(v.prev, x, y)) : NaN };
   }
@@ -877,7 +896,7 @@
   // 所有配对，最接近（或超过）阈值的在前；比值走高的成员在前，偏离读作正数
   function pairRows() {
     if (!views) return [];
-    return PAIRS.map(([x, y]) => { const st = pairState(x, y), up = !(st.d < 0), d = Math.abs(st.d);
+    return PAIRS.map(([x, y]) => { const st = pairState(x, y, false), up = !(st.d < 0), d = Math.abs(st.d);
       return { A: up ? x : y, B: up ? y : x, d, thr: st.thr, d30: st.d30, over: d >= st.thr, r: d / st.thr }; })
       .filter(r => isFinite(r.d)).sort((a, b) => (isFinite(b.r) ? b.r : -1) - (isFinite(a.r) ? a.r : -1) || b.d - a.d);
   }
@@ -885,7 +904,8 @@
   const dirOf = d30 => !isFinite(d30) ? '' : d30 > FLAT ? 'widen' : d30 < -FLAT ? 'close' : 'flat';
   // 偏离图画的配对：手动选的，否则最接近阈值的；偏贵的在前
   function chartPair() {
-    if (selPair && selPair.every(x => NAMES.includes(x))) { const st = pairState(selPair[0], selPair[1]); return st.d < 0 ? [selPair[1], selPair[0]] : selPair; }
+    if (selPair && selPair.every(x => NAMES.includes(x))) { const st = pairState(selPair[0], selPair[1], false); return st.d < 0 ? [selPair[1], selPair[0]] : selPair; }
+    // 仅所选配对有盘口。自动选对按历史阈值排序，避免收到盘口后选中另一对再反复切换。
     const r = pairRows()[0]; return r ? [r.A, r.B] : NAMES.slice(0, 2);
   }
 
@@ -978,7 +998,7 @@
     // 粗线：比值偏离（A/B 比窗口起点高为正）；细线：两腿各自在窗口内的涨跌，粗线约等于两者之差
     const pts = v.ser.filter(p => p && p.t >= x0 && p.x).map(p => ({ t: p.t, d: rdev(p, A, B), a: (Math.exp(p.R[A]) - 1) * 100, b: (Math.exp(p.R[B]) - 1) * 100, r: G.px[A][p.k] / G.px[B][p.k], thr: p.x.thr[k], m: p.x }));
     devHover = pts;
-    const d = pairState(A, B).d30, c = dirOf(d);
+    const d = pairState(A, B, false).d30, c = dirOf(d);
     el('devDir').className = 'dir ' + c;
     el('devDir').textContent = !c ? '' : c === 'widen' ? tr('dir_widen', { x: pc(d) }) : c === 'close' ? tr('dir_close', { x: pc(d) }) : tr('dir_flat', { x: pa(FLAT) });
     let lo = 0, hi = 0;
@@ -1061,7 +1081,7 @@
   }
   // 扣成本净价差估算：|比值偏离| − 4 次手续费 − 两腿一次开平的盘口滑点；附阈值构成与资金费（卖腿收 − 买腿付，每 8 小时）
   function costLine(A, B) {
-    const st = pairState(A, B), c = costOf(A, B), d = Math.abs(st.d), fee = feeRt(), why = views.curS && views.curS.why ? views.curS.why[pairKey(A, B)] : null;
+    const st = pairState(A, B, true), c = costOf(A, B), d = Math.abs(st.d), fee = feeRt(), why = views.curS && views.curS.why ? views.curS.why[pairKey(A, B)] : null;
     const net = d - fee - (c.slip == null ? 0 : c.slip);
     const parts = tr(c.slip == null ? 'cost_noBook' : 'cost_parts', { d: pa(d), fee: pa(fee), slip: c.slip == null ? '' : pa(c.slip), why: tr(booksOk === false ? 'cost_noFeed' : 'cost_noLeg') });
     const thr = !why ? '' : ' · ' + tr('thr_parts', { thr: pa(st.thr), by: tr(st.live > st.base ? 'by_live' : 'by_' + why.driver), floor: pa(why.floor), kv: cfg.k > 0 ? tr('thr_kv', { k: cfg.k, kv: pa(why.kv) }) : '', qv: pa(why.qv), q: Math.round(100 * cfg.q) });
@@ -1273,11 +1293,13 @@
     Object.keys(CFG_DEF).forEach(k => { el('cfg-' + k).value = cfg[k]; });
   }
   // 只与所选配对有关的部分：配对榜选中态、两腿 K 线、偏离走势、关系有效性
-  function renderPairViews() { renderPairs(); renderRS(); syncCandles(); renderCandleHeaders(); drawOverlays(); renderDev(); renderVal(); }
+  function renderPairViews() {
+    void loadBooks(); renderAnswer(); renderPairs(); renderRS(); syncCandles(); renderCandleHeaders(); drawOverlays(); renderDev(); renderVal();
+  }
   function renderAll() {
     renderTop();
-    if (view === 'home') { renderHome(); return; }
-    renderGroups(); renderAnswer(); renderPairViews(); renderRecord(); renderFeed();
+    if (view === 'home') { void loadBooks(); renderHome(); return; }
+    renderGroups(); renderPairViews(); renderRecord(); renderFeed();
   }
   function recompute() { rebuild(); computeViews(); renderAll(); }
   function safeRecompute() { try { recompute(); } catch (e) { status(`<span class="err">${tr('st_displayErr', { msg: esc(e.message) })}</span>`); } }
@@ -1382,7 +1404,6 @@
     pruneCache();
     initCandles(); renderAll();
     if (NAMES.length < 2) { status(tr('st_nogroup')); return; }
-    loadBooks().then(() => { if (seq === loadSeq && views && view === 'group') renderAll(); });
     const { errs, pending } = await loadHistory(seq);
     if (seq !== loadSeq) return;
     const done = errs2 => {
@@ -1501,7 +1522,11 @@
     if (document.hidden) return;
     if (view === 'home') { if (!homeBusy && groups.length) loadHome(); return; }
     if (!G || !NAMES.length) return;
-    const seq = loadSeq; await loadBooks(); if (await refresh(seq) && seq === loadSeq && view === 'group') { safeRecompute(); setCandleData(false); status(tr('st_live', { t: lt(now()) })); }
+    const seq = loadSeq, previousBooks = booksRequest;
+    if (await refresh(seq) && seq === loadSeq && view === 'group') {
+      safeRecompute(); setCandleData(false); status(tr('st_live', { t: lt(now()) }));
+    }
+    if (seq === loadSeq && view === 'group' && previousBooks === booksRequest) void loadBooks(true);
   }, REFRESH_MS);
   setInterval(() => { if (document.hidden) return; try { renderTop(); if (view === 'group') renderFeed(); } catch (e) { /* next tick */ } }, 1000);
   renderAll();

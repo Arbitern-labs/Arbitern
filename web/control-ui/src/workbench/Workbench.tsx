@@ -1,6 +1,7 @@
 //! 新工作台（方案 I）的应用外壳。
 //! 启动顺序：挂载即建立控制流（useControlPlane，含只看行情的监控组合）、策略轮询（useHedgingWall）与账户读取，再按页面渲染：
 //!   自选（卡片墙：有规则的策略 + 只看行情的价差；选中后三栏：卡片 / 详情中栏 / 右栏摘要）、机会（现有监控列表）、利润（已结算回合的利润曲线与拆解）、设置（交易所设置页）。
+//! 插件清单独立读取，选中已配置的插件后才挂载沙箱面板。面板卸载或重载时关闭消息通道。
 //! 顶栏有命令面板（⌘K 或 /）与添加价差（N）；底部面板为持仓 / 订单 / 成交 / 资金费 / 回合 / 日志，可最小化；状态栏显示下单延迟、权益、今日净收益与最高风险。
 //! 添加价差先加入自选（创建监控组合），设置规则与编辑策略都在策略窗口里进行；策略卡片可创建 A/B 两腿对调的反向卡片（同样经设置规则窗口）。卸载时各数据源各自取消请求。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
@@ -16,7 +17,7 @@ import { accountRouteOptions, catalogPairForLeg, defaultEligibleRouteId, arbiter
 import { HEDGING_CARD_METRICS, message, supportsManualLeverageMarket } from "../hedgingModel";
 import { strategyCoinLabel } from "../strategyMarkets";
 import { hedgingUpdateRequest, setHedgingStatus } from "./actions";
-import { AddSpread, defaultBasis, useCoinNameMappings, type AddCommit } from "./AddSpread";
+import { AddSpread, defaultBasis, marketId, useCoinNameMappings, type AddCommit } from "./AddSpread";
 import { canRemove, cardView, isManualClose, removeHint, symbolOf, type CardView } from "./cardModel";
 import { CardWall } from "./CardWall";
 import { CardMenu, ConfirmDialog, Palette, StatusBar, TopBar, type CardMenuItem, type ConfirmRequest, type Page, type PaletteItem } from "./Chrome";
@@ -25,6 +26,7 @@ import { DEFAULT_RANGE, type ChartRange } from "./SpreadChart";
 import { OppsPage, useOpportunityFeed } from "./Opps";
 import { ProfitPage } from "./ProfitPage";
 import { MonitorPage } from "./MonitorPage";
+import { PluginHost, usePluginRegistry, type PreparePluginWatch } from "./PluginHost";
 import { copyText } from "./clipboard";
 import { useNewErrorNotice } from "./errorLog";
 import { oneClickClose, oneClickOpen, oneClickRestore } from "./oneClick";
@@ -104,9 +106,19 @@ function legsFor(a: RegisteredMarketView, b: RegisteredMarketView, accounts: Acc
 const sameLeg = (x: HedgingLeg, y: HedgingLeg) => x.market === y.market && x.pair === y.pair && x.account === y.account;
 const catalogOf = (l: OpportunityView["a_leg"]): RegisteredMarketView => ({ venue: l.venue, market_type: l.market_type, instrument: l.instrument });
 /** 自选的腿只有交易所、产品与原生品种；从目录取完整条目（含规范化标的 group），取不到时为 null。 */
-async function catalogEntryOf(l: Pick<RegisteredMarketView, "venue" | "market_type" | "instrument">): Promise<RegisteredMarketView | null> {
-  const page = await searchMarkets(l.instrument, undefined, { venue: l.venue, market_type: l.market_type });
+async function catalogEntryOf(l: Pick<RegisteredMarketView, "venue" | "market_type" | "instrument">, signal?: AbortSignal): Promise<RegisteredMarketView | null> {
+  const page = await searchMarkets(l.instrument, signal, { venue: l.venue, market_type: l.market_type });
   return page.items.find((m) => m.venue === l.venue && m.market_type === l.market_type && m.instrument === l.instrument) ?? null;
+}
+
+function pluginLeg(symbol: unknown): Parameters<typeof catalogEntryOf>[0] {
+  const match = typeof symbol === "string" && symbol.length <= 160
+    ? /^([a-z][a-z0-9_]*):([a-z][a-z0-9_]*):([^\s\p{Cc}]+)$/u.exec(symbol) : null;
+  if (!match) throw new Error("Invalid market identity");
+  const [, venue, market_type, instrument] = match;
+  const leg = { venue, market_type, instrument } as Parameters<typeof catalogEntryOf>[0];
+  if (!marketId(leg)) throw new Error("Unsupported market");
+  return leg;
 }
 
 export function Workbench() {
@@ -130,6 +142,8 @@ export function Workbench() {
   const { items, loading, error, refresh } = useHedgingWall();
   const accounts = useAccountsList();
   const [page, setPage] = useState<Page>("watch");
+  const plugins = usePluginRegistry();
+  const plugin = plugins.find(({ id }) => page === `plugin:${id}`);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   /* 价差图默认看最近 1 天、5 分钟一根；回看范围与周期始终各有一个选中 */
@@ -308,6 +322,22 @@ export function Workbench() {
       notice(t("已加入自选，请完成规则设置"), "ok");
     } else notice(t("已加入自选，开始订阅两条腿的行情"), "ok");
   };
+  const preparePluginWatch: PreparePluginWatch = async (args, signal) => {
+    if (!args || typeof args !== "object" || !("long" in args) || !("short" in args)
+        || Object.keys(args).length !== 2 || args.long === args.short) throw new Error("Invalid watch pair");
+    const long = pluginLeg(args.long), short = pluginLeg(args.short);
+    const [first, second] = await Promise.all([catalogEntryOf(long, signal), catalogEntryOf(short, signal)]);
+    if (!first || !second) throw new Error("Unknown market");
+    return {
+      body: t("买入 {0}，卖出 {1}。", [args.long, args.short]),
+      commit: async () => {
+        const created = await createOpportunity({ first, second });
+        await committed({ mode: "watch", opportunityId: created.opportunity_id, a: first, b: second,
+          basis: defaultBasis(first, second, mappings), stay: true });
+        return created.opportunity_id;
+      },
+    };
+  };
   /** 创建反向卡片：A/B 两腿对调（原 B 腿做多、原 A 腿做空），每条腿沿用原来的钱包；价差依据跟随原卡，
    *  其余参数从默认规则开始，由用户在“设置规则”窗口里调整，创建后默认暂停。反向组合没有监控时先加入自选，供价差图与实时行情使用。 */
   const openReverse = async (r: HedgingRecord, v: CardView) => {
@@ -461,7 +491,7 @@ export function Workbench() {
 
   return (
     <div className={`wb ${termMin ? "term-min" : ""} ${pageFull ? "page-full" : ""}`} data-theme={theme}>
-      <TopBar theme={theme} page={page} counts={{ watch: items.length + watchViews.length, opps: oppFeed.feed ? oppFeed.count : null }}
+      <TopBar theme={theme} page={page} plugins={plugins} counts={{ watch: items.length + watchViews.length, opps: oppFeed.feed ? oppFeed.count : null }}
         onPage={setPage} onPalette={() => setPalette(true)} onTheme={toggleTheme} onAdd={() => setAdding(true)} />
 
       {page === "watch" ? (
@@ -505,6 +535,8 @@ export function Workbench() {
       ) : page === "monitor" ? (
         <MonitorPage theme={theme} watches={opportunities} records={items} onCommitted={committed}
           onOpenExisting={(id) => { setPage("watch"); openDetail(id); }} />
+      ) : plugin ? (
+        <PluginHost key={plugin.id} plugin={plugin} theme={theme} prepareWatch={preparePluginWatch} />
       ) : (
         <SettingsPage theme={theme} snapshot={snapshot} latency={latency.snapshot} records={items} views={views} />
       )}

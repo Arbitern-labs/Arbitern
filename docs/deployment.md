@@ -228,3 +228,17 @@ Swarm 沿原配置單副本 stop-first 更新完成；服務健康，6 個賬戶
 發佈副本基於 dev/main 共同的 `2d9d616`，只移入賬戶保存、身份驗證狀態及 OKX/Kraken 現金產品快照修復；版本爲 `v0.3.0.17`。綁定驗證失敗也加密保存爲未驗證記錄，前端使用本地資源 ID 查看診斷、重試或刪除，首次成功後換爲交易所身份。空受管幣對的 OKX Spot/Cross Margin、Kraken Spot REST 快照使用產品上下文聲明餘額覆蓋；衍生品仍保留原有元數據前置條件。
 
 兩環境分別跟蹤 dev、main，使用現有 Dokploy GitHub Provider、Dockerfile、數據卷與單副本 stop-first 更新。發佈前 1218 項 workspace 測試通過（23 項既有忽略），嚴格 Clippy、格式、執行合同、前端構建和賬戶 UI 專項通過；完整 UI 流程有既有開倉金額文案斷言漂移，見[測試指南](./testing.md)。實際部署狀態和賬戶恢復情況以本次 Dokploy 記錄及發佈後健康檢查爲準。
+
+
+## 工作臺插件面板
+
+控制台在啟動時讀同源固定路徑 `/plugins/registry.json`。預設靜態檔為空陣列。部署可由反向代理提供該路徑，或將唯讀清單掛到 UI 靜態目錄的 `plugins/registry.json`。每筆使用 `{id, version, entry, title, capabilities}`，`version` 為版本字串，`entry` 為獨立主機上的絕對 HTTP(S) 網址。正式部署使用 HTTPS 和專用面板主機，控制台與面板主機之間不得共用 Cookie。面板入口應直接提供該版本的文件。移除清單項目後，工作臺下次載入會隱藏分頁。已配置面板無法建立通道時顯示暫不可用。
+
+`web/control-ui/mock/plugins/panel.html` 是給本地驗證使用的面板，可由獨立主機提供。協議 v1 由宿主在 iframe 載入後發送 `{type:"arbitern:probe", protocol:1}`。面板向發送者回覆 `{type:"arbitern:hello", nonce}`，其中 nonce 讀自 URL fragment 的 `arbitern`。宿主驗證來源 window、沙箱 opaque origin 和 nonce 後轉交唯一的 Port，連接訊息包含 `{type:"arbitern:connect", protocol:1, id, version}`。面板在 Port 回覆 `{type:"ack", protocol:1}` 後發送 `{type:"request", id, op, args}`，響應為 `{id, ok, result}` 或 `{id, ok, error}`。面板卸載前可發送 `{type:"bye"}` 並關閉 Port。
+
+| 能力 | 參數及結果 |
+|---|---|
+| `opportunities.read` | 讀取現有機會源投影，未配置時回傳 `null` |
+| `storage.get` | `{key}`，回傳字串或 `null` |
+| `storage.set` | `{key,value}`，值為字串。每個插件 ID 的序列化資料共限 16 KiB |
+| `watch.add` | `{long,short}`，值為不同的 `venue:market_type:instrument`。宿主查目錄、展示方向並等待確認，成功回傳 `{opportunity_id}` |

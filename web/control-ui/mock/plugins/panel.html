@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Plugin test panel</title>
+<style>
+  body { font: 1rem system-ui; margin: 1.25rem; }
+  label { display: block; margin: .5rem 0; }
+  input { width: 25rem; max-width: 90%; }
+  button { margin: .5rem .25rem .5rem 0; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<p id="status" role="status">Connecting</p>
+<label>Long symbol <input id="long" value="binance:usdm_futures:BTCUSDT"></label>
+<label>Short symbol <input id="short" value="okx:swap:BTC-USDT-SWAP"></label>
+<label>Storage value <input id="value" value="test panel"></label>
+<button data-op="opportunities.read">Read opportunities</button>
+<button data-op="watch.add">Add watch</button>
+<button data-op="storage.get">Read storage</button>
+<button data-op="storage.set">Write storage</button>
+<button data-op="unknown">Send unknown operation</button>
+<pre id="result" aria-live="polite"></pre>
+<script>
+  const status = document.getElementById("status");
+  const result = document.getElementById("result");
+  const nonce = new URLSearchParams(location.hash.slice(1)).get("arbitern");
+  let port, sequence = 0;
+  window.addEventListener("message", (event) => {
+    if (event.source !== parent || event.data?.protocol !== 1) return;
+    if (event.data.type === "arbitern:probe") {
+      parent.postMessage({ type: "arbitern:hello", nonce }, event.origin);
+    } else if (event.data.type === "arbitern:connect" && event.ports.length === 1) {
+      port = event.ports[0];
+      port.onmessage = ({ data }) => { result.textContent = JSON.stringify(data); };
+      port.postMessage({ type: "ack", protocol: 1 });
+      status.textContent = "Connected";
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    port?.postMessage({ type: "bye" });
+    port?.close();
+  });
+  for (const button of document.querySelectorAll("button[data-op]")) {
+    button.onclick = () => {
+      result.textContent = "";
+      const op = button.dataset.op;
+      const valueOf = (id) => document.getElementById(id).value;
+      const args = op === "watch.add" ? { long: valueOf("long"), short: valueOf("short") }
+        : { key: "demo", value: valueOf("value") };
+      port?.postMessage({ type: "request", id: String(++sequence), op, args });
+    };
+  }
+</script>
+</html>

@@ -382,6 +382,7 @@ function makeMockState() {
     mutations: [],
     hedgingMetricRequests: [],
     catalogRequests: [],
+    xsecQuotes: [],
     coinNameMappings: [],
     coinNameMappingRequests: [],
     previewGetCount: 0,
@@ -503,6 +504,23 @@ async function handleApi(route, state) {
   }
   if (pathname === "/api/v1/markets/halted" && method === "GET") {
     return responseJson(route, state.haltedMarkets ?? []);
+  }
+  if (pathname === "/api/v1/markets/pair-quotes" && method === "GET") {
+    const symbols = new URL(request.url()).searchParams.getAll("symbol");
+    assert.equal(new Set(symbols).size, 2);
+    await state.xsecQuoteGate;
+    const received_at_ns = Date.now() * 1e6;
+    const stale = state.xsecStale === true;
+    state.xsecQuotes.push(symbols);
+    return responseJson(route, {
+      bbo: symbols.map((symbol, i) => ({
+        symbol, status: i === 0 && stale ? "stale" : "fresh",
+        data: { bid_price: "100", ask_price: "101", received_at_ns },
+      })),
+      funding: symbols.map((symbol, i) => ({
+        symbol, status: "available", data: { rate: i === 0 ? "0.001" : "0.002", interval_ns: "28800000000000" },
+      })),
+    });
   }
   if (pathname === "/api/v1/opportunity-feed" && method === "GET") {
     if (state.opportunityFeed === null) return responseJson(route, { error: { code: "not_configured", message: "未接入" } }, 404);
@@ -817,21 +835,23 @@ async function handleApi(route, state) {
     state.minuteRequests.push(query);
     const price = query.market === "binance-futures" ? "123.45" : "124.56";
     const step = interval === "5m" ? 300_000 : 60_000;
-    const count = Math.min(120, Math.max(1, Math.floor((to - from) / step)));
+    const xsec = state.xsecActive && interval === "5m"
+      ? { BTCUSDT: [100, 0], XAUUSDT: [40, 1], CLUSDT: [15, 2] }[query.pair] : null;
+    const slots = Math.max(1, Math.floor((to - from) / step));
+    const count = xsec ? slots : Math.min(120, slots);
     return responseJson(route, {
       ...query,
       from,
       to,
       interval,
       last_minute: to - 60_000,
-      candles: Array.from({ length: count }, (_, index) => ({
-        timestamp: Math.floor(to / step) * step - (count - index) * step,
-        open: price,
-        high: price,
-        low: price,
-        close: price,
-        volume: "1000",
-      })),
+      candles: Array.from({ length: count }, (_, index) => {
+        const timestamp = Math.floor(to / step) * step - (count - index) * step;
+        const recent = timestamp >= state.xsecMoveAt;
+        const move = recent ? [0.008, 0, -0.006][xsec?.[1]] : 0;
+        const close = xsec ? (xsec[0] * (1 + move + 0.001 * Math.sin(timestamp / 7_200_000 + xsec[1]))).toFixed(6) : price;
+        return { timestamp, open: close, high: close, low: close, close, volume: "1000" };
+      }),
     });
   }
   if (pathname === "/api/v1/markets/rate-history" && method === "GET") {
@@ -1807,6 +1827,68 @@ async function assertWorkbenchSpotRule(page, state) {
   await editor.waitFor({ state: "hidden" });
 }
 
+async function assertXsecPairQuotes(page, state) {
+  const members = [MARKETS[0], MARKETS[6], MARKETS[7]];
+  await page.evaluate((members) => {
+    localStorage.setItem("arbitern.wb.xsec-groups", JSON.stringify([{ id: "p2d", name: "配对报价测试", members }]));
+    localStorage.setItem("arbitern.wb.xsec-selected", JSON.stringify("p2d"));
+    localStorage.setItem("xsec.view", "group");
+  }, members);
+  const opportunityFeeds = [];
+  const recordFeed = (request) => {
+    if (new URL(request.url()).pathname === "/api/v1/opportunity-feed") opportunityFeeds.push(request.url());
+  };
+  page.on("request", recordFeed);
+  state.xsecActive = true;
+  state.xsecMoveAt = Date.now() - 15 * 60_000;
+  let releaseQuotes;
+  state.xsecQuoteGate = new Promise((resolve) => { releaseQuotes = resolve; });
+  try {
+    await page.getByRole("tab", { name: "进阶机会" }).click();
+    const monitor = page.frameLocator('iframe[title="截面价差监控"]');
+    const validity = monitor.locator("#valBody");
+    await monitor.locator("#status").filter({ hasText: "已更新" }).waitFor();
+    const pairBoard = async () => ({
+      order: await monitor.locator(".prow").evaluateAll((rows) => rows.map(({ dataset }) => [dataset.a, dataset.b])),
+      count: await monitor.locator('#pairFilter [data-f="over"]').innerText(),
+      summary: await monitor.locator("#vSub").innerText(),
+    });
+    const historical = await pairBoard();
+    assert.equal(historical.count, "超阈值 3");
+    releaseQuotes();
+    await validity.getByText(/资金费（卖腿收/).waitFor();
+    assert.match(await validity.innerText(), /取自实时盘口/);
+    assert.deepEqual(await pairBoard(), historical);
+    assert.match(await validity.innerText(), /− 盘口 1\.99%/);
+    const first = state.xsecQuotes.at(-1);
+    assert(first.every((symbol) => members.some((m) => symbol === `${m.venue}:${m.market_type}:${m.instrument}`)));
+    const beforeSwitch = state.xsecQuotes.length;
+    state.xsecStale = true;
+    const next = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/markets/pair-quotes");
+    await monitor.locator(".prow:not(.sel)").first().click();
+    await next;
+    await validity.getByText(/某条腿没有最新报价/).waitFor();
+    assert.match(await validity.innerText(), /手续费 0\.20%/);
+    assert.equal(await validity.getByText(/资金费（卖腿收/).count(), 0);
+    assert.equal(state.xsecQuotes.length, beforeSwitch + 1);
+    const second = state.xsecQuotes.at(-1);
+    assert.notDeepEqual(second, first);
+
+    const start = state.mutations.length;
+    await monitor.locator('button[data-act="add"]').click();
+    const watch = await waitForMutation(state, (item) => item.method === "POST" && item.url === "/api/v1/opportunities"
+      && state.mutations.indexOf(item) >= start, "xsec watch regression ratio");
+    assert(Number(watch.body.regression_ratio) > 0);
+    assert.deepEqual([watch.body.first, watch.body.second].map((m) => `${m.venue}:${m.market_type}:${m.instrument}`).sort(), second);
+    assert.deepEqual(opportunityFeeds, []);
+  } finally {
+    releaseQuotes();
+    state.xsecActive = false;
+    page.off("request", recordFeed);
+    await page.getByRole("tab", { name: /^自选/ }).click();
+  }
+}
+
 async function run() {
   const flows = [
     ["latency", "status bar latency and polling", assertExecutionApiLatency],
@@ -1819,6 +1901,7 @@ async function run() {
     ["spot", "native spot and futures selection, contract-only leverage, and mixed ratio create", assertWorkbenchSpotRule],
     ["fr", "futures-ratio precision, regression, and basis conversion", assertWorkbenchRatio],
     ["risk", "native-pair filtering, stale quotes, risk, and terminal", assertWorkbenchRisk],
+    ["xsec", "selected pair quotes, stale BBO fallback, and regression-ratio watch", assertXsecPairQuotes],
   ];
   const focused = new Map([
     ["--accounts-only", ["accounts"]],
@@ -1830,6 +1913,7 @@ async function run() {
     ["--cards-only", ["risk"]],
     ["--pair-identity-only", ["spot", "risk"]],
     ["--risk-only", ["risk"]],
+    ["--xsec-only", ["xsec"]],
   ]);
   const args = process.argv.slice(2);
   for (const arg of args) assert(focused.has(arg), `unknown workflow mode ${arg}`);
@@ -1874,7 +1958,7 @@ async function run() {
       const error = request.failure()?.errorText || "failed";
       // Changed/unmounted views cancel their obsolete read-only requests.
       const pathname = new URL(request.url()).pathname;
-      if (error === "net::ERR_ABORTED" && (request.method() === "GET" && pathname.startsWith("/api/v1/")
+      if (error === "net::ERR_ABORTED" && (request.method() === "GET" && (pathname.startsWith("/api/v1/") || pathname === "/plugins/registry.json")
         || request.method() === "POST" && pathname === "/api/v1/accounts/equity")) return;
       failedRequests.push(`${request.method()} ${request.url()} · ${error}`);
     });

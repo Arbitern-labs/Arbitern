@@ -15,12 +15,13 @@ import { usePageVisible } from "../usePageVisible";
 /** 左上角显示的应用版本（SemVer，如 v1.4.0 或开发版 v1.5.0-dev.3）。 */
 const APP_VERSION = __APP_VERSION__;
 
-export type Page = "watch" | "opps" | "profit" | "monitor" | "settings";
+export type Page = "watch" | "opps" | "profit" | "monitor" | "settings" | `plugin:${string}`;
 
-export function TopBar({ theme, page, counts, onPage, onPalette, onTheme, onAdd }: {
+export function TopBar({ theme, page, counts, plugins, onPage, onPalette, onTheme, onAdd }: {
   theme: "dark" | "light";
   page: Page;
   counts: { watch: number; opps: number | null };
+  plugins: ReadonlyArray<{ id: string; title: string }>;
   onPage: (p: Page) => void;
   onPalette: () => void;
   onTheme: () => void;
@@ -33,6 +34,10 @@ export function TopBar({ theme, page, counts, onPage, onPalette, onTheme, onAdd 
       <nav className="pages" role="tablist" aria-label={t("页面")}>
         {([["watch", t("自选"), counts.watch], ["opps", t("机会"), counts.opps], ["monitor", t("进阶机会"), null], ["profit", t("利润"), null], ["settings", t("设置"), null]] as const).map(([k, l, n]) => (
           <button key={k} type="button" role="tab" aria-selected={page === k} className={`page ${page === k ? "on" : ""}`} onClick={() => onPage(k)}>{l}{n == null ? null : <span className="n">{n.toLocaleString("en-US")}</span>}</button>))}
+        {plugins.map(({ id, title }) => {
+          const key = `plugin:${id}` as const;
+          return <button key={key} type="button" role="tab" aria-selected={page === key} className={`page ${page === key ? "on" : ""}`} onClick={() => onPage(key)}>{title}</button>;
+        })}
       </nav>
       <button type="button" className="cmd" aria-label={t("打开命令面板")} onClick={onPalette}><span>{t("搜索价差或命令")}</span><kbd>⌘K</kbd></button>
       <div className="tb-right">
@@ -167,21 +172,22 @@ export function StatusBar({ theme, latency, records, views, accounts }: {
 }
 
 /** 原型的确认框（平掉全部仓位、从自选移除等）：居中弹窗，取消在左、确认在右；Esc 取消。 */
-export interface ConfirmRequest { title: string; body: string; ok: string; danger?: boolean; onOk: () => void }
+export interface ConfirmRequest { title: string; body: string; ok: string; danger?: boolean; onOk: () => void; onCancel?: () => void }
 export function ConfirmDialog({ theme, request, onClose }: { theme: "dark" | "light"; request: ConfirmRequest; onClose: () => void }) {
+  const cancel = () => { onClose(); request.onCancel?.(); };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); onClose(); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); cancel(); } };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  });
   return (
     <div className="wbp" data-theme={theme} style={{ display: "contents" }}>
-      <div className="scrim" style={{ zIndex: 70, paddingTop: "22vh" }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="scrim" style={{ zIndex: 70, paddingTop: "22vh" }} onMouseDown={(e) => { if (e.target === e.currentTarget) cancel(); }}>
         <div className="modal sm" role="alertdialog" aria-modal="true" aria-labelledby="wb-confirm-title">
           <div className="mhead"><h3 id="wb-confirm-title">{request.title}</h3></div>
           <div className="mbody"><p>{request.body}</p></div>
           <div className="mfoot">
-            <button type="button" className="btn" autoFocus onClick={onClose}>{t("取消")}</button>
+            <button type="button" className="btn" autoFocus onClick={cancel}>{t("取消")}</button>
             <button type="button" className={`btn ${request.danger ? "danger" : "primary"}`} onClick={() => { onClose(); request.onOk(); }}>{request.ok}</button>
           </div>
         </div>
