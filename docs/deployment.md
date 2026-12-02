@@ -255,7 +255,7 @@ sudo chown 10001:10001 opportunities.key
 docker compose up --build -d
 ```
 
-面板 iframe 以無憑據 fetch 讀取同一插件服務的公開榜單及詳情，對工作臺只使用 MessagePort 的儲存和加入自選操作。插件後端持有唯一的部署 Bearer，經 Core v0 目錄與規格覈對候選。外部比較價按 USDT／標的排名，資金費差按兩腿各自除以週期再折算 8 小時。詳情單獨顯示 Core 原生報價及資金費，缺少新鮮盤口時只爲所選兩腿中缺失的品種取得最長 1.8 秒的租約。上游價差榜失敗回傳 502，資金費榜失敗時仍顯示價差榜及其可用費率。
+面板 iframe 以無憑據 fetch 讀取同一插件服務的公開榜單及詳情，對工作臺只使用 MessagePort 的儲存和加入自選操作。插件後端持有唯一的部署 Bearer，經 Core v1 目錄與規格覈對候選。外部比較價按 USDT／標的排名，資金費差按兩腿各自除以週期再折算 8 小時。詳情單獨顯示 Core 原生報價及資金費，缺少新鮮盤口時只爲所選兩腿中缺失的品種取得最長 1.8 秒的租約。上游價差榜失敗回傳 502，資金費榜失敗時仍顯示價差榜及其可用費率。
 
 `arb-supervisor` 監督 Node 服務，探測本機 `/healthz`，在子進程退出或失去響應時按有界指數退避重啓。探測反映進程活性。Compose 管理容器本身。插件獨立卷掛載在 `/var/lib/arbitern-plugins/opportunities`，factory reset 只清理 Core 控制目錄。工作臺端置頂保存在插件專屬瀏覽器儲存。
 

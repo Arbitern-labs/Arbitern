@@ -35,7 +35,7 @@ impl MarketPipelineControl for PipelineFixture {
 }
 
 async fn request(app: &Router, path: &str, token: Option<&str>) -> (StatusCode, serde_json::Value) {
-    let mut request = Request::builder().uri(format!("/api/core/v0{path}"));
+    let mut request = Request::builder().uri(path);
     if let Some(token) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }

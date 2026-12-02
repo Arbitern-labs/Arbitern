@@ -500,8 +500,8 @@ mod tests {
         };
 
         const CONTROL: &str = "/api/v1/tokens";
-        const MARKETS: &str = "/api/core/v0/markets";
-        const CATALOG: &str = "/api/core/v0/catalog";
+        const MARKETS: &str = "/api/core/v1/markets";
+        const CATALOG: &str = "/api/core/v1/catalog";
 
         let directory = test_directory();
         let auth = Arc::new(AuthService::load(&directory).unwrap());

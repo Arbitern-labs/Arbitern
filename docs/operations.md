@@ -86,7 +86,7 @@ cargo run -p arb-engine -- configs/markets.json configs/strategy.json
 
 不傳路徑時默認讀取 `configs/markets.json` 和 `configs/strategy.json`。檢入的默認值分別是空市場列表和 `null`，因此新運行目錄中實時行情管線爲 0，也不創建固定 PairStrategyWorker。標準輸出會按 1–5 階段顯示配置、共享狀態、行情、Engine 和控制面的啓動結果；控制端口成功監聽後會打印可直接在瀏覽器打開的 `PWA 地址（瀏覽器打開）：http://127.0.0.1:8787`。沒有行情 owner 時還會明確打印“當前沒有行情訂閱，實時行情管線爲 0；系統正在等待配置”。
 
-`SubscriptionRegistry` 只爲存在 owner 的路由啓動行情；22 個 `PipelineSpec` 只是能力清單。9 個物理幣對目錄 Adapter 屬於獨立發現平面，並拆成 19 個子市場刷新任務。啓動先從 SQLite 恢復上次成功目錄，後臺再首刷並每 5 分鐘更新，以支持控制檯立即搜索；這些任務不創建實時 Tick 訂閱。靜態 `markets.json`、界面監控/PairDefinition 、全部已保存 Hedging（含停用）和 Core WebSocket 行情租約是公共行情 owner；保存賬戶或 Episode 不會啓動公共行情。本地已有監控或已保存 Hedging 時，`markets: []` 不等於整個系統沒有 owner。保存監控即使暫時不在目錄緩存中，也按持久化 identity 恢復訂閱並等待實時行情，不會令控制服務啓動失敗。後臺每 1 秒完整替換 watched scope，Core WebSocket 按租約增減其品種。移除最後一個 owner 時退訂並停止空閒管線。Core WebSocket 續租週期與關閉條件見[行情 WebSocket 契約](./control-api.md#core-v0-行情-websocket)。
+`SubscriptionRegistry` 只爲存在 owner 的路由啓動行情；22 個 `PipelineSpec` 只是能力清單。9 個物理幣對目錄 Adapter 屬於獨立發現平面，並拆成 19 個子市場刷新任務。啓動先從 SQLite 恢復上次成功目錄，後臺再首刷並每 5 分鐘更新，以支持控制檯立即搜索；這些任務不創建實時 Tick 訂閱。靜態 `markets.json`、界面監控/PairDefinition 、全部已保存 Hedging（含停用）和 Core WebSocket 行情租約是公共行情 owner；保存賬戶或 Episode 不會啓動公共行情。本地已有監控或已保存 Hedging 時，`markets: []` 不等於整個系統沒有 owner。保存監控即使暫時不在目錄緩存中，也按持久化 identity 恢復訂閱並等待實時行情，不會令控制服務啓動失敗。後臺每 1 秒完整替換 watched scope，Core WebSocket 按租約增減其品種。移除最後一個 owner 時退訂並停止空閒管線。Core WebSocket 續租週期與關閉條件見[行情 WebSocket 契約](./core-api-v1.md#行情-websocket)。
 
 源碼運行默認限制爲 loopback；Docker 使用 `ARBITERN_AUTH_REQUIRED=true` 時可將 `ARBITERN_CONTROL_HOST` 設爲 `0.0.0.0`。PWA 的可跳過綁定建議和後續登錄頁面都只處理 TOTP，不再顯示或保存本地用戶名、密碼和初始化 Token。舊 schema v1 啓動時原子升級到 v2：若已綁定 TOTP 則保留加密 Secret，所有舊會話作廢；未綁定時繼續僅使用 Cloudflare Access。
 

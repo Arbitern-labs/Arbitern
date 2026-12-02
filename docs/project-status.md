@@ -1,6 +1,8 @@
 # 項目狀態
 
-P3c 整合客戶端經本機 HTTP／WebSocket 驗證卡片 ETag、SQLite 命令回執、授權及事件回放與續接。測試使用真實控制路由，並在事件發佈邊界模擬執行結果及品種狀態轉換。v1 凍結排在 P3d。見 [Core API v1](./core-api-v1.md)。
+P3d 將目錄及行情的五個 REST 端點和 BBO WebSocket 升至 Core v1，機會插件同步切換，v0 掛載移除。v1 的讀取、租約、事件及卡片命令合同已凍結。見 [Core API v1](./core-api-v1.md)。
+
+P3c 整合客戶端經本機 HTTP／WebSocket 驗證卡片 ETag、SQLite 命令回執、授權及事件回放與續接。測試使用真實控制路由，並在事件發佈邊界模擬執行結果及品種狀態轉換。見 [Core API v1](./core-api-v1.md)。
 
 P3b 接入 Core v1 卡片狀態及 enable、disable、close、rebalance。SQLite 設定版本、24 小時命令回執及審計與控制台共用寫入邊界，命令授權獨立於讀取。P3a 的事件流保留按令牌授權的卡片及品種篩選和 4096 筆進程內回放。見 [Core API v1](./core-api-v1.md)。
 
@@ -8,9 +10,9 @@ P3b 接入 Core v1 卡片狀態及 enable、disable、close、rebalance。SQLite
 
 P2e 已接入獨立機會服務、面板和 Compose 預裝。插件以部署令牌確認公開候選，詳情按所選兩腿短租 BBO 並讀取資金費。舊工作臺入口及 Core 的機會源仍服務既有消費者，切換和移除排在 P2f。待確認實網首次部署、外部榜單可用性及未訂閱品種的盤口覆蓋。見[插件部署](./deployment.md#機會插件預裝)。
 
-P2d 已接入部署清單、沙箱插件宿主、隔離儲存和經工作臺確認的加入自選。xsec 的盤口及資金費改讀所選兩腿的 Core v0 投影，缺少新鮮 BBO 時沿用手續費估算。未訂閱品種的實網覆蓋待確認。見 [配對報價](./control-api.md#控制台配對報價)與[插件部署](./deployment.md#工作臺插件面板)。
+P2d 已接入部署清單、沙箱插件宿主、隔離儲存和經工作臺確認的加入自選。xsec 的盤口及資金費改讀所選兩腿的 Core 行情投影，缺少新鮮 BBO 時沿用手續費估算。未訂閱品種的實網覆蓋待確認。見 [配對報價](./control-api.md#控制台配對報價)與[插件部署](./deployment.md#工作臺插件面板)。
 
-P2c 已接入 Core v0 BBO WebSocket 和 Registry 行情租約 owner。每令牌最多兩條連線、合計 64 個品種，按 200 ms 合併行情並在撤銷、逾時和慢讀時回收。既有五個只讀 REST 端點繼續直接使用 Store。見 [Core v0 行情 WebSocket](./control-api.md#core-v0-行情-websocket)。
+P2c 已接入 Core BBO WebSocket 和 Registry 行情租約 owner。每令牌最多兩條連線、合計 64 個品種，按 200 ms 合併行情並在撤銷、逾時和慢讀時回收。既有五個只讀 REST 端點繼續直接使用 Store。見 [Core v1 行情 WebSocket](./core-api-v1.md#行情-websocket)。
 
 P2a 已實作只讀訪問令牌簽發、列表和撤銷。Workbench 和既有設定面板支援選擇並顯示 `read:catalog` 和 `read:markets`。控制路由拒絕 Bearer。SQLite 直接使用新建表定義。見[安全邊界](./security.md#訪問令牌)。
 

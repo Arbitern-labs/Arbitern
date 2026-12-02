@@ -44,7 +44,7 @@ pub(super) fn router(api: ControlApiState) -> Router {
         )
     };
     let commands = Router::new()
-        .route("/api/core/v1/cards/{id}/commands", post(command))
+        .route("/cards/{id}/commands", post(command))
         .route_layer(auth(AccessTokenScope::CommandCards))
         .layer(DefaultBodyLimit::max(4_096))
         .with_state(CommandState {
@@ -52,7 +52,7 @@ pub(super) fn router(api: ControlApiState) -> Router {
             active: Arc::default(),
         });
     Router::new()
-        .route("/api/core/v1/cards/{id}", get(card))
+        .route("/cards/{id}", get(card))
         .route_layer(auth(AccessTokenScope::ReadCards))
         .with_state(api)
         .merge(commands)

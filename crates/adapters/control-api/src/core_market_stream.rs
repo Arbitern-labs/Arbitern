@@ -1,11 +1,11 @@
-//! Core v0 BBO WebSocket 协议与租约会话。
+//! Core v1 BBO WebSocket 协议与租约会话。
 //! 升级时保留连接配额，后台会话从 `TickStore` 取快照并交给有界写端。
 //! 会话结束释放订阅 owner，物理订阅协调由 Engine 负责。
 
 use super::{
     ApiError,
     core_bearer::{CoreBearerAuth, require_core_bearer},
-    core_v0::{Bbo, CoreReadState, MarketRow, bbo_rows, resolve_symbols},
+    core_market_reads::{Bbo, CoreReadState, MarketRow, bbo_rows, resolve_symbols},
 };
 use arb_domain::{AccessTokenScope, AccessTokenView, PairCatalogEntry};
 use arb_ports::SubscriptionCoordinator;
@@ -174,7 +174,7 @@ impl StreamState {
 
 pub(super) fn router(reads: CoreReadState, runtime: StreamRuntime) -> Router {
     Router::new()
-        .route("/api/core/v0/markets/stream", get(upgrade))
+        .route("/markets/stream", get(upgrade))
         .route_layer(middleware::from_fn_with_state(
             CoreBearerAuth {
                 tokens: reads.tokens.clone(),

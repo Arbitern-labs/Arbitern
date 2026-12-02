@@ -1,4 +1,4 @@
-//! Core v0 只读 REST 路由及控制台配对报价，共用目录与行情 Store 投影。
+//! Core v1 只读 REST 路由及控制台配对报价，共用目录与行情 Store 投影。
 //! 输入为分页或精确品种查询，输出为公开数据；订阅控制、交易所请求和控制台认证由各自模块负责。
 
 use super::{
@@ -61,7 +61,7 @@ pub(super) fn router(state: CoreReadState) -> Router {
         .route("/markets/funding", get(funding))
         .route("/markets/snapshot", get(snapshot))
         .route_layer(auth(AccessTokenScope::ReadMarkets));
-    Router::new().nest("/api/core/v0", reads.merge(markets).with_state(state))
+    reads.merge(markets).with_state(state)
 }
 
 #[derive(Deserialize)]
@@ -426,5 +426,5 @@ pub(super) async fn bbo_rows(
 }
 
 #[cfg(test)]
-#[path = "core_v0_tests.rs"]
+#[path = "core_market_reads_tests.rs"]
 mod tests;

@@ -1,4 +1,4 @@
-//! Core v0 的 Bearer 鉴权中间件，接收令牌服务与路由所需权限并注入已验证身份。
+//! Core v1 的 Bearer 鉴权中间件，接收令牌服务与路由所需权限并注入已验证身份。
 //! 控制台 Cookie、CSRF 和令牌管理由控制面处理。
 
 use crate::{ApiError, map_access_token_service_error, unix_timestamp_ns};
@@ -23,7 +23,7 @@ fn is_bearer_scheme(scheme: &str) -> bool {
     scheme.eq_ignore_ascii_case("Bearer")
 }
 
-/// State supplied to the middleware for a group of Core v0 routes with the same scope.
+/// State supplied to the middleware for a group of Core v1 routes with the same scope.
 #[derive(Clone)]
 pub struct CoreBearerAuth {
     pub tokens: Arc<AccessTokenService>,
@@ -69,7 +69,7 @@ impl CoreBearerAuth {
     }
 }
 
-/// Installs the verified token's public identity for the next Core v0 handler.
+/// Installs the verified token's public identity for the next Core v1 handler.
 pub async fn require_core_bearer(
     State(auth): State<CoreBearerAuth>,
     mut request: Request,

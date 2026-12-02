@@ -15,7 +15,6 @@ test("Core HTTP client paginates catalog and keeps specs, funding and native BBO
     requests.push(url);
     assert.equal(options.headers.Authorization, "Bearer " + bearer);
     assert.equal(options.redirect, "error");
-    assert.equal(url.pathname.startsWith("/api/core/v0/"), true);
     if (url.pathname.endsWith("/catalog")) {
       return Response.json(url.searchParams.get("cursor")
         ? { items: [{ symbol: B }], cursor: null } : { items: [{ symbol: A }], cursor: "page 2" });
@@ -28,6 +27,13 @@ test("Core HTTP client paginates catalog and keeps specs, funding and native BBO
   await client.catalog();
   assert.equal(requests.length, 2);
   const live = await client.live([A, B]);
+  assert.deepEqual(requests.map((url) => url.pathname), [
+    "/api/core/v1/catalog",
+    "/api/core/v1/catalog",
+    "/api/core/v1/markets/specs",
+    "/api/core/v1/markets/snapshot",
+    "/api/core/v1/markets/funding",
+  ]);
   assert.deepEqual(live[B].bbo, quote(B));
   assert.equal(live[A].spec.status, "unavailable");
   assert.equal(live[B].funding.data, null);
@@ -40,7 +46,7 @@ test("lease subscribes only missing symbols, resyncs a gap and closes when fresh
     sent = [];
     constructor(url, options) {
       super();
-      assert.equal(url.pathname, "/api/core/v0/markets/stream");
+      assert.equal(url.pathname, "/api/core/v1/markets/stream");
       assert.equal(options.headers.Authorization, "Bearer " + bearer);
       Socket.instance = this;
     }
@@ -74,12 +80,15 @@ test("Node's built-in WS client sends the bearer during upgrade and closes faile
   const upgrade = new Promise((resolve) => {
     fixture.once("upgrade", (request, socket) => {
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-      resolve(request.headers.authorization);
+      resolve({ path: request.url, authorization: request.headers.authorization });
     });
   });
   const client = new CoreClient("http://127.0.0.1:" + fixture.address().port, bearer);
   const lease = client.lease([A], 250);
-  assert.equal(await upgrade, "Bearer " + bearer);
+  assert.deepEqual(await upgrade, {
+    path: "/api/core/v1/markets/stream",
+    authorization: "Bearer " + bearer,
+  });
   assert.equal((await lease).size, 0);
 });
 

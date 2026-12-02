@@ -48,7 +48,7 @@ pub(super) fn router(
     runtime: StreamRuntime,
 ) -> Router {
     Router::new()
-        .route("/api/core/v1/events/stream", get(upgrade))
+        .route("/events/stream", get(upgrade))
         .route_layer(middleware::from_fn_with_state(
             CoreBearerAuth {
                 tokens: tokens.clone(),
