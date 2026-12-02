@@ -16,7 +16,7 @@
 - [crates](/crates)：共享庫與外部適配器。
 - [configs](/configs)：交易所原生行情市場訂閱配置與 JSON Schema。
 - [scripts](/scripts)：默認質量檢查，以及供用戶手動執行的架構生成與一致性檢查。
-- [web/control-ui](/web/control-ui)：React/Vite PWA；開發與預覽服務器固定監聽 `127.0.0.1:5173`，端口占用時直接失敗，並把 `/api` 和 WebSocket 代理到固定後端 `127.0.0.1:8787`。
+- [web/control-ui](/web/control-ui)：React/Vite PWA；開發與預覽服務器固定監聽 `127.0.0.1:5173`，端口占用時直接失敗，並把 `/api`、WebSocket 和 `/plugin-panels` 代理到固定後端 `127.0.0.1:8787`。
 - 暫不使用 GitHub Actions CI；質量檢查在本地運行 `scripts/check.sh`。
 
 ## 環境準備

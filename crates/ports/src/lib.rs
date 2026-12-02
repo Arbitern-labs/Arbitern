@@ -16,6 +16,7 @@ mod market_routing;
 mod operator;
 mod order_execution;
 mod persistence;
+pub mod plugins;
 mod spread_history;
 pub mod trading_reset;
 

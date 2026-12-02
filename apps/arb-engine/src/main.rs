@@ -17,6 +17,7 @@ mod diagnostic_journal;
 mod dynamic_config;
 mod log_runtime;
 mod market_pipeline_runtime;
+mod plugin_runtime;
 mod runtime_status;
 mod runtime_support;
 mod shutdown_signal;

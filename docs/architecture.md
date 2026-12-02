@@ -22,6 +22,10 @@ Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴�
 
 `arb-control-api` 提供 HTTP 路由、靜態 PWA、認證、WebSocket 和頁面投影。Apps 注入目前的 BBO 配置、固定的機會榜來源和重置服務，並沿用共享取消信號啓停。預覽、分鐘線和費率歷史通過 `ControlMarketQuery` 使用既有產品路由。Engine 的 `OpportunityRuntime` 通過現有控制狀態與訂閱端口恢復、建立和刪除動態監控，經 `OpportunityObserver` 提供 Worker 狀態。控制面在邊界將 Engine 的錯誤和監控定義映射爲 HTTP 回應。 Core v1 在 HTTP 邊界檢查卡片讀取與命令授權，與控制台共用 reset 准入。卡片命令在 Engine 檢查目前狀態，再經 `ControlStatePort` 受理。SQLite 同一事務提交設定版本、回執及審計，背景設定寫入經同一版本條件。再平衡的單次內存請求由既有行情 Worker 消費，顯式平倉則由獨立修復器執行。
 
+## 插件宿主
+
+Apps 在控制面就緒後啓動獨立 supervisor。SQLite Adapter 透過插件持久化端口保存安裝狀態，控制 API 透過另一端口轉發管理與面板訊息。插件子進程只透過本機 Bearer Core v1 或有界的 stdin/stdout 訊框與宿主交互，Core v1 重用現有 scope、grants 與串流撤銷。具名的過渡部署入口繼續服務既有插件。見 [插件運行時](plugin-runtime.md)。
+
 ## 通知插件
 
 `apps/notifications` 是獨立的程序裝配入口。它使用 Core v1 事件串流接收已判定的通知，透過既有通知 State 和 Delivery Ports 使用命名卷內的渠道設定及三渠道 HTTP Adapter。Core 和插件共用 `crates/notification-service` 的逐渠道冷卻、並行投遞和測試訊息，各自擁有獨立的狀態和生命週期。插件直接依賴共享服務、Domain、Ports 和所需 Adapters，Core Engine 及其應用裝配都在程序邊界另一側。事件的發佈沿用背景巡檢和執行鎖釋放後的邊界。

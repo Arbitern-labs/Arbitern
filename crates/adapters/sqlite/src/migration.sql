@@ -355,3 +355,14 @@ CREATE TABLE IF NOT EXISTS card_profits (
     payload_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS card_profits_card ON card_profits(hedging_id, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS plugins (
+    id TEXT PRIMARY KEY NOT NULL,
+    version TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    installed_at INTEGER NOT NULL,
+    settings_json TEXT NOT NULL,
+    approval_json TEXT NOT NULL,
+    token_id TEXT UNIQUE NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('bundled', 'uploaded'))
+) STRICT;

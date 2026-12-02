@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Runtime probe</title>
+<p id="status">Connecting</p>
+<button id="echo" type="button">Echo to runtime</button>
+<button id="undeclared" type="button">Send undeclared operation</button>
+<output id="result"></output>
+<script>
+  const nonce = new URLSearchParams(location.hash.slice(1)).get("arbitern");
+  const status = document.getElementById("status");
+  const result = document.getElementById("result");
+  let port;
+  let sequence = 0;
+  addEventListener("message", (event) => {
+    if (event.source !== parent || event.data?.protocol !== 1) return;
+    if (event.data.type === "arbitern:probe") {
+      parent.postMessage({ type: "arbitern:hello", nonce }, event.origin);
+    } else if (event.data.type === "arbitern:connect" && event.ports.length === 1) {
+      port = event.ports[0];
+      port.onmessage = ({ data }) => {
+        if (data.id) result.textContent = JSON.stringify(data);
+      };
+      port.postMessage({ type: "ack", protocol: 1 });
+      status.textContent = "Connected";
+    }
+  });
+  const send = (op) => {
+    const id = String(++sequence);
+    port?.postMessage({ type: "request", id, pluginId: "other-plugin", op, args: { probe: true } });
+  };
+  document.getElementById("echo").onclick = () => send("echo");
+  document.getElementById("undeclared").onclick = () => send("undeclared");
+</script>
+</html>

@@ -1,0 +1,47 @@
+{
+  "id": "runtime-probe",
+  "version": "1.0.0",
+  "title": "Runtime probe",
+  "description": "A small fixture for the plugin runtime boundary.",
+  "permissions": {
+    "net": [],
+    "core": {
+      "scopes": ["read:events"],
+      "grants": {
+        "cardIds": [],
+        "symbolKeys": ["okx:swap:BTC-USDT-SWAP"],
+        "commandCardIds": []
+      }
+    }
+  },
+  "settingsSchema": {
+    "label": { "type": "string" },
+    "attempts": { "type": "number" },
+    "enabled": { "type": "boolean" },
+    "secret": { "type": "string", "secret": true }
+  },
+  "defaults": {
+    "label": "runtime-probe",
+    "attempts": 1,
+    "enabled": true
+  },
+  "panel": {
+    "entry": "index.html",
+    "operations": [
+      "echo",
+      "settings",
+      "storage.write",
+      "storage.read",
+      "storage.list",
+      "storage.limit",
+      "read.denied",
+      "write.denied",
+      "net.denied",
+      "core.denied",
+      "ws.auth",
+      "log",
+      "crash",
+      "hang"
+    ]
+  }
+}

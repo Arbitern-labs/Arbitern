@@ -501,6 +501,61 @@ pub(super) fn build(
     subscriptions: Arc<dyn SubscriptionCoordinator>,
     control: RouterFixtureControl,
 ) -> (Router, AccountRuntimeSystem) {
+    let shutdown = control.shutdown.clone();
+    let (state, accounts) = build_state(
+        directory,
+        auth,
+        pair_catalog,
+        tick_store,
+        market_store,
+        subscriptions.clone(),
+        control,
+    );
+    let streams = core_market_stream::StreamRuntime::new(subscriptions, shutdown);
+    (
+        build_router(state, directory.to_path_buf(), streams, None),
+        accounts,
+    )
+}
+
+/// Builds both production plugin listeners with offline business ports.
+///
+/// # Panics
+/// Panics if the offline authentication or preferences cannot be loaded.
+#[cfg(feature = "test-support")]
+pub fn build_offline_plugins(
+    directory: &std::path::Path,
+    tick_store: Arc<TickStore>,
+    market_store: Arc<MarketStore>,
+    subscriptions: Arc<dyn SubscriptionCoordinator>,
+    control: RouterFixtureControl,
+    plugins: Arc<dyn arb_ports::plugins::PluginControlPort>,
+) -> (Router, Router, AccountRuntimeSystem) {
+    let shutdown = control.shutdown.clone();
+    let (state, accounts) = build_state(
+        directory,
+        Arc::new(AuthService::load(directory).expect("fixture auth loads")),
+        Arc::new(PairCatalogStore::new()),
+        tick_store,
+        market_store,
+        subscriptions.clone(),
+        control,
+    );
+    let streams = core_market_stream::StreamRuntime::new(subscriptions, shutdown);
+    let private = super::build_plugin_core_router(&state, streams.clone());
+    let operator = build_router(state, directory.to_path_buf(), streams, Some(plugins));
+    (operator, private, accounts)
+}
+
+fn build_state(
+    directory: &std::path::Path,
+    auth: Arc<AuthService>,
+    pair_catalog: Arc<PairCatalogStore>,
+    tick_store: Arc<TickStore>,
+    market_store: Arc<MarketStore>,
+    subscriptions: Arc<dyn SubscriptionCoordinator>,
+    control: RouterFixtureControl,
+) -> (ControlApiState, AccountRuntimeSystem) {
     let RouterFixtureControl {
         reset,
         access_tokens,
@@ -548,7 +603,7 @@ pub(super) fn build(
         tick_store.clone(),
         market_store.clone(),
         market_changes,
-        subscriptions.clone(),
+        subscriptions,
         account_mirror.clone(),
         account_execution.clone(),
         notification_service.clone(),
@@ -591,11 +646,7 @@ pub(super) fn build(
         spread_history: ports,
         ui_preferences: Arc::new(UiPreferences::load(directory, false).unwrap()),
     };
-    let streams = core_market_stream::StreamRuntime::new(subscriptions, shutdown);
-    (
-        build_router(state, directory.to_path_buf(), streams),
-        accounts,
-    )
+    (state, accounts)
 }
 
 /// Computes the persisted fingerprint for an interrupted command fixture.

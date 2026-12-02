@@ -6,7 +6,7 @@
 //! 2. 创建共享 Store、账户库，按交易所账户身份从 `SQLite` 恢复目录、订单归属及未决原单；仍不启动网络任务。
 //! 3. 把启动配置提交给订阅 Registry，只启动有 owner 的行情 Adapter，再启动独立币对目录刷新。
 //! 4. 启动账户 Supervisor、Episode、可选固定监控、动态配置和 watched scope 等 Engine 运行时。
-//! 5. 装配通知和访问令牌服务（含可选部署身份），启动品种巡检和监控投影，随后恢复交易 Worker、历史与诊断，最后绑定本机控制 API。
+//! 5. 装配通知和访问令牌服务（含可选部署身份），启动品种巡检和监控投影，随后恢复交易 Worker、历史与诊断，最後綁定控制 API 與插件 Core loopback，才啓動已獲批准的插件子進程。
 //! 6. 进入长期运行，等待预热/状态更新、`Ctrl-C` 或显式清理完成；退出时按依赖反向取消并 join，日志最后停。
 //! 7. 仅显式全账户清理成功时，在全部写入者退出后清库并 exec 当前程序；普通停机不清库。
 //!
@@ -96,6 +96,7 @@ pub(crate) struct Application {
 
 struct RunningControlServices {
     api: RunningControlApi,
+    plugins: crate::plugin_runtime::PluginRuntime,
     reset_cleanup: Arc<TradingResetCleanup>,
     hedging: Arc<HedgingRuntime>,
     spread_history: SpreadHistoryRuntime,
@@ -300,6 +301,7 @@ impl Application {
         self.cross_ex_routing.join().await;
         self.watched_scope_runtime.join().await;
         let control_api_result = self.control.api.join().await;
+        self.control.plugins.join().await?;
         self.pipelines.shutdown_all().await?;
         control_api_result?;
         if let Some(pair_strategy) = self.pair_strategy {
@@ -812,16 +814,28 @@ async fn start_control_services(
         shutdown: state.shutdown.clone(),
         task: tokio::sync::Mutex::default(),
     });
+    // Prepare the plugin state and bind its private socket, then start both HTTP listeners.
+    // Persisted enabled children start only after the Core v1 router owns the socket.
+    let (plugins, plugin_api) = crate::plugin_runtime::PluginRuntime::prepare(
+        &dependencies.control_directory,
+        state.persistence.clone(),
+        dependencies.access_tokens.clone(),
+        state.shutdown.clone(),
+    )
+    .await?;
     let api = start_control_api(
         dependencies,
         monitoring,
         Arc::clone(&hedging),
         reset_cleanup.clone(),
         state.shutdown.clone(),
+        Some(plugin_api),
     )
     .await?;
+    plugins.activate().await;
     Ok(RunningControlServices {
         api,
+        plugins,
         reset_cleanup,
         hedging,
         spread_history,

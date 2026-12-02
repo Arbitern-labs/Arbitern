@@ -9,6 +9,7 @@ mod ledger;
 mod notification;
 mod operator_log;
 mod pair_catalog;
+mod plugins;
 mod reset;
 mod spread_history;
 

@@ -214,6 +214,7 @@ use accounts_api::{
 
 #[path = "control_api_auth.rs"]
 mod auth_api;
+mod control_api_plugins;
 pub mod core_bearer;
 mod core_card_commands;
 mod core_event_stream;
@@ -344,6 +345,7 @@ struct ControlApiState {
 pub struct RunningControlApi {
     pub address: SocketAddr,
     server_task: JoinHandle<Result<()>>,
+    plugin_server_task: Option<JoinHandle<Result<()>>>,
     projection_task: Option<JoinHandle<()>>,
     opportunity_runtime: Arc<OpportunityRuntime>,
 }
@@ -390,7 +392,13 @@ impl RunningControlApi {
             Ok(())
         };
         let server = self.server_task.await.context("control API task panicked");
+        let plugin_server = if let Some(task) = self.plugin_server_task {
+            task.await.context("plugin Core API task panicked")?
+        } else {
+            Ok(())
+        };
         self.opportunity_runtime.join().await;
+        plugin_server?;
         projection?;
         server?
     }
@@ -473,16 +481,24 @@ pub async fn restore_control_monitoring(
     })
 }
 
+/// Dedicated loopback transport and its separate operator control routes.
+pub struct PluginApi {
+    pub listener: TcpListener,
+    pub control: Arc<dyn arb_ports::plugins::PluginControlPort>,
+}
+
 /// Binds the control API and starts serving until the shared shutdown signal.
 ///
 /// # Errors
 /// Returns an error if control settings cannot be loaded or the address cannot be bound.
+#[allow(clippy::too_many_lines)] // Keep state assembly and HTTP listener ownership in lifecycle order.
 pub async fn start_control_api(
     dependencies: ControlApiDependencies,
     monitoring: ControlApiMonitoring,
     hedging_runtime: Arc<HedgingRuntime>,
     reset_cleanup: Arc<dyn TradingResetControl>,
     shutdown: CancellationToken,
+    plugins: Option<PluginApi>,
 ) -> Result<RunningControlApi> {
     // Apps 已完成后台恢复。这里加载 HTTP 设置并绑定端口。共享取消停止接收请求，
     // 取消升级后的行情流，并在服务退出后等待各会话释放租约。
@@ -561,7 +577,23 @@ pub async fn start_control_api(
     // 部署启动即探测公网出口 IP，供添加账户页提示用户填写交易所 API Key 白名单。
     accounts_api::spawn_egress_ip_probe(shutdown.clone());
     let streams = core_market_stream::StreamRuntime::new(subscriptions, shutdown.child_token());
-    let router = build_router(state, control_ui_directory(), streams.clone());
+    let plugin_core = if let Some(plugin_api) = &plugins {
+        anyhow::ensure!(
+            plugin_api.listener.local_addr()?.ip().is_loopback(),
+            "plugin Core listener must use loopback"
+        );
+        Some(build_plugin_core_router(&state, streams.clone()))
+    } else {
+        None
+    };
+    let router = build_router(
+        state,
+        control_ui_directory(),
+        streams.clone(),
+        plugins
+            .as_ref()
+            .map(|plugin_api| plugin_api.control.clone()),
+    );
     let address = control_bind_address()?;
     let listener = TcpListener::bind(address)
         .await
@@ -569,10 +601,20 @@ pub async fn start_control_api(
     let address = listener
         .local_addr()
         .context("failed to read bound control API address")?;
+    let plugin_server_task = plugins.zip(plugin_core).map(|(plugin_api, core)| {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            axum::serve(plugin_api.listener, core)
+                .with_graceful_shutdown(shutdown.cancelled_owned())
+                .await
+                .context("plugin Core API server failed")
+        })
+    });
     let server_task = tokio::spawn(serve_control_api(listener, router, streams, shutdown));
     Ok(RunningControlApi {
         address,
         server_task,
+        plugin_server_task,
         projection_task,
         opportunity_runtime,
     })
@@ -600,6 +642,7 @@ fn build_router(
     state: ControlApiState,
     ui_directory: PathBuf,
     streams: core_market_stream::StreamRuntime,
+    plugins: Option<Arc<dyn arb_ports::plugins::PluginControlPort>>,
 ) -> Router {
     // `/api/v1/*` 是控制面 API；静态 PWA 走同一个同源 Router。认证开启时仅把需要
     // 操作状态的 v1 路由挂在 Cookie 中间件下，健康检查和认证引导路由保持公开。
@@ -842,7 +885,47 @@ fn build_router(
             axum::routing::delete(card_api::delete_profit),
         )
         .route("/api/v1/health", get(health));
-    let reads = core_market_reads::CoreReadState::from(&state);
+    let core = build_core_router(&state, streams);
+    let auth = auth_api::ControlAuthState::from(&state);
+    let mut api = api
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            trading_reset_api::mutation_guard,
+        ))
+        .layer(DefaultBodyLimit::max(32 * 1_024))
+        .with_state(state);
+    if let Some(host) = &plugins {
+        // Panel RPC may call back into Core card commands. Apply operator auth here
+        // without holding the trading mutation lock across the child pipe.
+        api = api.merge(control_api_plugins::protected(host.clone()));
+    }
+    let mut api = api.layer(middleware::from_fn_with_state(auth, require_auth));
+    if let Some(host) = plugins {
+        api = api.merge(control_api_plugins::assets(host));
+    }
+    api
+        // ServeDir 的 not_found_service 会返回 index 内容但保留 404 状态；显式注册调试页，
+        // 保证直接输入地址、刷新和 PWA 安装后的导航都得到可缓存的 200 响应。
+        .route_service("/debug/adapters", ServeFile::new(index.clone()))
+        .route_service("/debug/adapters/", ServeFile::new(index.clone()))
+        .fallback_service(ServeDir::new(ui_directory).not_found_service(ServeFile::new(index)))
+        .nest(CORE_API_PREFIX, core)
+}
+
+fn build_plugin_core_router(
+    state: &ControlApiState,
+    streams: core_market_stream::StreamRuntime,
+) -> Router {
+    let mut state = state.clone();
+    state.access_tokens = Arc::new(state.access_tokens.for_plugin_instances());
+    Router::new().nest(CORE_API_PREFIX, build_core_router(&state, streams))
+}
+
+fn build_core_router(
+    state: &ControlApiState,
+    streams: core_market_stream::StreamRuntime,
+) -> Router {
+    let reads = core_market_reads::CoreReadState::from(state);
     let mut core = core_market_reads::router(reads.clone())
         .merge(core_market_stream::router(reads, streams.clone()));
     if let Some(events) = &state.event_stream {
@@ -852,23 +935,7 @@ fn build_router(
             streams,
         ));
     }
-    let core = core.merge(core_card_commands::router(state.clone()));
-    api.layer(middleware::from_fn_with_state(
-        state.clone(),
-        trading_reset_api::mutation_guard,
-    ))
-    .layer(DefaultBodyLimit::max(32 * 1_024))
-    .layer(middleware::from_fn_with_state(
-        auth_api::ControlAuthState::from(&state),
-        require_auth,
-    ))
-    // ServeDir 的 not_found_service 会返回 index 内容但保留 404 状态；显式注册调试页，
-    // 保证直接输入地址、刷新和 PWA 安装后的导航都得到可缓存的 200 响应。
-    .route_service("/debug/adapters", ServeFile::new(index.clone()))
-    .route_service("/debug/adapters/", ServeFile::new(index.clone()))
-    .fallback_service(ServeDir::new(ui_directory).not_found_service(ServeFile::new(index)))
-    .with_state(state)
-    .nest(CORE_API_PREFIX, core)
+    core.merge(core_card_commands::router(state.clone()))
 }
 
 fn arbitern_milliseconds_to_nanoseconds(value: i64, field: &str) -> Result<i64, ApiError> {
