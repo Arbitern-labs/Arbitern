@@ -1,9 +1,10 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { CoreClient } from "./core-client.mjs";
-import { fetchBoards, normalizeBoards, pairMarkets, rank } from "./opportunities.mjs";
+import { fetchBoards, normalizeBoards, pairMarkets, parseSourceUrl, rank } from "./opportunities.mjs";
 
 const port = Number(process.env.PORT ?? 8788);
+const source = parseSourceUrl(process.env.ARBITERN_OPPORTUNITIES_SOURCE_URL);
 const bearer = (await readFile(process.env.ARBITERN_DEPLOYMENT_BEARER_FILE, "utf8")).trim();
 if (!/^arbitern_[A-Za-z0-9_-]{43}$/.test(bearer)) throw new Error("Invalid deployment bearer format");
 const core = new CoreClient(process.env.ARBITERN_CORE_ORIGIN ?? "http://arbitern:8787", bearer);
@@ -23,7 +24,7 @@ function boards() {
   if (refresh) return refresh;
   if (Date.now() < refreshAfter) return scoreboard || Promise.reject(new Error("Board unavailable"));
   refresh = (async () => {
-    const [price, funding] = await fetchBoards();
+    const [price, funding] = await fetchBoards(source);
     const markets = await core.confirm(normalizeBoards(price, funding));
     const rows = pairMarkets(markets);
     scoreboard = {

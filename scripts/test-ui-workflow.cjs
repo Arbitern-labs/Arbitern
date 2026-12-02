@@ -532,6 +532,14 @@ async function handleApi(route, state) {
       metrics: state.opportunityMetrics?.[o.id] ?? Array(18).fill(null),
     })));
   }
+  if (pathname === "/api/v1/tokens") {
+    if (method === "GET") return responseJson(route, { items: state.tokens ?? [] });
+    const body = jsonBody(request);
+    recordMutation(body);
+    const item = { ...body, id: "token-fixture", createdAt: Date.now(), lastUsedAt: null };
+    state.tokens = [item];
+    return responseJson(route, { item, token: "mock-issued-token" }, 201);
+  }
   if (pathname === "/api/v1/trading-reset") {
     if (method === "POST") {
       recordMutation(request.postDataJSON());
@@ -1528,6 +1536,29 @@ async function assertWorkbenchStrategy(page, state) {
   await button(editor, "关闭").click();
 }
 
+async function assertWorkbenchTokens(page, state) {
+  await workbenchTab(page, "设置").click();
+  const settings = page.locator(".spage");
+  await settings.getByRole("tab", { name: "访问令牌", exact: true }).click();
+  await settings.getByRole("textbox", { name: "名称" }).fill("Events fixture");
+  await settings.getByRole("checkbox", { name: /read:events/ }).check();
+  await settings.getByRole("checkbox", { name: /read:cards/ }).check();
+  await settings.getByRole("textbox", { name: "卡片 ID" }).fill("card-a, card-b card-a");
+  await settings.getByRole("textbox", { name: "品种键" }).fill("okx:swap:BTC-USDT-SWAP");
+  await button(settings, "签发").click();
+  await assertVisible(settings.getByText("mock-issued-token", { exact: true }), "issued token");
+  assert.deepEqual(state.mutations.at(-1), {
+    method: "POST", url: "/api/v1/tokens",
+    body: {
+      alias: "Events fixture",
+      scopes: ["read:events", "read:cards"],
+      grants: { cardIds: ["card-a", "card-b"], symbolKeys: ["okx:swap:BTC-USDT-SWAP"] },
+    },
+  });
+  await assertVisible(settings.getByRole("row").filter({ hasText: "Events fixture" }).getByText("card-b"), "issued grant");
+  await button(settings, "我已保存").click();
+}
+
 async function assertWorkbenchAccount(page, state) {
   const accounts = state.accounts;
   state.accounts = accounts.filter((account) => account.venue !== "okx");
@@ -1927,6 +1958,7 @@ async function run() {
   const flows = [
     ["latency", "status bar latency and polling", assertExecutionApiLatency],
     ["navigation", "top-level navigation and keyboard palette", assertWorkbenchNavigation],
+    ["tokens", "access token scopes and grants", assertWorkbenchTokens],
     ["accounts", "account verification, retry, and deletion", assertWorkbenchAccount],
     ["profits", "profit pagination, currencies, date range, and failed refresh", assertWorkbenchProfit],
     ["mapping", "coin-name mapping create, reload, and exact deletion", assertWorkbenchMapping],
@@ -1940,6 +1972,7 @@ async function run() {
   ];
   const focused = new Map([
     ["--accounts-only", ["accounts"]],
+    ["--tokens-only", ["tokens"]],
     ["--profits-only", ["profits"]],
     ["--mapping-only", ["mapping"]],
     ["--fr-only", ["fr"]],

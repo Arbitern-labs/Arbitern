@@ -1,4 +1,4 @@
-//! 保存卡片設定版本與命令回執。受理交易將設定、版本、回執和審計一併提交。
+//! 保存卡片設定版本與命令回執。受理交易將設定、版本和回執一併提交。
 //! 再平衡的內存派送與 HTTP 重試分類由上層負責。
 
 use crate::{
@@ -90,7 +90,7 @@ pub(crate) fn receipt(
 ) -> Result<Option<CardCommandReceipt>, ControlStateError> {
     connection
         .query_row(
-            "SELECT command_id, fingerprint, revision, pending FROM card_command_receipts
+            "SELECT command_id, fingerprint, revision FROM card_command_receipts
              WHERE token_id = ?1 AND key = ?2 AND expires_at_ms > ?3",
             params![token_id, key, now_ms],
             |row| {
@@ -98,7 +98,6 @@ pub(crate) fn receipt(
                     command_id: row.get(0)?,
                     fingerprint: row.get(1)?,
                     revision: row.get(2)?,
-                    pending: row.get(3)?,
                 })
             },
         )
@@ -134,32 +133,27 @@ pub(crate) fn accept(
     if stored.hedging.is_manual_close() && !matches!(action, CardCommand::Close {}) {
         return Err(ControlStateError::CardClosing);
     }
-    change_status(&tx, &card_id, expected_revision, action)?;
-    let revision = expected_revision + 1;
-    let pending = action.is_rebalance();
+    let revision = if action.is_rebalance() || stored.hedging.is_manual_close() {
+        expected_revision
+    } else {
+        change_status(&tx, &card_id, expected_revision, action)?;
+        expected_revision + 1
+    };
     tx.execute(
         "DELETE FROM card_command_receipts WHERE expires_at_ms <= ?1",
         [now_ms],
     )
     .map_err(control_storage_error)?;
     tx.execute(
-        "INSERT INTO card_command_audit
-         (command_id, token_id, card_id, action_json, expected_revision, revision, accepted_at_ms, result)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'accepted')",
-        params![command_id, token_id, card_id, serialize_control(&action)?, expected_revision, revision, now_ms],
-    )
-    .map_err(control_storage_error)?;
-    tx.execute(
         "INSERT INTO card_command_receipts
-         (token_id, key, command_id, fingerprint, revision, pending, expires_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+         (token_id, key, command_id, fingerprint, revision, expires_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             token_id,
             key,
             command_id,
             fingerprint,
             revision,
-            pending,
             now_ms.saturating_add(CARD_COMMAND_RETENTION_MS)
         ],
     )
@@ -169,6 +163,5 @@ pub(crate) fn accept(
         command_id,
         fingerprint,
         revision,
-        pending,
     })
 }

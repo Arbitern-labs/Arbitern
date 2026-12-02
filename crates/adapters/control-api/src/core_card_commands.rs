@@ -1,8 +1,6 @@
 //! Core v1 卡片狀態和命令的 HTTP 適配。
 //! 校驗獨立讀寫授權、設定 `ETag` 和冪等鍵，並映射受理回執。不直接操作卡片運行狀態或交易所。
 
-use std::sync::{Arc, Mutex};
-
 use arb_domain::{AccessTokenScope, AccessTokenView};
 use arb_engine_core::hedging_runtime::card_commands::CardCommandError;
 use arb_ports::{
@@ -27,12 +25,6 @@ use super::{
     unix_timestamp_ns,
 };
 
-#[derive(Clone)]
-struct CommandState {
-    api: ControlApiState,
-    active: Arc<Mutex<Option<String>>>,
-}
-
 pub(super) fn router(api: ControlApiState) -> Router {
     let auth = |required_scope| {
         middleware::from_fn_with_state(
@@ -47,10 +39,7 @@ pub(super) fn router(api: ControlApiState) -> Router {
         .route("/cards/{id}/commands", post(command))
         .route_layer(auth(AccessTokenScope::CommandCards))
         .layer(DefaultBodyLimit::max(4_096))
-        .with_state(CommandState {
-            api: api.clone(),
-            active: Arc::default(),
-        });
+        .with_state(api.clone());
     Router::new()
         .route("/cards/{id}", get(card))
         .route_layer(auth(AccessTokenScope::ReadCards))
@@ -165,13 +154,6 @@ fn accepted(card_id: &str, receipt: &CardCommandReceipt) -> Response {
     )
 }
 
-fn unknown() -> ApiError {
-    ApiError::conflict(
-        "command_outcome_unknown",
-        "命令結果未知。相同命令鍵不會重新派送。",
-    )
-}
-
 fn map_command_error(error: CardCommandError) -> ApiError {
     match error {
         CardCommandError::Storage(ControlStateError::NotFound(_)) => card_not_found(),
@@ -186,23 +168,20 @@ fn map_command_error(error: CardCommandError) -> ApiError {
         CardCommandError::RebalanceQueued => {
             ApiError::conflict("rebalance_already_queued", "卡片已有待消費的再平衡。")
         }
-        CardCommandError::OutcomeUnknown => unknown(),
     }
 }
 
-impl CommandState {
+impl ControlApiState {
     async fn receipt(
         &self,
         request: &CardCommandRequest,
     ) -> Result<Option<CardCommandReceipt>, ApiError> {
-        let lookup = || {
-            self.api.control_state.card_command_receipt(
-                &request.token_id,
-                &request.key,
-                request.now_ms,
-            )
-        };
-        let Some(mut receipt) = lookup().await.map_err(map_control_state_error)? else {
+        let Some(receipt) = self
+            .control_state
+            .card_command_receipt(&request.token_id, &request.key, request.now_ms)
+            .await
+            .map_err(map_control_state_error)?
+        else {
             return Ok(None);
         };
         if receipt.fingerprint != request.fingerprint {
@@ -210,24 +189,6 @@ impl CommandState {
                 "idempotency_key_reused",
                 "此命令鍵已用於其他請求。",
             ));
-        }
-        if receipt.pending {
-            let active = self
-                .active
-                .lock()
-                .expect("command slot poisoned")
-                .as_deref()
-                == Some(receipt.command_id.as_str());
-            if active {
-                return Err(ApiError::conflict("command_in_progress", "命令仍在處理。"));
-            }
-            // The receipt may have been finalized after the first read and before the
-            // in-process marker was removed. Re-read after observing the removed marker.
-            receipt = lookup()
-                .await
-                .map_err(map_control_state_error)?
-                .filter(|latest| latest.command_id == receipt.command_id && !latest.pending)
-                .ok_or_else(unknown)?;
         }
         Ok(Some(receipt))
     }
@@ -237,9 +198,8 @@ impl CommandState {
         mut request: CardCommandRequest,
         if_match: String,
     ) -> Result<Response, ApiError> {
-        let _guard = self.api.reset_cleanup.lock_mutations().await;
+        let _guard = self.reset_cleanup.lock_mutations().await;
         if !self
-            .api
             .access_tokens
             .has_active_scope(&request.token_id, AccessTokenScope::CommandCards)
             .await
@@ -252,55 +212,42 @@ impl CommandState {
             ));
         }
         request.now_ms = unix_timestamp_ns().map_err(ApiError::internal)? / 1_000_000;
-        if let Some(receipt) = self.receipt(&request).await? {
-            if !request.action.is_rebalance()
-                && !trading_reset_api::blocks_card_write(&self.api).await
-            {
-                self.api
-                    .hedging_runtime
-                    .recover_card_settings(&request.card_id, receipt.revision)
-                    .await;
-            }
-            return Ok(accepted(&request.card_id, &receipt));
-        }
-        if trading_reset_api::blocks_card_write(&self.api).await {
+        if trading_reset_api::blocks_card_write(self).await {
             return Err(ApiError::conflict(
                 "reset_in_progress",
                 "全賬戶清理尚未完成。",
             ));
         }
 
+        if let Some(receipt) = self.receipt(&request).await? {
+            if !request.action.is_rebalance() {
+                self.hedging_runtime
+                    .recover_card_settings(&request.card_id, receipt.revision)
+                    .await;
+            }
+            return Ok(accepted(&request.card_id, &receipt));
+        }
+
         let id = request.card_id.clone();
         let (_, revision) = self
-            .api
             .control_state
             .load_card_version(&id)
             .await
             .map_err(map_control_state_error)?
             .ok_or_else(card_not_found)?;
-        if settings_etag(&id, revision) != if_match {
+        let wildcard_close = matches!(request.action, CardCommand::Close {}) && if_match == "*";
+        if !wildcard_close && settings_etag(&id, revision) != if_match {
             return Err(map_control_state_error(
                 ControlStateError::StaleCardSettings,
             ));
         }
         request.expected_revision = revision;
-        *self.active.lock().expect("command slot poisoned") = Some(request.command_id.clone());
-        let _active = ActiveCommand(&self.active);
         let receipt = self
-            .api
             .hedging_runtime
-            .execute_card_command(request)
+            .execute_card_command(request, wildcard_close)
             .await
             .map_err(map_command_error)?;
         Ok(accepted(&id, &receipt))
-    }
-}
-
-struct ActiveCommand<'a>(&'a Mutex<Option<String>>);
-
-impl Drop for ActiveCommand<'_> {
-    fn drop(&mut self) {
-        *self.0.lock().expect("command slot poisoned") = None;
     }
 }
 
@@ -315,7 +262,7 @@ pub(super) fn command_fingerprint(
 }
 
 async fn command(
-    State(state): State<CommandState>,
+    State(state): State<ControlApiState>,
     Extension(identity): Extension<AccessTokenView>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -338,13 +285,6 @@ async fn command(
         expected_revision: 0,
         now_ms: unix_timestamp_ns().map_err(ApiError::internal)? / 1_000_000,
     };
-    // Probe before waiting on the mutation guard so an in-flight dispatch is observable.
-    // Known outcomes are re-read under the guard before optionally resuming runtime installation.
-    if let Some(receipt) = state.receipt(&request).await?
-        && request.action.is_rebalance()
-    {
-        return Ok(accepted(&request.card_id, &receipt));
-    }
     let if_match = if_match.to_owned();
     // Once admitted, disconnecting the HTTP client must not cancel the durable handoff.
     tokio::spawn(async move { state.admit(request, if_match).await })

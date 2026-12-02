@@ -1,13 +1,26 @@
 // The external boards supply discovery, comparison prices, quote turnover and fallback funding.
-const SOURCE = "https://dexcex-moniter.akita.ninja/api/opportunities";
 const CONTRACT = new Map(Object.entries({
   binance: "usdm_futures", okx: "swap", bybit: "futures", bitget: "futures",
   gate: "futures", hyperliquid: "futures", aster: "futures", kraken: "futures",
 }));
 
-export async function fetchBoards(request = fetch) {
+export function parseSourceUrl(value) {
+  const error = "ARBITERN_OPPORTUNITIES_SOURCE_URL must be an HTTP(S) URL without credentials";
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(error);
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error(error);
+  }
+  return url;
+}
+
+export async function fetchBoards(source, request = fetch) {
   async function board(mode) {
-    const url = new URL(SOURCE);
+    const url = new URL(source);
     url.search = new URLSearchParams({ mode, offset: "0", limit: "100", maxAgeMs: "30000" });
     const response = await request(url, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error("Opportunity board unavailable");

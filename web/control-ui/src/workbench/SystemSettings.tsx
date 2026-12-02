@@ -265,6 +265,11 @@ function Tokens({ ask }: { ask: Ask }) {
   const [issued, setIssued] = useState<string | null>(null);
   const [alias, setAlias] = useState("");
   const [scopes, setScopes] = useState<AccessTokenScope[]>([]);
+  const [cardIds, setCardIds] = useState("");
+  const [symbolKeys, setSymbolKeys] = useState("");
+  const canReadCards = scopes.includes("read:cards");
+  const canReadEvents = scopes.includes("read:events");
+  const grantList = (value: string) => [...new Set(value.split(/[,\s]+/).filter(Boolean))];
   const [rename, setRename] = useState<{ id: string; alias: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Status>(null);
@@ -278,7 +283,7 @@ function Tokens({ ask }: { ask: Ask }) {
     try { await work(); } catch (r: unknown) { setNote({ text: message(r, t("访问令牌操作失败")), bad: true }); } finally { setBusy(false); }
   };
   return <>
-    <Head title={t("访问令牌")} desc={t("访问令牌预留给未来的只读 Core API；该 API 尚未启用。令牌以 arbitern_ 开头，明文只在签发时显示一次，服务端只保存摘要。")} />
+    <Head title={t("访问令牌")} desc={t("访问令牌用于读取 Core API。令牌以 arbitern_ 开头，明文只在签发时显示一次，服务端只保存摘要。")} />
     <Note s={note} />
     {issued ? (
       <div className="pnote" role="status" style={{ marginBottom: 14 }}>
@@ -293,7 +298,10 @@ function Tokens({ ask }: { ask: Ask }) {
           <tbody>{items.map((x) => (
             <tr key={x.id}>
               <td>{rename?.id === x.id ? <TextInp value={rename.alias} onChange={(v) => setRename({ id: x.id, alias: v })} autoFocus /> : x.alias}</td>
-              <td><AccessTokenScopeList scopes={x.scopes} /></td>
+              <td>
+                <AccessTokenScopeList scopes={x.scopes} />
+                {[...(x.grants?.cardIds ?? []), ...(x.grants?.symbolKeys ?? [])].map((grant) => <div key={grant}><code>{grant}</code></div>)}
+              </td>
               <td className="num">{formatMilliseconds(x.createdAt)}</td>
               <td className="num">{x.lastUsedAt == null ? <span className="mute">{t("未使用")}</span> : formatMilliseconds(x.lastUsedAt)}</td>
               <td className="r"><span className="sys-acts">
@@ -312,15 +320,25 @@ function Tokens({ ask }: { ask: Ask }) {
     </SGrp>
     <SGrp title={t("签发新令牌")}>
       <SItem label={t("名称")} desc={t("写清楚给哪个程序或主机用，例如 Agent 主机")}>
-        <TextInp value={alias} onChange={setAlias} />
+        <TextInp aria-label={t("名称")} value={alias} onChange={setAlias} />
       </SItem>
       <SItem label={t("权限")} desc={t("至少选择一项。")}>
         <AccessTokenScopeSelector scopes={scopes} onChange={setScopes} disabled={busy} />
       </SItem>
+      {canReadCards && <SItem label={t("卡片 ID")} desc={t("用逗号或空格分隔。")}>
+        <TextInp aria-label={t("卡片 ID")} value={cardIds} onChange={setCardIds} disabled={busy} />
+      </SItem>}
+      {canReadEvents && <SItem label={t("品种键")} desc={t("格式为交易所:市场类型:品种，用逗号或空格分隔。")}>
+        <TextInp aria-label={t("品种键")} value={symbolKeys} onChange={setSymbolKeys} disabled={busy} />
+      </SItem>}
       <SItem label="">
         <button type="button" className="btn primary sm" disabled={busy || !alias.trim() || scopes.length === 0} onClick={() => void run(async () => {
-          const r = await issueAccessToken(alias.trim(), scopes);
-          setItems((cur) => [r.item, ...(cur ?? [])]); setIssued(r.token); setAlias(""); setScopes([]);
+          const grants = {
+            cardIds: canReadCards ? grantList(cardIds) : [],
+            symbolKeys: canReadEvents ? grantList(symbolKeys) : [],
+          };
+          const r = await issueAccessToken(alias.trim(), scopes, grants);
+          setItems((cur) => [r.item, ...(cur ?? [])]); setIssued(r.token); setAlias(""); setScopes([]); setCardIds(""); setSymbolKeys("");
         })}>{t("签发")}</button></SItem>
     </SGrp>
   </>;

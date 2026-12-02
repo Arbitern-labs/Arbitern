@@ -353,6 +353,7 @@ async fn control_pair_quotes_require_a_session_and_reject_bearer() {
         markets,
         subscriptions,
         crate::test_control_router::RouterFixtureControl {
+            reset: Arc::default(),
             access_tokens: tokens,
             control_state: crate::test_support::control_state(),
             event_stream: None,

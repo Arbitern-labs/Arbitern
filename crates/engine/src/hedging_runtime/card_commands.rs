@@ -20,8 +20,6 @@ pub enum CardCommandError {
     RebalanceQueued,
     #[error(transparent)]
     Unavailable(anyhow::Error),
-    #[error("the rebalance was queued but its receipt could not be finalized")]
-    OutcomeUnknown,
 }
 
 impl HedgingRuntime {
@@ -77,7 +75,8 @@ impl HedgingRuntime {
     /// Returns storage, version, closing, or rebalance admission failures.
     pub async fn execute_card_command(
         &self,
-        request: CardCommandRequest,
+        mut request: CardCommandRequest,
+        wildcard_close: bool,
     ) -> Result<CardCommandReceipt, CardCommandError> {
         let _settings = self.lock_card_settings().await;
         let id = request.card_id.clone();
@@ -87,17 +86,19 @@ impl HedgingRuntime {
             .load_card_version(&id)
             .await?
             .ok_or_else(|| ControlStateError::NotFound(format!("hedging {id}")))?;
+        if wildcard_close && matches!(action, CardCommand::Close {}) {
+            request.expected_revision = revision;
+        }
         if revision != request.expected_revision {
             return Err(ControlStateError::StaleCardSettings.into());
         }
-        if !matches!(action, CardCommand::Close {})
-            && (stored.state.hedging.is_manual_close()
-                || self
-                    .runtime_hedgings
-                    .current(&id)
-                    .await
-                    .is_some_and(|record| record.state.hedging.is_manual_close()))
-        {
+        let closing_live = self
+            .runtime_hedgings
+            .current(&id)
+            .await
+            .is_some_and(|record| record.state.hedging.is_manual_close());
+        let closing_stored = stored.state.hedging.is_manual_close();
+        if !matches!(action, CardCommand::Close {}) && (closing_stored || closing_live) {
             return Err(CardCommandError::Closing);
         }
         match action {
@@ -109,15 +110,11 @@ impl HedgingRuntime {
             CardCommand::Disable {} | CardCommand::Close {} => {}
         }
 
-        let mut receipt = self.state.accept_card_command(request).await?;
+        let receipt = self.state.accept_card_command(request).await?;
         if let CardCommand::Rebalance { mode } = action {
+            // A failed receipt write must leave no request for Tick to consume.
             self.queue_rebalance(&id, mode).await;
-            if let Err(error) = self.state.finish_card_command(&receipt.command_id).await {
-                tracing::error!(command_id = receipt.command_id, %error, "已派送的再平衡回執更新失敗");
-                return Err(CardCommandError::OutcomeUnknown);
-            }
-            receipt.pending = false;
-        } else {
+        } else if !(closing_stored && closing_live) {
             self.sync_accepted_settings(&id).await;
         }
         Ok(receipt)

@@ -4,7 +4,7 @@
 
 use adapter_sqlite::SqlitePersistenceAdapter;
 use arb_control_api::test_control_router::{
-    RouterFixtureControl, build_offline, command_fingerprint,
+    RouterFixtureControl, RouterFixtureReset, build_offline, command_fingerprint,
 };
 use arb_domain::{
     AccessTokenGrant, AccessTokenScope, CardRebalanceMode, EpisodeLeg, Hedging,
@@ -24,7 +24,12 @@ use futures_util::StreamExt;
 use reqwest::{RequestBuilder, Response, StatusCode, header};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 use tokio::{
     net::{TcpListener, TcpStream},
     time::timeout,
@@ -163,7 +168,7 @@ fn record() -> HedgingRecord {
                 short: leg("BTC-USDC-SWAP"),
                 scale: Decimal::ONE,
                 quantity: Decimal::TWO,
-                status: HedgingStatus::Disabled,
+                status: HedgingStatus::Running,
                 strategy: MANUAL_STRATEGY_ID.into(),
                 params: vec![Some(Decimal::ONE)],
                 position_ladder: None,
@@ -200,12 +205,14 @@ async fn core_v1_http_and_websocket_client() {
         )
         .unwrap(),
     );
+    let reset = Arc::new(RouterFixtureReset::default());
     let (router, accounts) = build_offline(
         &directory.0,
         ticks,
         markets,
         subscriptions,
         RouterFixtureControl {
+            reset: reset.clone(),
             access_tokens: tokens.clone(),
             control_state: database.clone(),
             event_stream: Some(events.clone()),
@@ -230,7 +237,7 @@ async fn core_v1_http_and_websocket_client() {
     });
 
     market_route_versions(&client, &tokens).await;
-    command_workflow(&client, &tokens, &database).await;
+    command_workflow(&client, &tokens, &database, &reset).await;
     event_workflow(&client, &tokens, &database, &publisher, &events).await;
 
     shutdown.cancel();
@@ -311,6 +318,7 @@ async fn command_workflow(
     client: &Client,
     tokens: &AccessTokenService,
     database: &SqlitePersistenceAdapter,
+    reset: &RouterFixtureReset,
 ) {
     let read = tokens
         .issue_with_grants(
@@ -348,7 +356,7 @@ async fn command_workflow(
     assert_eq!(
         body(response).await,
         json!({
-            "id": "card", "status": "disabled", "quantity": "2", "closing": false, "stopped": false
+            "id": "card", "status": "running", "quantity": "2", "closing": false, "stopped": false
         })
     );
     error(
@@ -381,13 +389,26 @@ async fn command_workflow(
         })
         .await
         .unwrap();
-    assert!(interrupted.pending);
-    error(
-        send(client.command(&commands.token, action, Some(&first_tag), "interrupted")).await,
-        StatusCode::CONFLICT,
-        "command_outcome_unknown",
-    )
-    .await;
+    for flag in [&reset.active, &reset.incomplete] {
+        flag.store(true, Ordering::Relaxed);
+        for (command, tag, key) in [
+            (action, first_tag.as_str(), "interrupted"),
+            (CardCommand::Close {}, "*", "new-while-resetting"),
+        ] {
+            error(
+                send(client.command(&commands.token, command, Some(tag), key)).await,
+                StatusCode::CONFLICT,
+                "reset_in_progress",
+            )
+            .await;
+        }
+        flag.store(false, Ordering::Relaxed);
+    }
+    let replay =
+        send(client.command(&commands.token, action, Some(&first_tag), "interrupted")).await;
+    assert_eq!(replay.status(), StatusCode::ACCEPTED);
+    assert_eq!(body(replay).await["command_id"], interrupted.command_id);
+    database.pause_card("card").await.unwrap();
     error(
         send(client.command(
             &commands.token,
@@ -408,7 +429,19 @@ async fn command_workflow(
         "if_match_required",
     )
     .await;
-    let close = || client.command(&commands.token, CardCommand::Close {}, Some(&tag), "key");
+    error(
+        send(client.command(
+            &commands.token,
+            CardCommand::Disable {},
+            Some("*"),
+            "wildcard-disable",
+        ))
+        .await,
+        StatusCode::PRECONDITION_FAILED,
+        "stale_card_settings",
+    )
+    .await;
+    let close = || client.command(&commands.token, CardCommand::Close {}, Some("*"), "key");
     let (first, retry) = tokio::join!(send(close()), send(close()));
     assert_eq!(first.status(), StatusCode::ACCEPTED);
     assert_eq!(retry.status(), StatusCode::ACCEPTED);
@@ -423,6 +456,10 @@ async fn command_workflow(
     );
     assert_eq!(receipt, body(retry).await);
     assert_eq!(receipt, body(send(close()).await).await);
+    let repeated =
+        send(client.command(&commands.token, CardCommand::Close {}, Some("*"), "repeat")).await;
+    assert_eq!(repeated.status(), StatusCode::ACCEPTED);
+    assert_eq!(etag(&repeated), closing_tag);
     error(
         send(client.command(
             &commands.token,
@@ -436,7 +473,7 @@ async fn command_workflow(
     )
     .await;
     error(
-        send(client.command(&commands.token, CardCommand::Disable {}, Some(&tag), "key")).await,
+        send(client.command(&commands.token, CardCommand::Disable {}, Some("*"), "key")).await,
         StatusCode::CONFLICT,
         "idempotency_key_reused",
     )

@@ -470,17 +470,6 @@ impl ControlStatePort for SqlitePersistenceAdapter {
             .await
     }
 
-    async fn finish_card_command(&self, command_id: &str) -> Result<(), ControlStateError> {
-        let command_id = command_id.to_owned();
-        self.with_control_connection(move |connection| {
-            let changed = connection.execute(
-                "UPDATE card_command_receipts SET pending = 0 WHERE command_id = ?1 AND pending = 1",
-                [command_id],
-            ).map_err(control_storage_error)?;
-            require_update(changed)
-        }).await
-    }
-
     async fn close_hedging(&self, id: &str) -> Result<StoredHedging, ControlStateError> {
         let id = id.to_owned();
         self.with_control_connection(move |connection| {

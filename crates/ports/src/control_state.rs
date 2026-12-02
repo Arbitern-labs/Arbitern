@@ -114,12 +114,6 @@ pub trait ControlStatePort: Send + Sync {
         ))
     }
 
-    async fn finish_card_command(&self, _command_id: &str) -> Result<(), ControlStateError> {
-        Err(ControlStateError::Storage(
-            "card receipts are unavailable".into(),
-        ))
-    }
-
     /// Explicit close command: atomically zero the target and select `ReduceOnly`, preserving
     /// the stored configuration. Opening validation and active strategy conflicts do not apply.
     async fn close_hedging(&self, _id: &str) -> Result<StoredHedging, ControlStateError> {

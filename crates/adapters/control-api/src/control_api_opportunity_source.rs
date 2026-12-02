@@ -1,5 +1,5 @@
 //! 机会页上游推送：只读拉取机会后端的价差榜与资金费差榜，归一成 `OpportunityFeed`（按币分组的单标的 USDT 盘口）。
-//! 输入是固定公开机会源 `/api/opportunities` 的响应；输出供 `GET /api/v1/opportunity-feed`。
+//! 输入是配置的机会源 `/api/opportunities` 的响应；输出供 `GET /api/v1/opportunity-feed`。
 //! 上游不可用时返回 502；不订阅行情、不写状态，也不参与策略、账户或下单决策。
 
 use super::{ApiError, Decimal, Json, StatusCode, normalized_decimal};
@@ -9,20 +9,23 @@ use std::{collections::HashMap, sync::OnceLock, time::Duration};
 /// Upstream HTTP endpoint selected by the application.
 #[derive(Clone)]
 pub struct OpportunityFeedSource {
-    url: &'static str,
+    url: Option<reqwest::Url>,
 }
 
 impl OpportunityFeedSource {
     #[must_use]
-    pub const fn new(url: &'static str) -> Self {
+    pub fn new(url: impl AsRef<str>) -> Self {
+        let url = reqwest::Url::parse(url.as_ref()).ok().filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+        });
         Self { url }
     }
 
     async fn boards(&self) -> Result<(Value, Value), SourceUnavailable> {
-        let (price, funding) = tokio::join!(
-            fetch_board(self.url, "price"),
-            fetch_board(self.url, "funding")
-        );
+        let url = self.url.as_ref().ok_or(SourceUnavailable)?.as_str();
+        let (price, funding) = tokio::join!(fetch_board(url, "price"), fetch_board(url, "funding"));
         // 价差榜是主数据。资金费榜失败时，只省略该榜的补充数据。
         Ok((price?, funding.unwrap_or(Value::Null)))
     }
@@ -103,14 +106,14 @@ async fn fetch_board(url: &str, mode: &str) -> Result<Value, SourceUnavailable> 
         ])
         .send()
         .await
-        .map_err(|error| unavailable(&error.to_string()))?;
+        .map_err(|error| unavailable(&error.without_url().to_string()))?;
     if !response.status().is_success() {
         return Err(unavailable(response.status().as_str()));
     }
     response
         .json::<Value>()
         .await
-        .map_err(|error| unavailable(&error.to_string()))
+        .map_err(|error| unavailable(&error.without_url().to_string()))
 }
 
 /// 把两腿组合行拆成按 `marketId` 去重的单腿，再按上游每腿的资产身份 `identity` 分组（缺失时回退 `asset`）：
@@ -264,6 +267,23 @@ fn leg_funding(
 mod tests {
     use super::build_feed;
     use serde_json::json;
+
+    #[test]
+    fn source_accepts_only_http_endpoints_without_credentials() {
+        for invalid in [
+            "",
+            "/api/opportunities",
+            "ftp://example.test",
+            "https://user:pass@example.test",
+        ] {
+            assert!(super::OpportunityFeedSource::new(invalid).url.is_none());
+        }
+        assert!(
+            super::OpportunityFeedSource::new("https://example.test/api/opportunities")
+                .url
+                .is_some()
+        );
+    }
 
     fn leg(venue: &str, market: &str, native: &str, multiplier: &str) -> serde_json::Value {
         json!({

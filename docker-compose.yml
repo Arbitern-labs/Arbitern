@@ -18,6 +18,7 @@ services:
     secrets:
       - deployment_bearer
     environment:
+      ARBITERN_OPPORTUNITIES_SOURCE_URL: ${ARBITERN_OPPORTUNITIES_SOURCE_URL:-}
       ARBITERN_CONTROL_HOST: 0.0.0.0
       ARBITERN_AUTH_REQUIRED: "true"
       ARBITERN_CONTROL_DATA_DIR: /data
@@ -37,6 +38,7 @@ services:
     secrets:
       - deployment_bearer
     environment:
+      ARBITERN_OPPORTUNITIES_SOURCE_URL: ${ARBITERN_OPPORTUNITIES_SOURCE_URL:-}
       ARBITERN_CORE_ORIGIN: http://arbitern:8787
       ARBITERN_DEPLOYMENT_BEARER_FILE: /run/secrets/deployment_bearer
 
