@@ -21,9 +21,9 @@
 
 ## 目標與當前邊界
 
-[控制檯](/web/control-ui) 已按“交易 / 監控 / 利潤 / 交易所 / 事件 / 設置 / 日誌”七個全寬 Tab 實現，設置使用頁面內分組與詳情，後臺基礎控件使用 Ant Design 緊湊主題，倉位/訂單與成交事實/Episode/診斷長表使用 AG Grid，服務端歷史的兩腿價格及策略方向價差使用 shadcn Chart / Recharts 週期末值折線，普通事實統計使用 ECharts；底層繼續保持 arbitern 的 Opportunity/Hedging 業務語義。`arb-engine` 固定在端口 `8787` 提供同源靜態 PWA、health/bootstrap/WebSocket、動態機會與賬戶/資源 API；Vite 開發/預覽 PWA 固定監聽 `127.0.0.1:5173` 並代理到 `127.0.0.1:8787`，端口占用時不自動換號。控制服務位於 Cloudflare Access 後方：Access 是默認身份邊界，應用 HTTP 層不再保存本地用戶名、密碼或初始化 Token；TOTP 可以跳過，只有綁定後纔要求短期 Session 和寫請求 CSRF。這些狀態不進入交易 Engine 或逐 Tick 熱路徑。默認僅允許 loopback，Docker 在顯式開啓認證功能時允許容器監聽非 loopback 地址。`ARBITERN_PUBLIC_URL` 只用於通知深鏈，不能擴大控制面的監聽範圍。
+[控制檯](/web/control-ui) 已按“交易 / 監控 / 利潤 / 交易所 / 事件 / 設置 / 日誌”七個全寬 Tab 實現，設置使用頁面內分組與詳情，後臺基礎控件使用 Ant Design 緊湊主題，倉位/訂單與成交事實/Episode/診斷長表使用 AG Grid，服務端歷史的兩腿價格及策略方向價差使用 shadcn Chart / Recharts 週期末值折線，普通事實統計使用 ECharts；底層繼續保持 arbitern 的 Opportunity/Hedging 業務語義。`arb-engine` 固定在端口 `8787` 提供同源靜態 PWA、health/bootstrap/WebSocket、動態機會與賬戶/資源 API；Vite 開發/預覽 PWA 固定監聽 `127.0.0.1:5173` 並代理到 `127.0.0.1:8787`，端口占用時不自動換號。控制服務位於 Cloudflare Access 後方：Access 是默認身份邊界，應用 HTTP 層不再保存本地用戶名、密碼或初始化 Token；TOTP 可以跳過，只有綁定後纔要求短期 Session 和寫請求 CSRF。這些狀態不進入交易 Engine 或逐 Tick 熱路徑。默認僅允許 loopback，Docker 在顯式開啓認證功能時允許容器監聽非 loopback 地址。
 
-當前寫操作包括保存並啓動純監控 PairStrategyWorker、新增/更新/刪除 arbitern Formula Strategy/Metric/Threshold/Hedging 資源和邏輯賬戶、管理通知與訪問令牌資源。運行期監控定義和 tombstone 寫入控制狀態並在重啓時恢復；監控只計算毛價差，不生成目標。舊 `kind=strategy`、entry/exit threshold、target quantity 與 slippage 字段僅作爲兼容輸入讀取並立即 tombstone，不進入生產交易路徑。HedgingRuntime 只由兩腿行情 `Watch` 喚醒，讀取進程內快照並取得精確組合鎖；每條已批准的腿獨立經過本產品的 pre-trade/prepare，允許一條腿沒有可執行計劃，不再使用雙腿 `Ready` 總門禁。獨立 `RepairCoordinator` 每 333ms 掃描未決訂單和顯式只減倉工作：只按原 client ID 查詢原單，或執行明確的 reduce-only 命令，不爲普通/FR/SR 倉位差創建自動補倉。一個邏輯賬戶綁定一個 Venue、一份憑據和多個啓用產品市場；新增賬戶先按各 Venue 的規則發現交易所身份、賬戶模式與產品能力；成功時探測錢包權益、加密保存並啓動各產品 Supervisor，失敗時仍加密保存爲未驗證記錄並返回脫敏診斷。產品只讀快照屬於保存後的運行時健康，不再是賬戶落盤硬門禁。API 不返回已保存的交易所 API Secret、通知密鑰或令牌摘要。
+當前寫操作包括保存並啓動純監控 PairStrategyWorker、新增/更新/刪除 arbitern Formula Strategy/Metric/Threshold/Hedging 資源和邏輯賬戶、管理插件與訪問令牌資源。運行期監控定義和 tombstone 寫入控制狀態並在重啓時恢復；監控只計算毛價差，不生成目標。舊 `kind=strategy`、entry/exit threshold、target quantity 與 slippage 字段僅作爲兼容輸入讀取並立即 tombstone，不進入生產交易路徑。HedgingRuntime 只由兩腿行情 `Watch` 喚醒，讀取進程內快照並取得精確組合鎖；每條已批准的腿獨立經過本產品的 pre-trade/prepare，允許一條腿沒有可執行計劃，不再使用雙腿 `Ready` 總門禁。獨立 `RepairCoordinator` 每 333ms 掃描未決訂單和顯式只減倉工作：只按原 client ID 查詢原單，或執行明確的 reduce-only 命令，不爲普通/FR/SR 倉位差創建自動補倉。一個邏輯賬戶綁定一個 Venue、一份憑據和多個啓用產品市場；新增賬戶先按各 Venue 的規則發現交易所身份、賬戶模式與產品能力；成功時探測錢包權益、加密保存並啓動各產品 Supervisor，失敗時仍加密保存爲未驗證記錄並返回脫敏診斷。產品只讀快照屬於保存後的運行時健康，不再是賬戶落盤硬門禁。API 不返回已保存的交易所 API Secret、通知密鑰或令牌摘要。
 
 ## 數據路徑
 
@@ -57,8 +57,8 @@ React 交易記錄 ─→ GET /records ─→ LedgerService → PersistencePort 
 AccountMirror + ControlState + Tick/Market Store ─→ 2s EpisodeSettler
 React Episode ─→ GET /episodes[/:id][/fills|/fundings] ─→ EpisodeStatePort
 
-Threshold Monitor（5s）─→ Threshold.notify ─→ NotificationService/cooldown ─→ Lark/Bark/Telegram
-React 設置 ─→ notifications/tokens API ─→ Engine services ─→ operator state ports ─→ SQLite
+Threshold Monitor（5s）─→ Threshold.notify ─→ Core v1 事件流 ─→ 通知插件
+React 設置 ─→ tokens API ─→ Engine services ─→ operator state ports ─→ SQLite
 
 process tracing ─→ OperatorLogRuntime（5s/≤200 batch）─→ OperatorLogStatePort ─→ SQLite
 React/API 運行日誌 ─→ GET /log-levels + /logs + /logs/export ─→ filter + cursor / NDJSON stream
@@ -121,7 +121,6 @@ Adapter 路由）分組：通過現有分頁 `/catalog` API 讀取每條路由�
     "strategies": 1,
     "statistics": 0,
     "accounts": 0,
-    "notifications": 0,
     "tokens": 0
   }
 }
@@ -314,7 +313,6 @@ PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目
 
 - `/api/v1/strategies`、`/metrics`、`/thresholds` 提供列表、新增、更新、刪除；內置資源還提供 `POST /{id}/restore`。Strategy 列表接受 `source=any|builtin|custom`、字符串 `cursor` 和非負 `limit`，按 `id ASC` 返回 `{items:[{strategy,attached}],cursor}`；`attached` 是引用該策略的 Hedging 數量。閾值的 `notify` 由獨立 Threshold Monitor 每 5 秒對所有 Hedging 評估，不改變行情監控值或 Strategy 目標。
 - Formula Strategy、Metric、Threshold 的新增/更新/刪除公開寫響應全部爲 void；底層生成的資源 ID 和 Strategy 參數清理布爾值不暴露給瀏覽器，PWA 成功後重新讀取列表。內置 Strategy 的名稱、說明、表達式、參數數量/標籤/維度由服務端和 UI 同時鎖定，僅參數 min/max/step/default 數值可調；啓動遷移會恢復結構並保留這些數值。
-- `/api/v1/notifications` 提供列表、新增、僅更新 alias/disabled/cooldown、刪除；`POST /notifications/test` 可測試未保存配置或已保存 ID。列表和 bootstrap 不返回 webhook、設備密鑰、bot token 或 chat id。
 - `/api/v1/tokens` 提供列表/簽發，`PUT` 改名、`DELETE` 撤銷；明文只在簽發響應出現一次。
 - 界面語言：`GET /api/v1/ui-preferences` 公開返回 `{"language": "zh-TW" | "en" | null}`，`null` 表示全新部署尚未選擇，PWA 會先顯示語言選擇頁。`PUT /api/v1/ui-preferences` 接收 `{"language": ...}` 並寫入控制數據目錄的 `ui-preferences.json`；尚未選擇前允許在 TOTP 登錄前寫入，選定後修改需要正常會話與 CSRF。語言隻影響 PWA 文案，後端錯誤、日誌和交易所返回文本仍爲原文。
 - 控制 API 的 `GET /api/v1/setup/status` 返回 `totp_enabled` 與部署開關；未綁定時業務 API 直接沿用 Cloudflare Access 身份。`POST /api/v1/setup` 生成 TOTP 綁定信息，`POST /api/v1/setup/confirm` 校驗首次動態碼並建立會話；綁定後 `POST /api/v1/auth/login` 只接收 `totp_code`，`GET /api/v1/auth/session` 與 `POST /api/v1/auth/logout` 管理短期瀏覽器會話。`DELETE /api/v1/auth/totp` 需要已驗證會話和 CSRF，移除 TOTP 後恢復爲僅使用 Zero Trust。首次引導可跳過，設置頁可後續綁定或移除。

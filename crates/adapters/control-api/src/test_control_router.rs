@@ -6,8 +6,7 @@ use super::{
     AccountView, AccountWalletProfile, Arc, AuthService, CancellationToken, ControlApiState,
     ControlMarketQuery, ControlProjection, ControlStatePort, Decimal, EpisodeStateError,
     EpisodeStatePort, ExchangeEventHub, HedgingRuntime, LedgerService, MarketChangeHub,
-    MarketStatsService, MarketStore, MarketType, NewAccount, NotificationConfig,
-    NotificationDeliveryError, NotificationService, NotificationStatePort, OperatorLogStatePort,
+    MarketStatsService, MarketStore, MarketType, NewAccount, OperatorLogStatePort,
     OperatorStateError, OpportunityRuntime, PairCatalogStore, PersistedLedgerEvent,
     RegisteredBboMarket, RegisteredMarketSource, Result, Router, SpreadHistoryError,
     SpreadHistoryPort, SubscriptionCoordinator, TickStore, TradingResetControl, UiPreferences,
@@ -17,16 +16,15 @@ use arb_domain::{
     AccountInstrument, AccountScope, Episode, EpisodeEventQuery, EpisodeFill, EpisodeFillPage,
     EpisodeFunding, EpisodeFundingPage, EpisodePage, EpisodeQuery, EpisodeStatus,
     HistoricalRatePoint, InstrumentMetadata, KlinePoint, LedgerEvent, NewOperatorLogRecord,
-    Notification, NotificationUpdate, OperatorLogPage, OperatorLogQuery, SpreadHistory,
-    SpreadHistoryOwner, SpreadHistoryQuery, SpreadHistorySample, Subscription,
+    OperatorLogPage, OperatorLogQuery, SpreadHistory, SpreadHistoryOwner, SpreadHistoryQuery,
+    SpreadHistorySample, Subscription,
 };
 use arb_engine_core::{
     AccountRuntimeSystem, EpisodeProjector, OperatorLogEmitter, RuntimeHedgingStore, StableFxStore,
 };
 use arb_ports::{
-    AccountRuntimePorts, AppendOutcome, FillAuditTrail, LedgerReplayQuery,
-    NotificationDeliveryPort, OrderAuditTrail, OwnedOrderRecord, PersistenceError, PersistencePort,
-    RateHistoryKind, RestartRecovery,
+    AccountRuntimePorts, AppendOutcome, FillAuditTrail, LedgerReplayQuery, OrderAuditTrail,
+    OwnedOrderRecord, PersistenceError, PersistencePort, RateHistoryKind, RestartRecovery,
     account_repository::{RuntimeAccount, StoredRuntimeAccount},
     trading_reset::ResetStatus,
     venue_module::ExecutionPorts,
@@ -166,17 +164,6 @@ impl ControlMarketQuery for UnusedPorts {
         _: i64,
         _: i64,
     ) -> Result<Vec<HistoricalRatePoint>> {
-        unreachable!()
-    }
-}
-
-#[async_trait]
-impl NotificationDeliveryPort for UnusedPorts {
-    async fn deliver(
-        &self,
-        _: &NotificationConfig,
-        _: &[String],
-    ) -> Result<(), NotificationDeliveryError> {
         unreachable!()
     }
 }
@@ -400,29 +387,6 @@ impl EpisodeStatePort for UnusedPorts {
 }
 
 #[async_trait]
-impl NotificationStatePort for UnusedPorts {
-    async fn insert_notification(&self, _: Notification) -> Result<(), OperatorStateError> {
-        unreachable!()
-    }
-
-    async fn update_notification(&self, _: NotificationUpdate) -> Result<(), OperatorStateError> {
-        unreachable!()
-    }
-
-    async fn delete_notification(&self, _: &str) -> Result<(), OperatorStateError> {
-        unreachable!()
-    }
-
-    async fn load_notification(&self, _: &str) -> Result<Option<Notification>, OperatorStateError> {
-        unreachable!()
-    }
-
-    async fn list_notifications(&self) -> Result<Vec<Notification>, OperatorStateError> {
-        unreachable!()
-    }
-}
-
-#[async_trait]
 impl OperatorLogStatePort for UnusedPorts {
     async fn append_logs(&self, _: Vec<NewOperatorLogRecord>) -> Result<(), OperatorStateError> {
         unreachable!()
@@ -568,7 +532,6 @@ fn build_state(
     let runtime_hedgings = Arc::new(RuntimeHedgingStore::new());
     let exchange_events = Arc::new(ExchangeEventHub::new());
     let ledger = LedgerService::new(ports.clone());
-    let notification_service = Arc::new(NotificationService::new(ports.clone(), ports.clone()));
     let accounts = AccountRuntimeSystem::start(
         ports.clone(),
         ports.clone(),
@@ -606,7 +569,6 @@ fn build_state(
         subscriptions,
         account_mirror.clone(),
         account_execution.clone(),
-        notification_service.clone(),
         exchange_events.clone(),
         runtime_hedgings,
         Arc::new(StableFxStore::new()),
@@ -636,9 +598,7 @@ fn build_state(
         ledger,
         control_state,
         episode_state: ports.clone(),
-        notification_state: ports.clone(),
         operator_logs: ports.clone(),
-        notification_service,
         access_tokens,
         hedging_runtime,
         exchange_events,

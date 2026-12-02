@@ -17,7 +17,7 @@
 
 鏡像構建從 `package-lock.json` 的公共 npm registry 固定地址安裝 PWA 依賴，Rust release 的 Cargo 並行數在構建時按構建節點自動確定：取 CPU 核數與“可用內存（同時參考 cgroup 內存上限）÷ 2 GiB”中較小者，至少 1；2 GB 級節點仍爲單 job，專用的 16 核 / 64 GB 編譯服務器爲 16 job。需要固定時用構建參數 `CARGO_BUILD_JOBS=N` 覆蓋；默認值 `auto` 不變，計算結果不進入緩存鍵，切換構建機不會因此使 Rust 層失效。構建日誌的 `cargo jobs:` 行記錄實際取值。Dockerfile 使用 BuildKit cache mount 跨部署複用 npm、Cargo registry/git 與 release `target`，且前端產物不進入 Rust builder；因此純界面修改不會再觸發 Rust 編譯，Rust 源碼修改也會複用未變化的依賴產物。首次構建或構建緩存被清理後仍需完整編譯。這些 cache mount 保存在執行構建的那臺機器的 BuildKit 本地緩存裏，不隨代碼或鏡像遷移：換用新的構建服務器（如 Dokploy 的 Build Server）後第一次構建一定是冷構建，之後在同一臺構建服務器上纔會複用。
 
-插件運行時由獨立的 Deno 取件階段提供：Dockerfile 固定 stable `v2.9.8`、`Linux amd64／arm64` 各自的壓縮包 SHA-256，下載後先用 `sha256sum --check --strict` 驗證，再只把 `deno` 可執行文件放入最終鏡像的 `/usr/local/bin/deno`。插件構建階段複用 UI builder 依賴，將機會及進階機會編譯或組裝至 `/app/plugins/bundled/`，共用 SDK 放入 `/app/plugins/sdk/`。插件源碼及面板資產只進入插件構建階段，Rust release 輸入及緩存邊界維持原樣。需要更新 Deno 時，必須同時修改版本、固定目標和 SHA-256，並用同一歸檔重新生成本地測試工具 `.claude/tools/deno/deno`；該路徑只供本地測試，不會進入鏡像。
+插件運行時由獨立的 Deno 取件階段提供：Dockerfile 固定 stable `v2.9.8`、`Linux amd64／arm64` 各自的壓縮包 SHA-256，下載後先用 `sha256sum --check --strict` 驗證，再只把 `deno` 可執行文件放入最終鏡像的 `/usr/local/bin/deno`。插件構建階段複用 UI builder 依賴，將機會、進階機會及通知編譯或組裝至 `/app/plugins/bundled/`，共用 SDK 放入 `/app/plugins/sdk/`。插件源碼及面板資產只進入插件構建階段，Rust release 輸入及緩存邊界維持原樣。需要更新 Deno 時，必須同時修改版本、固定目標和 SHA-256，並用同一歸檔重新生成本地測試工具 `.claude/tools/deno/deno`；該路徑只供本地測試，不會進入鏡像。
 
 Rust builder 使用與倉庫工具鏈相同的 1.99.1。Rust 輸入僅複製 `Cargo.toml`、`Cargo.lock`、`apps/` 和 `crates/` 到 `/input`，構建時以 `rsync --checksum --no-times --delete` 同步至獨立的 `arbitern-cargo-workspace` 緩存 `/src`。內容未變的文件保留緩存中的修改時間，實際修改或回退的文件使用本次同步時間，刪除的源碼同步刪除；`/src/target/` 明確排除，繼續使用原有獨立 target 緩存。這樣遠端重新 checkout 不會僅因文件時間變化觸發所有本地 crate 重編譯。工作區與 target 掛載均使用 `sharing=locked`，同步、編譯及複製 `/out/arb-engine` 在同一個 `RUN` 中完成。`rsync` 只安裝在 Rust builder，不進入運行鏡像。
 
@@ -238,7 +238,7 @@ Swarm 沿原配置單副本 stop-first 更新完成；服務健康，6 個賬戶
 
 ### 內置機會與進階機會
 
-基礎鏡像包含兩個 Deno 套件，控制資料目錄第一次啓動時會預裝並啓用兩者，授予其宣告的 Core 目錄及行情讀取權限。操作者可在「系統設定 → 插件」管理套件及授權。機會榜地址通過插件設定與精確主機和端口授權配置，操作見[插件運行時](plugin-runtime.md#內置套件操作)。
+基礎鏡像包含三個 Deno 套件。控制資料目錄第一次啓動時會預裝並啓用機會、進階機會和通知，授予其宣告的 Core 權限。操作者可在「系統設定 → 插件」管理套件、授權、外部來源與通知渠道。機會榜地址通過插件設定與精確主機和端口授權配置，操作見[插件運行時](plugin-runtime.md#內置套件操作)。
 
 ### 具名部署身份
 
@@ -247,8 +247,8 @@ Swarm 沿原配置單副本 stop-first 更新完成；服務健康，6 個賬戶
 ```json
 [
   {
-    "name": "notifications",
-    "secretFile": "/run/secrets/notifications_bearer",
+    "name": "external-events",
+    "secretFile": "/run/secrets/external_events_bearer",
     "scopes": ["read:events", "read:cards"],
     "grants": {
       "cardIds": ["example-card"],
@@ -262,81 +262,6 @@ Swarm 沿原配置單副本 stop-first 更新完成；服務健康，6 個賬戶
 
 未設清單環境變量時，Core 可以在沒有任何部署祕密文件的情況下啓動。顯式配置的清單或其中的祕密文件若缺失、無效，或身份名稱／bearer 重複，Core 啓動失敗。更新授權、輪換或撤銷後重啓 Core，並在輪換時同步更新對應插件的文件。
 
-### 通知插件（P4b，可選）
+### 內置通知
 
-通知服務不在基礎 `docker-compose.yml` 中；它由 `docker-compose.notifications.yml` 額外啓用，因此 Core-only 和機會插件部署不受影響。覆蓋文件會把 Core 的面板清單換成 `plugins/notifications/registry.json`，並把同一份具名身份清單以唯讀方式掛入 Core 和通知容器。
-
-先準備通知身份的 bearer 和操作員祕密文件。文件內容不寫入倉庫；bearer 使用與其他部署身份相同的 `arbitern_` 加無填充 Base64URL 格式，操作員文件由通知服務讀取且不會放入面板或狀態響應：
-
-```sh
-(umask 077; set -C; printf 'arbitern_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > notifications.key)
-(umask 077; set -C; openssl rand -hex 32 > notifications.operator.key)
-sudo chown 10001:10001 notifications.key notifications.operator.key
-docker compose -f docker-compose.yml -f docker-compose.notifications.yml config
-docker compose -f docker-compose.yml -f docker-compose.notifications.yml build notifications
-docker compose -f docker-compose.yml -f docker-compose.notifications.yml up -d arbitern notifications
-```
-
-默認清單中的 `notifications` 身份使用 `read:events`、`read:cards`，並帶有僅供啓動驗證的 `example-card` grants；部署前必須按實際卡片 ID 和完整品種鍵編輯 `plugins/notifications/deployment-identities.json`，再重啓 Core 和通知服務。可用 `ARBITERN_DEPLOYMENT_IDENTITIES_SOURCE` 指向不在倉庫內的同格式清單；可用 `NOTIFICATIONS_BEARER_SOURCE` 和 `NOTIFICATIONS_OPERATOR_SECRET_SOURCE` 指向相應文件。兩個服務均以 UID 10001 讀取祕密，更新權限或輪換 bearer 後必須同步重啓。
-
-清單中的每個 `secretFile` 都必須在兩個容器內可讀。默認單身份使用 Compose secret `/run/secrets/notifications_bearer`；每條連線最多 64 個主體，每個 bearer 最多兩條連線。增加 `notifications-*` 分片時，把分片 bearer 放在宿主機受限目錄，令每項改用該目錄在容器內的絕對路徑，並在兩個服務各增加同一個唯讀目錄掛載。例如：
-
-```yaml
-services:
-  arbitern:
-    volumes:
-      - type: bind
-        source: ${NOTIFICATIONS_SECRET_DIR}
-        target: /run/notifications-secrets
-        read_only: true
-        bind:
-          create_host_path: false
-  notifications:
-    volumes:
-      - type: bind
-        source: ${NOTIFICATIONS_SECRET_DIR}
-        target: /run/notifications-secrets
-        read_only: true
-        bind:
-          create_host_path: false
-```
-
-分片清單可將 `secretFile` 寫成 `/run/notifications-secrets/notifications-2.key` 等絕對路徑；不要把該目錄、bearer 或含實際 grants 的私有清單提交到倉庫。這個掛載只在確實使用分片時加入，默認 Compose 仍使用單個 Compose secret。
-
-通知容器使用自帶 supervisor 監督 `/healthz`，並在 worker 退出或失去響應時按有界退避重啓。通知鏡像通過 `ARB_SUPERVISOR_EXECUTABLE` 和 JSON 字符串 `ARB_SUPERVISOR_ARGS` 選擇 Rust worker。其固定版本鏡像、`notifications-data` 命名卷和插件面板可單獨升級或回滾；基礎鏡像內的兩個 Deno 插件獨立管理。面板預設入口為 `http://localhost:8789/`，只以無憑據請求同源 `/status`，響應只展示 `mode` 和每個串流的 `subjects`、`state`、`gaps`。由於工作臺 iframe 使用 opaque origin，`/status` 返回 `Access-Control-Allow-Origin: null`；面板以腳本自身 URL 明確解析 `/status`，不保存 bearer、操作員祕密或渠道內容。
-
-通知鏡像使用 BuildKit，Rust 階段以單一 Cargo job 構建，透過固定 cache mount 複用依賴與編譯產物。靜態面板只在最終階段複製。重複構建可檢查 Rust 產物層命中緩存。
-
-未設 `NOTIFICATIONS_TEST_DESTINATIONS_FILE` 時，服務採用 `log-only` 模式，不向外部渠道投遞；僅在該環境變量指向包含通知配置數組的受限文件時才啓用測試目的地。該文件使用通知服務的 `NotificationConfig` JSON 形狀，不能把祕密直接放入 Compose、清單、面板或日誌。跨主機部署時，將合併清單通過 `ARBITERN_PLUGIN_REGISTRY_FILE` 指向瀏覽器可達的 HTTPS 面板地址，並由外部反向代理保護服務入口。
-
-測試目的地文件也必須從容器內的唯讀路徑讀取。可在本地額外的 Compose 覆蓋中加入以下服務片段（源文件放在倉庫外），再把環境變量設爲容器路徑：
-
-```yaml
-services:
-  notifications:
-    volumes:
-      - type: bind
-        source: ${NOTIFICATIONS_TEST_DESTINATIONS_SOURCE}
-        target: /app/config/test-destinations.json
-        read_only: true
-        bind:
-          create_host_path: false
-    environment:
-      NOTIFICATIONS_TEST_DESTINATIONS_FILE: /app/config/test-destinations.json
-```
-
-未載入這個額外覆蓋時不要設置 `NOTIFICATIONS_TEST_DESTINATIONS_FILE`；Compose 基礎通知覆蓋會保持該變量未設，服務因此維持 `log-only`。
-
-渠道 CRUD 和測試接口與無憑據的 `/status` 分開，所有 `/channels` 路由都要求 `Authorization: Bearer <operator-secret>`：
-
-| 方法與路徑 | 請求形狀 | 說明 |
-|---|---|---|
-| `GET /channels` | — | 返回不含渠道密鑰的已保存渠道 |
-| `POST /channels` | `{alias,cooldown,config}` | 新增渠道；成功返回 `201` 和脫敏視圖 |
-| `PATCH /channels/{id}` | `{alias,cooldown,disabled}` | 更新別名、冷卻毫秒數或停用狀態 |
-| `DELETE /channels/{id}` | — | 刪除已保存渠道 |
-| `POST /channels/test` | `{kind:"saved",id}` 或 `{kind:"config",config}` | 投遞一次測試消息 |
-
-`config` 必須使用現有 `NotificationConfig` 的精確 JSON：`channel` 使用 snake_case，變體字段使用 camelCase。操作員接口只接受有效配置，測試目的地還必須命中 `NOTIFICATIONS_TEST_DESTINATIONS_FILE` 的完整配置 allowlist；未配置 allowlist 時只記錄 `log-only` 結果，不會向外部渠道發送。渠道服務禁用 HTTP redirect，避免配置 URL 被轉向未預期的地址。
-
-游標和事件 ID 在插件卷的 `events.sqlite3` 中持久化。外部 HTTP 已完成而游標／ID 事務尚未提交時若進程崩潰，重連可能重複投遞；渠道端故障或回放缺口也可能使事件未投遞。Core 重啓或回放超出窗口時，缺口會持久顯示並嘗試重新讀取已授權卡片的當前狀態；一次性事件（例如已經消失的狀態轉換）可能無法補回，面板應保留 `resync_required` 或 `gaps` 提示直到恢復。
+通知隨同一鏡像預裝，首次啓動即啓用，渠道預設為空。操作者在工作臺配置渠道和精確授權，再用通知面板測試。本機和容器使用同一設定及每插件 SQLite；備份控制資料卷時同時保護敏感設定。見[通知設定](plugin-runtime.md#通知設定)。

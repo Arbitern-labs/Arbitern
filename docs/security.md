@@ -21,7 +21,7 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 - [賬戶憑據與能力庫](/apps/arb-engine/src/account_store.rs)：schema v3 分離交易所 `exchange_account_id` 與全局唯一用戶 `alias`，持久化上一次成功發現的產品能力和賬戶模式，並以邏輯記錄 ID、Venue 和交易所 UID 作爲 AES-256-GCM AAD；Kraken 密文包含 Spot/Futures 兩組 Key/Secret，Aster 只保存 EVM 私鑰。v1/v2 記錄原子升級後標記爲待身份重發現，早期缺少身份標誌的 v3 記錄按待重發現兼容讀取並原子補寫，Gate CrossEx 同憑據舊記錄併入 Gate 邏輯賬戶；遷移後與已有 arbitern `(exchange account ID, Venue)` 主鍵碰撞的舊記錄不會啓動重複賬戶運行時。Unix 目錄/文件權限分別爲 `0700`/`0600`，臨時文件落盤後原子替換。
 - [賬戶運行時](/apps/arb-engine/src/account_runtime.rs)：向 API 暴露逐市場階段、計數、成功時間與狀態說明；已知錯誤映射爲固定診斷，其他 Adapter 錯誤去控制字符並截斷到 180 字符。Adapter 錯誤類型不得包含 header、簽名、憑據或完整私有載荷，祕密只保留在服務端 Adapter 實例。
 - [SQLite 賬本](/crates/adapters/sqlite/src/lib.rs)：由事實/控制/Operator 狀態 Port 注入，默認路徑爲控制目錄下 `ledger.sqlite3`；會話和訪問令牌只存 SHA-256 摘要，但通知 `config_json` 包含 webhook、Bark push URL 或 Telegram bot token/chat id 的明文 JSON，因此數據庫、WAL、SHM 與備份必須作爲同一高敏感數據集保護。
-- [通知 HTTP Adapter](/crates/adapters/notification/src/lib.rs)：只接收通過領域校驗的 Lark/Bark/Telegram 配置，統一使用 TLS 與 10 秒客戶端超時；錯誤不回顯請求憑據，但服務商拒絕時會記錄最多 200 字符的響應預覽，因此日誌仍按敏感數據保護。
+- 通知 URL 與 Telegram chat ID 只經敏感插件設定寫入。控制 API 和通知面板省略敏感值以及服務商響應。Deno 網絡只批准精確渠道地址及插件用 Core loopback，HTTP 重新導向停用。見[通知設定](plugin-runtime.md#通知設定)。
 
 ## 訪問令牌
 

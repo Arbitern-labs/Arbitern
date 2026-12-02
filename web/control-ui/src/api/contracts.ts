@@ -220,7 +220,6 @@ export interface SettingsSummary {
   strategies: number;
   statistics: number;
   accounts: number;
-  notifications: number;
   tokens: number;
 }
 
@@ -237,34 +236,6 @@ export interface CardGlobalRiskResponse {
   settings: CardGlobalRiskSettings;
   configured: boolean;
   held_cost: DecimalString;
-}
-
-export type NotificationChannel = "lark" | "bark" | "telegram";
-export type BarkLevel = "active" | "timeSensitive" | "critical" | "passive";
-
-export type NotificationConfig =
-  | { channel: "lark"; webhookUrl: string }
-  | {
-      channel: "bark";
-      pushUrl: string;
-      level: BarkLevel;
-      sound: string;
-      call: boolean;
-      volume: number;
-    }
-  | {
-      channel: "telegram";
-      botToken: string;
-      chatId: string;
-      disableNotification: boolean;
-    };
-
-export interface NotificationView {
-  id: string;
-  channel: NotificationChannel;
-  alias: string;
-  disabled: boolean;
-  cooldown: number;
 }
 
 /** Installed plugin metadata exposed by the protected control API. Secrets are
@@ -320,22 +291,6 @@ export type PluginRegistryEntry = {
   capabilities: string[];
   runtime: true;
 } | { id: string; runtime: true; active: false };
-
-export interface CreateNotificationRequest {
-  alias: string;
-  cooldown: number;
-  config: NotificationConfig;
-}
-
-export interface UpdateNotificationRequest {
-  alias: string;
-  disabled: boolean;
-  cooldown: number;
-}
-
-export type TestNotificationRequest = {
-  target: { kind: "config"; config: NotificationConfig } | { kind: "saved"; id: string };
-};
 
 export interface AccessTokenView {
   id: string;

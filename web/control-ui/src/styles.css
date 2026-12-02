@@ -4214,25 +4214,6 @@ body.is-resizing-lanes .lane-resizer::after {
   font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
 }
 
-.browser-notification-permission {
-  display: grid;
-  gap: 8px;
-  padding: 2px 0 14px;
-  border-bottom: 1px solid var(--line);
-}
-
-.browser-notification-permission > p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.55;
-}
-
-.browser-notification-permission > button {
-  width: 100%;
-  min-height: 32px;
-}
-
 .totp-settings {
   display: grid;
   gap: 12px;

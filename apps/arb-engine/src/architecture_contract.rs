@@ -218,7 +218,6 @@ mod tests {
         KrakenFuturesAccountAdapter, KrakenFuturesOrderAdapter, KrakenSpotAccountAdapter,
         KrakenSpotOrderAdapter,
     };
-    use adapter_notification::NotificationHttpAdapter;
     use adapter_okx::{
         OkxCrossMarginAccountAdapter, OkxCrossMarginOrderAdapter, OkxSpotAccountAdapter,
         OkxSpotOrderAdapter, OkxSwapAccountAdapter, OkxSwapOrderAdapter,
@@ -228,13 +227,13 @@ mod tests {
     use arb_engine_core::AccountRuntimeManager;
     use arb_engine_core::{
         AccessTokenService, AccountSupervisor, EpisodeProjector, EpisodeReconciler, EpisodeSettler,
-        HISTORICAL_RATE_SERIES_LIMIT, KLINE_SERIES_LIMIT, LedgerService, NotificationService,
+        HISTORICAL_RATE_SERIES_LIMIT, KLINE_SERIES_LIMIT, LedgerService,
     };
     use arb_ports::{
         AccessTokenStatePort, AccountCapabilityPort, AccountEventStreamPort, AccountSnapshotPort,
         ControlStatePort, EpisodeStatePort, ExecutionHistoryPort, ExecutionHistoryResolverPort,
-        MarginAccountPort, NotificationDeliveryPort, NotificationStatePort, OperatorLogStatePort,
-        OrderExecutionPort, OrderRecoveryPort, PairCatalogStatePort, PersistencePort,
+        MarginAccountPort, OperatorLogStatePort, OrderExecutionPort, OrderRecoveryPort,
+        PairCatalogStatePort, PersistencePort,
     };
     use serde::Deserialize;
     use std::collections::HashSet;
@@ -471,25 +470,17 @@ mod tests {
     }
     fn assert_local_control_adapter_contracts() {
         fn assert_control_state_adapter<T: ControlStatePort>() {}
-        fn assert_notification_state_adapter<T: NotificationStatePort>() {}
         fn assert_access_token_state_adapter<T: AccessTokenStatePort>() {}
         fn assert_operator_log_state_adapter<T: OperatorLogStatePort>() {}
-        fn assert_notification_delivery_adapter<T: NotificationDeliveryPort>() {}
         fn assert_object_safe<T: ?Sized>() {}
 
         assert_control_state_adapter::<SqlitePersistenceAdapter>();
-        assert_notification_state_adapter::<SqlitePersistenceAdapter>();
         assert_access_token_state_adapter::<SqlitePersistenceAdapter>();
         assert_operator_log_state_adapter::<SqlitePersistenceAdapter>();
-        assert_notification_delivery_adapter::<NotificationHttpAdapter>();
         assert_object_safe::<dyn ControlStatePort>();
-        assert_object_safe::<dyn NotificationStatePort>();
         assert_object_safe::<dyn AccessTokenStatePort>();
         assert_object_safe::<dyn OperatorLogStatePort>();
-        let _service_types = (
-            std::any::TypeId::of::<NotificationService>(),
-            std::any::TypeId::of::<AccessTokenService>(),
-        );
+        let _service_types = std::any::TypeId::of::<AccessTokenService>();
     }
     fn assert_account_event_stream_implementations() {
         fn assert_port<T: AccountEventStreamPort>() {}

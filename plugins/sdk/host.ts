@@ -36,6 +36,7 @@ interface StartFrame extends InputFrame {
   baseUrl: string;
   bearer: string;
   settings?: JsonObject;
+  approval?: JsonObject;
 }
 
 const pendingConsoleLogs: Array<{ level: LogLevel; event: string }> = [];
@@ -108,6 +109,7 @@ export async function run(plugin: Plugin): Promise<void> {
   const context: PluginContext = Object.freeze({
     core: new CoreClient(start.baseUrl, start.bearer),
     settings,
+    approval: freezeSettings(start.approval ?? {}),
     storage,
     db: database.client,
     log: logger,
@@ -242,7 +244,8 @@ function isStartFrame(value: unknown): value is StartFrame {
     && value.type === "start"
     && typeof value.baseUrl === "string"
     && typeof value.bearer === "string"
-    && (value.settings === undefined || isJsonObject(value.settings));
+    && (value.settings === undefined || isJsonObject(value.settings))
+    && (value.approval === undefined || isJsonObject(value.approval));
 }
 
 function isObject(value: unknown): value is InputFrame {

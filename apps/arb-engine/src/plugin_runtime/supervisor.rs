@@ -233,6 +233,7 @@ impl Worker {
             let boot = json!({
                 "type": "start", "baseUrl": config.base_url, "bearer": bearer.token,
                 "settings": self.installed.settings,
+                "approval": super::permissions_view(&self.installed.approval),
             });
             tokio::select! {
                 () = self.stop.cancelled() => Ok(()),

@@ -1,7 +1,7 @@
-//! 运维日志、通知渠道和访问令牌的控制面领域记录与查询值对象。
+//! 运维日志和访问令牌的控制面领域记录与查询值对象。
 //!
-//! 本模块接收已脱敏的配置、记录、分页游标和更新时间，输出可序列化的状态投影；日志采集、外部
-//! 通知投递、冷却调度、令牌明文签发/哈希和持久化实现不属于本模块。
+//! 本模块接收已脱敏的记录、分页游标和更新时间，输出可序列化的状态投影；日志采集、令牌明文
+//! 签发/哈希和持久化实现不属于本模块。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -147,164 +147,6 @@ pub struct OperatorLogPage {
     pub cursor: Option<OperatorLogCursor>,
 }
 
-pub const BARK_SOUNDS: [&str; 32] = [
-    "alarm",
-    "anticipate",
-    "bell",
-    "birdsong",
-    "bloom",
-    "calypso",
-    "chime",
-    "choo",
-    "descent",
-    "electronic",
-    "fanfare",
-    "glass",
-    "gotosleep",
-    "healthnotification",
-    "horn",
-    "ladder",
-    "mailsent",
-    "minuet",
-    "multiwayinvitation",
-    "newmail",
-    "newsflash",
-    "noir",
-    "paymentsuccess",
-    "shake",
-    "sherwoodforest",
-    "silence",
-    "spell",
-    "suspense",
-    "telegraph",
-    "tiptoes",
-    "typewriters",
-    "update",
-];
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NotificationChannel {
-    Lark,
-    Bark,
-    Telegram,
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BarkLevel {
-    Active,
-    TimeSensitive,
-    Critical,
-    Passive,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(
-    tag = "channel",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum NotificationConfig {
-    Lark {
-        webhook_url: String,
-    },
-    Bark {
-        push_url: String,
-        level: BarkLevel,
-        sound: String,
-        call: bool,
-        volume: u8,
-    },
-    Telegram {
-        bot_token: String,
-        chat_id: String,
-        disable_notification: bool,
-    },
-}
-
-impl NotificationConfig {
-    #[must_use]
-    pub const fn channel(&self) -> NotificationChannel {
-        match self {
-            Self::Lark { .. } => NotificationChannel::Lark,
-            Self::Bark { .. } => NotificationChannel::Bark,
-            Self::Telegram { .. } => NotificationChannel::Telegram,
-        }
-    }
-
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
-        match self {
-            Self::Lark { webhook_url } => valid_url(webhook_url, true),
-            Self::Bark {
-                push_url,
-                sound,
-                volume,
-                ..
-            } => {
-                valid_url(push_url, false) && BARK_SOUNDS.contains(&sound.as_str()) && *volume <= 10
-            }
-            Self::Telegram {
-                bot_token, chat_id, ..
-            } => valid_telegram_token(bot_token) && valid_telegram_chat(chat_id),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
-pub struct Notification {
-    pub id: String,
-    pub alias: String,
-    pub config: NotificationConfig,
-    pub cooldown_ms: u64,
-    pub disabled: bool,
-}
-
-impl Notification {
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
-        valid_id(&self.id) && valid_alias(&self.alias) && self.config.is_valid()
-    }
-
-    #[must_use]
-    pub fn public_view(&self) -> NotificationView {
-        NotificationView {
-            id: self.id.clone(),
-            channel: self.config.channel(),
-            alias: self.alias.clone(),
-            cooldown_ms: self.cooldown_ms,
-            disabled: self.disabled,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
-pub struct NotificationView {
-    pub id: String,
-    pub channel: NotificationChannel,
-    pub alias: String,
-    #[serde(rename = "cooldown")]
-    pub cooldown_ms: u64,
-    pub disabled: bool,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
-pub struct NotificationUpdate {
-    pub id: String,
-    pub alias: String,
-    #[serde(rename = "cooldown")]
-    pub cooldown_ms: u64,
-    pub disabled: bool,
-}
-
-impl NotificationUpdate {
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
-        valid_id(&self.id) && valid_alias(&self.alias)
-    }
-}
-
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Deserialize, Serialize)]
 pub enum AccessTokenScope {
     #[serde(rename = "read:catalog")]
@@ -422,40 +264,6 @@ pub struct AccessTokenView {
     pub last_used_at: Option<i64>,
 }
 
-fn valid_url(value: &str, https_only: bool) -> bool {
-    !value.is_empty()
-        && !value.chars().any(char::is_whitespace)
-        && (value.starts_with("https://") || (!https_only && value.starts_with("http://")))
-}
-
-fn valid_telegram_token(value: &str) -> bool {
-    let Some((id, secret)) = value.split_once(':') else {
-        return false;
-    };
-    !id.is_empty()
-        && id.bytes().all(|byte| byte.is_ascii_digit())
-        && (30..=64).contains(&secret.len())
-        && secret
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
-fn valid_telegram_chat(value: &str) -> bool {
-    if let Some(channel) = value.strip_prefix('@') {
-        return !channel.is_empty()
-            && channel
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
-    }
-    value
-        .strip_prefix('-')
-        .unwrap_or(value)
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        && !value.is_empty()
-        && value != "-"
-}
-
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -477,63 +285,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn notification_configs_match_arbitern_channel_validation() {
-        assert!(
-            NotificationConfig::Lark {
-                webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/demo".into(),
-            }
-            .is_valid()
-        );
-        assert!(
-            !NotificationConfig::Lark {
-                webhook_url: "http://example.test/hook".into(),
-            }
-            .is_valid()
-        );
-        assert!(
-            !NotificationConfig::Lark {
-                webhook_url: " https://example.test/hook".into(),
-            }
-            .is_valid()
-        );
-        assert!(
-            NotificationConfig::Bark {
-                push_url: "https://api.day.app/device-key".into(),
-                level: BarkLevel::TimeSensitive,
-                sound: "minuet".into(),
-                call: false,
-                volume: 5,
-            }
-            .is_valid()
-        );
-        assert!(
-            NotificationConfig::Telegram {
-                bot_token: format!("123456:{}", "a".repeat(30)),
-                chat_id: "-1001234567890".into(),
-                disable_notification: false,
-            }
-            .is_valid()
-        );
-    }
-
-    #[test]
-    fn public_views_never_expose_notification_or_token_secrets() {
-        let notification = Notification {
-            id: "notification-1".into(),
-            alias: "值班".into(),
-            config: NotificationConfig::Telegram {
-                bot_token: format!("123456:{}", "a".repeat(30)),
-                chat_id: "@ops".into(),
-                disable_notification: true,
-            },
-            cooldown_ms: 60_000,
-            disabled: false,
-        };
-        assert_eq!(
-            notification.public_view().channel,
-            NotificationChannel::Telegram
-        );
-
+    fn public_views_never_expose_token_secrets() {
         let token = AccessTokenRecord {
             id: "token-1".into(),
             alias: "agent".into(),
@@ -590,20 +342,6 @@ mod tests {
 
     #[test]
     fn operator_wire_shape_matches_arbitern_0_0_80() {
-        let config = NotificationConfig::Telegram {
-            bot_token: format!("123456:{}", "a".repeat(30)),
-            chat_id: "@ops".into(),
-            disable_notification: true,
-        };
-        assert_eq!(
-            serde_json::to_value(config).unwrap(),
-            serde_json::json!({
-                "channel": "telegram",
-                "botToken": format!("123456:{}", "a".repeat(30)),
-                "chatId": "@ops",
-                "disableNotification": true
-            })
-        );
         let view = AccessTokenRecord {
             id: "token-1".into(),
             alias: "agent".into(),

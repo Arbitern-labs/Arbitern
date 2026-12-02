@@ -1,4 +1,4 @@
-//! 使用 `SQLite` 实现不可变事实账本及控制、Episode、币对目录、通知、日志和访问令牌等持久化端口。
+//! 使用 `SQLite` 实现不可变事实账本及控制、Episode、币对目录、日志和访问令牌等持久化端口。
 //! 输入是数据库无关的领域读写请求，输出持久记录与查询投影；业务策略、交易所协议和运行时调度不在本模块。
 
 mod access_token;
@@ -6,7 +6,6 @@ mod card_commands;
 mod control;
 mod episode;
 mod ledger;
-mod notification;
 mod operator_log;
 mod pair_catalog;
 pub mod plugin_database;
@@ -23,20 +22,20 @@ use arb_domain::{
     EpisodeLeg, EpisodePage, EpisodeQuery, EpisodeStatus, ForcedHedgingReduction, Hedging,
     HedgingCursor, HedgingExecutionSettings, HedgingLeg, HedgingPage, HedgingQuery, HedgingRecord,
     HedgingStatus, HedgingTargetUpdate, HedgingUpdate, LedgerEvent, LedgerFact, LedgerFactKind,
-    MANUAL_STRATEGY_ID, MetricDefinition, NewOperatorLogRecord, Notification, NotificationConfig,
-    NotificationUpdate, OperatorLogCursor, OperatorLogLevel, OperatorLogPage, OperatorLogQuery,
-    OperatorLogRecord, PairCatalogEntry, PairDefinition, PairMarketKind, PersistedPairTarget,
-    SPREAD_THRESHOLD_POSITION_STRATEGY_ID, StoredHedging, StrategyDefinition, StrategyListItem,
-    StrategyPage, StrategyQuery, StrategySource, ThresholdDefinition, TradeFill, builtin_metrics,
-    builtin_strategies, builtin_thresholds, is_builtin_metric, is_builtin_threshold,
+    MANUAL_STRATEGY_ID, MetricDefinition, NewOperatorLogRecord, OperatorLogCursor,
+    OperatorLogLevel, OperatorLogPage, OperatorLogQuery, OperatorLogRecord, PairCatalogEntry,
+    PairDefinition, PairMarketKind, PersistedPairTarget, SPREAD_THRESHOLD_POSITION_STRATEGY_ID,
+    StoredHedging, StrategyDefinition, StrategyListItem, StrategyPage, StrategyQuery,
+    StrategySource, ThresholdDefinition, TradeFill, builtin_metrics, builtin_strategies,
+    builtin_thresholds, is_builtin_metric, is_builtin_threshold,
     preserves_builtin_strategy_structure,
 };
 use arb_ports::{
     AccessTokenStatePort, AppendOutcome, ControlStateError, ControlStatePort, DuplicateReason,
-    EpisodeStateError, EpisodeStatePort, FillAuditTrail, LedgerReplayQuery, NotificationStatePort,
-    OperatorLogStatePort, OperatorStateError, OrderAuditTrail, OwnedOrderRecord,
-    PairCatalogStateError, PairCatalogStatePort, PersistedLedgerEvent, PersistenceError,
-    PersistencePort, RecoveredOrder, RestartRecovery,
+    EpisodeStateError, EpisodeStatePort, FillAuditTrail, LedgerReplayQuery, OperatorLogStatePort,
+    OperatorStateError, OrderAuditTrail, OwnedOrderRecord, PairCatalogStateError,
+    PairCatalogStatePort, PersistedLedgerEvent, PersistenceError, PersistencePort, RecoveredOrder,
+    RestartRecovery,
 };
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, params, params_from_iter, types::Value,
@@ -458,48 +457,6 @@ fn decode_operator_log_row(
         Err(OperatorStateError::CorruptData(
             "persisted log row is invalid".into(),
         ))
-    }
-}
-
-type NotificationRow = (String, String, String, i64, bool);
-
-fn read_notification_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NotificationRow> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-    ))
-}
-
-fn decode_notification_row(
-    (id, alias, config, cooldown_ms, disabled): NotificationRow,
-) -> Result<Notification, OperatorStateError> {
-    let cooldown_ms = u64::try_from(cooldown_ms)
-        .map_err(|_| OperatorStateError::CorruptData("notification cooldown is negative".into()))?;
-    let notification = Notification {
-        id,
-        alias,
-        config: serde_json::from_str::<NotificationConfig>(&config).map_err(|error| {
-            OperatorStateError::CorruptData(format!("invalid notification config: {error}"))
-        })?,
-        cooldown_ms,
-        disabled,
-    };
-    validate_persisted_notification(notification)
-}
-
-fn validate_persisted_notification(
-    notification: Notification,
-) -> Result<Notification, OperatorStateError> {
-    if notification.is_valid() {
-        Ok(notification)
-    } else {
-        Err(OperatorStateError::CorruptData(format!(
-            "notification {} is invalid",
-            notification.id
-        )))
     }
 }
 
@@ -2394,12 +2351,12 @@ mod tests {
         EpisodeLeg, EpisodeStatus, ExchangeAcknowledgementFact, FeeFact, ForcedHedgingReduction,
         Hedging, HedgingExecutionSettings, HedgingLeg, HedgingNotionalExecutionSettings,
         HedgingRecord, HedgingStatus, HedgingTargetUpdate, HedgingUpdate, HistoryWindow,
-        InterestFact, LedgerFact, LiquidityRole, MANUAL_STRATEGY_ID, MarketType, Notification,
-        NotificationConfig, NotificationUpdate, OrderAcknowledgement, OrderIntentFact,
-        OrderOwnership, OrderSide, OrderStateFact, OrderStatus, PairDefinitionKind,
-        PairDefinitionLeg, PairMarketKind, PairTargetDirection, PersistedPairTarget, PositionKey,
-        PositionLadder, PositionLadderStep, PositionSide, SPREAD_THRESHOLD_POSITION_STRATEGY_ID,
-        StoredHedging, SubmitOrder, TimeInForce, TradeFill, Venue, manual_strategy,
+        InterestFact, LedgerFact, LiquidityRole, MANUAL_STRATEGY_ID, MarketType,
+        OrderAcknowledgement, OrderIntentFact, OrderOwnership, OrderSide, OrderStateFact,
+        OrderStatus, PairDefinitionKind, PairDefinitionLeg, PairMarketKind, PairTargetDirection,
+        PersistedPairTarget, PositionKey, PositionLadder, PositionLadderStep, PositionSide,
+        SPREAD_THRESHOLD_POSITION_STRATEGY_ID, StoredHedging, SubmitOrder, TimeInForce, TradeFill,
+        Venue, manual_strategy,
     };
     use arb_ports::DuplicateReason;
     use rust_decimal::Decimal;
@@ -3720,19 +3677,6 @@ mod tests {
             .upsert_pair_catalog(vec![catalog_entry.clone()], 100)
             .await
             .unwrap();
-        let notification = Notification {
-            id: "reset-notification".into(),
-            alias: "reset notification".into(),
-            config: NotificationConfig::Lark {
-                webhook_url: "https://example.invalid/reset".into(),
-            },
-            cooldown_ms: 1_000,
-            disabled: false,
-        };
-        adapter
-            .insert_notification(notification.clone())
-            .await
-            .unwrap();
         let token = AccessTokenRecord {
             id: "reset-token".into(),
             alias: "reset token".into(),
@@ -3823,10 +3767,6 @@ mod tests {
         assert_eq!(
             adapter.load_pair_catalog().await.unwrap(),
             vec![catalog_entry]
-        );
-        assert_eq!(
-            adapter.load_notification(&notification.id).await.unwrap(),
-            Some(notification)
         );
         assert_eq!(adapter.list_access_tokens().await.unwrap(), vec![token]);
 
@@ -5763,51 +5703,6 @@ mod tests {
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].event.event_id, "second");
         assert_eq!(recent[1].event.event_id, "first");
-    }
-
-    #[tokio::test]
-    async fn notification_update_preserves_secret_config_and_alias_is_unique() {
-        let database = TestDatabase::new();
-        let adapter = database.adapter();
-        let notification = Notification {
-            id: "notification-one".into(),
-            alias: "值班".into(),
-            config: NotificationConfig::Lark {
-                webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/demo".into(),
-            },
-            cooldown_ms: 60_000,
-            disabled: false,
-        };
-        adapter
-            .insert_notification(notification.clone())
-            .await
-            .unwrap();
-        adapter
-            .update_notification(NotificationUpdate {
-                id: notification.id.clone(),
-                alias: "夜班".into(),
-                cooldown_ms: 30_000,
-                disabled: true,
-            })
-            .await
-            .unwrap();
-
-        let updated = adapter
-            .load_notification(&notification.id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(updated.alias, "夜班");
-        assert_eq!(updated.config, notification.config);
-        assert!(updated.disabled);
-
-        let mut conflict = notification;
-        conflict.id = "notification-two".into();
-        conflict.alias = "夜班".into();
-        assert!(matches!(
-            adapter.insert_notification(conflict).await,
-            Err(OperatorStateError::Conflict(_))
-        ));
     }
 
     #[tokio::test]

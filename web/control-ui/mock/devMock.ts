@@ -194,7 +194,7 @@ const records: Json[] = [
   { id: "r3", kind: "funding", summary: "ETH 资金费 · Binance 合约 +1.56 USDT", occurred_at: new Date(Date.now() - 3_600_000).toISOString() },
   { id: "r4", kind: "system", summary: "ETH 策略执行错误：OKX 拒单 51008", occurred_at: new Date(Date.now() - 600_000).toISOString() },
 ];
-const settings = { indicators: 0, thresholds: 0, strategies: STRATEGIES.length, statistics: 0, accounts: ACCOUNTS.length, notifications: 0, tokens: 0 };
+const settings = { indicators: 0, thresholds: 0, strategies: STRATEGIES.length, statistics: 0, accounts: ACCOUNTS.length, tokens: 0 };
 /** 一个只看行情的自选组合（Aster 合约 ⇄ Gate 合约），/opportunity-metrics 按 HEDGING_CARD_METRICS 顺序给出两腿资金费。 */
 const WATCH = { id: "mock-watch-1", symbol: "PTB", direction: "long_a_short_b",
   a_leg: { instrument: "PTBUSDT", venue: "aster", market_type: "futures", size: "100" },

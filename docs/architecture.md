@@ -38,7 +38,7 @@ Apps 在控制面就緒後啓動獨立 supervisor。SQLite Adapter 透過插件�
 
 ## 通知插件
 
-`apps/notifications` 是獨立的程序裝配入口。它使用 Core v1 事件串流接收已判定的通知，透過既有通知 State 和 Delivery Ports 使用命名卷內的渠道設定及三渠道 HTTP Adapter。Core 和插件共用 `crates/notification-service` 的逐渠道冷卻、並行投遞和測試訊息，各自擁有獨立的狀態和生命週期。插件直接依賴共享服務、Domain、Ports 和所需 Adapters，Core Engine 及其應用裝配都在程序邊界另一側。事件的發佈沿用背景巡檢和執行鎖釋放後的邊界。
+內置 Deno 通知插件通過 `ctx.core.events` 消費 Core 已判定的事件，按獲批卡片與品種路由到各渠道。插件以自身 SQLite 保存游標、去重結果和回放缺口，按批准主機執行 HTTP 投遞。閾值、價格提醒及品種狀態判定留在 Engine，發佈仍沿用背景巡檢和執行鎖釋放後的邊界。
 
 ## Core 歷史查詢
 
@@ -79,7 +79,7 @@ Engine 的 `HedgingRuntime` 管理每張卡片的 Worker，訂閱兩腿行情 Wa
 
 舊雙腿 `Ready` 總 gate、Episode 放行、`single_round` 目標鎖存、固定目標/網格/Formula 自動交易和週期正常下單不屬於當前架構。正常雙腿執行 Future 返回後，在組合鎖內非阻塞投遞一次結果日誌，再結束評估並釋鎖。控制面讀取內存診斷與賬本事實。
 
-Apps 在策略和品種巡檢啓動前裝配進程內事件分發器。Engine 從既有卡片與品種判定產生類型化輸出，Tick 與修復於原組合鎖釋放後非阻塞送出。分發器分配游標並維護回放，控制 API 驗證 Bearer 權限、過濾主體和編碼 WebSocket 幀。既有通知服務繼續消費原判定。見 [Core v1 事件流](./core-api-v1.md)。
+Apps 在策略和品種巡檢啓動前裝配進程內事件分發器。Engine 從既有卡片與品種判定產生類型化輸出，Tick 與修復於原組合鎖釋放後非阻塞送出。分發器分配游標並維護回放，控制 API 驗證 Bearer 權限、過濾主體和編碼 WebSocket 幀。內置通知插件消費獲批提醒事件。見 [Core v1 事件流](./core-api-v1.md)。
 
 ## 賬戶、修復和卡片
 

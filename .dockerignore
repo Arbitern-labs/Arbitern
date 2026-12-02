@@ -30,7 +30,8 @@ plugins/xsec/*
 !plugins/xsec/panel/**
 !plugins/notifications/
 plugins/notifications/*
-!plugins/notifications/supervisor.mjs
+!plugins/notifications/plugin.json
+!plugins/notifications/*.ts
 !plugins/notifications/panel/
 !plugins/notifications/panel/**
 **/*.md

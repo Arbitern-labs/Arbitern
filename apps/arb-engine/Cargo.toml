@@ -19,7 +19,6 @@ adapter-gate.workspace = true
 adapter-hyperliquid.workspace = true
 adapter-aster.workspace = true
 adapter-kraken.workspace = true
-adapter-notification.workspace = true
 adapter-okx.workspace = true
 adapter-polling.workspace = true
 adapter-sqlite.workspace = true

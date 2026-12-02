@@ -430,7 +430,9 @@ impl Host {
             }
         };
         let settings = manifest.defaults.clone();
-        let enabled = bundled && !replace && matches!(id.as_str(), "opportunities" | "xsec");
+        let enabled = bundled
+            && !replace
+            && matches!(id.as_str(), "opportunities" | "xsec" | "notifications");
         let mut approval = PluginPermissions::default();
         if enabled {
             approval.core.scopes = [AccessTokenScope::ReadCatalog, AccessTokenScope::ReadMarkets]
@@ -569,8 +571,10 @@ impl Host {
         let requested = old
             .manifest
             .requested_permissions(&settings)
-            .map_err(|_| PluginError::Invalid("插件網絡 URL 無效"))?;
-        if old.manifest.network_url_setting.is_some() {
+            .map_err(|_| PluginError::Invalid("插件網絡或渠道設定無效"))?;
+        if old.manifest.network_url_setting.is_some()
+            || old.manifest.channel_permissions_setting.is_some()
+        {
             // Changing the configured origin removes the previous grant. An approval
             // submitted in the same request must still be within the new request.
             for address in old
@@ -580,6 +584,20 @@ impl Host {
                 .difference(&requested.net)
             {
                 approval.net.remove(address);
+            }
+        }
+        if old.manifest.channel_permissions_setting.is_some() {
+            let previous = old
+                .manifest
+                .requested_permissions(&old.settings)?
+                .core
+                .grants;
+            let next = &requested.core.grants;
+            for id in previous.card_ids.difference(&next.card_ids) {
+                approval.core.grants.card_ids.remove(id);
+            }
+            for key in previous.symbol_keys.difference(&next.symbol_keys) {
+                approval.core.grants.symbol_keys.remove(key);
             }
         }
         if !approval_is_subset(&approval, &requested) {

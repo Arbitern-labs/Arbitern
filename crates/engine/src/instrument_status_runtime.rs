@@ -1,13 +1,13 @@
-//! 订阅品种的交易状态巡检、日志与通知。
+//! 订阅品种的交易状态巡检、日志与 Core 事件。
 //!
 //! 后台任务每分钟读取 `MarketStore` 中当前订阅品种的规范化交易状态（由各 Adapter 从交易所原始
-//! 状态映射），只在品种新进入“已停止交易”或恢复交易时发布事件、记一条日志，并经通知服务发送一条消息；
-//! 以后接入的消息渠道直接复用这条路径。全局取消后退出，由 Application join。
+//! 状态映射），只在品种新进入“已停止交易”或恢复交易时发布带文案的 Core 事件并记一条日志。
+//! 外部消息渠道由插件消费 Core v1 事件；全局取消后退出，由 Application join。
 //! 本模块不下单、不改策略状态，也不进入行情或 Tick 热路径：信号下单拦截由 Hedging Tick 前置检查
 //! 负责，卡片提示由控制 API 直接读取 `MarketStore` 生成。
 
 use crate::core_events::{EventSubject, Judgement};
-use crate::{MarketStore, NotificationService, RuntimeHedgingStore};
+use crate::{MarketStore, RuntimeHedgingStore};
 use arb_domain::{HedgingLeg, InstrumentMetadata, InstrumentTradingStatus, ReferenceData};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
@@ -28,7 +28,6 @@ impl InstrumentStatusRuntime {
     pub fn start(
         markets: Arc<MarketStore>,
         hedgings: Arc<RuntimeHedgingStore>,
-        notifications: Arc<NotificationService>,
         events: crate::core_events::EventPublisher,
         shutdown: CancellationToken,
     ) -> Self {
@@ -42,19 +41,14 @@ impl InstrumentStatusRuntime {
                     for (pair, metadata) in &current {
                         if !halted.contains_key(pair) {
                             let strategies = strategy_names(&records, metadata);
-                            report(
-                                &notifications,
-                                &events,
-                                halted_message(metadata, &strategies),
-                            )
-                            .await;
+                            report(&events, halted_message(metadata, &strategies));
                         }
                     }
                     for pair in halted.keys() {
                         if let Some(metadata) = markets.instrument(pair).await
                             && !current.contains_key(pair)
                         {
-                            report(&notifications, &events, resumed_message(&metadata)).await;
+                            report(&events, resumed_message(&metadata));
                         }
                     }
                     halted = current
@@ -155,11 +149,7 @@ fn resumed_message(metadata: &InstrumentMetadata) -> StatusReport {
     }
 }
 
-async fn report(
-    notifications: &NotificationService,
-    events: &crate::core_events::EventPublisher,
-    report: StatusReport,
-) {
+fn report(events: &crate::core_events::EventPublisher, report: StatusReport) {
     let StatusReport {
         halted,
         metadata,
@@ -201,10 +191,6 @@ async fn report(
             "{}",
             lines.join(" ")
         );
-    }
-    // 未配置渠道时只记日志；投递失败不影响巡检，下一次状态变化仍会再次发送。
-    if let Err(error) = notifications.send(lines).await {
-        tracing::warn!(target: LOG_TARGET, %error, "合约交易状态通知发送失败");
     }
 }
 

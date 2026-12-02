@@ -241,7 +241,7 @@ impl Server {
             )
             .unwrap(),
         );
-        let (events, _publisher, stream) = EventDispatcher::start(shutdown.clone()).unwrap();
+        let (events, publisher, stream) = EventDispatcher::start(shutdown.clone()).unwrap();
         let (control, core, accounts) = build_offline_plugins(
             directory,
             tick,
@@ -264,6 +264,7 @@ impl Server {
             serve(api.listener, core, shutdown.clone()),
             tokio::spawn(async move {
                 events.join().await;
+                drop(publisher);
                 accounts.join().await.unwrap();
             }),
         ];
@@ -919,4 +920,119 @@ fn plugin_database_enforces_isolation_and_limits() {
     assert_eq!(fs::read(control).unwrap(), original);
     assert!(!other.join(FILE_NAME).exists());
     assert!(fs::metadata(data.join(FILE_NAME)).unwrap().len() <= 16 * 1024 * 1024);
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned Deno executable"]
+#[allow(clippy::too_many_lines)] // Keep approval and the two-stream check on one instance.
+async fn bundled_notifications_uses_approved_hosts_and_subjects() {
+    let directory = Directory::new();
+    let id = "notifications";
+    let bundled = directory.0.join("bundled").join(id);
+    fs::create_dir_all(bundled.join("panel")).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/notifications");
+    for file in ["plugin.json", "main.ts", "delivery.ts"] {
+        fs::copy(source.join(file), bundled.join(file)).unwrap();
+    }
+    fs::write(bundled.join("panel/index.html"), PANEL).unwrap();
+
+    let db = Arc::new(SqlitePersistenceAdapter::open(directory.0.join("plugins.sqlite3")).unwrap());
+    let server = Server::start(
+        &directory.0,
+        db.clone(),
+        Arc::new(AccessTokenService::new(db)),
+    )
+    .await;
+    let _stop_on_failure = server.shutdown.clone().drop_guard();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let (received, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    let http_task = serve(
+        listener,
+        axum::Router::new().route(
+            "/fixture",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let received = received.clone();
+                async move {
+                    received.send(body).unwrap();
+                    axum::Json(json!({"code":0}))
+                }
+            }),
+        ),
+        server.shutdown.clone(),
+    );
+    let panel = async |op: &str, args: Value| {
+        server
+            .panel(id, op, args)
+            .await
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    server.wait_status(id, "ready").await;
+    assert_eq!(panel("channels", Value::Null).await["channels"], json!([]));
+
+    let symbols: Vec<_> = (0..65)
+        .map(|i| format!("okx:swap:TEST{i}-USDT-SWAP"))
+        .collect();
+    let settings = json!({"channels":json!([{
+        "id":"fixture","name":"Local","kind":"lark","cards":[],"symbols":symbols,
+        "url":format!("http://{host}/fixture?secret=fixture-secret")
+    }]).to_string()});
+    assert_eq!(
+        server.change(id, json!({"settings": settings})).await,
+        StatusCode::NO_CONTENT
+    );
+    server.wait_status(id, "ready").await;
+    let list = server.get(PACKAGES).await.text().await.unwrap();
+    assert!(list.contains(&host));
+    assert!(!list.contains("fixture-secret"));
+    assert_eq!(
+        panel("channel.test", json!({"id":"fixture"})).await["status"],
+        "host_not_approved"
+    );
+    assert!(messages.try_recv().is_err());
+
+    let mut approved = approval(&["read:events"], &["okx:swap:ETH-USDT-SWAP"]);
+    approved["net"] = json!([host]);
+    assert_eq!(
+        server.change(id, json!({"approval": approved})).await,
+        StatusCode::BAD_REQUEST
+    );
+    approved["core"]["grants"]["symbolKeys"] = json!(symbols);
+    assert_eq!(
+        server.change(id, json!({"approval": approved})).await,
+        StatusCode::NO_CONTENT
+    );
+    server.wait_status(id, "ready").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if panel("channels", Value::Null).await["channels"][0]["status"] == "listening" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        panel("channel.test", json!({"id":"fixture"})).await["ok"],
+        true
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), messages.recv())
+            .await
+            .unwrap(),
+        Some(json!({"msg_type":"text","content":{"text":"通知渠道測試\nArbitern"}}))
+    );
+    assert!(
+        directory
+            .0
+            .join("plugins/notifications/data/plugin.sqlite3")
+            .is_file()
+    );
+    server.stop().await;
+    http_task.await.unwrap();
 }
