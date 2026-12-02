@@ -1,4 +1,4 @@
-//! Core v0 只读 REST 路由，使用 Bearer scope 校验并从目录和行情 Store 投影响应。
+//! Core v0 只读 REST 路由及控制台配对报价，共用目录与行情 Store 投影。
 //! 输入为分页或精确品种查询，输出为公开数据；订阅控制、交易所请求和控制台认证由各自模块负责。
 
 use super::{
@@ -305,10 +305,19 @@ async fn funding(
     RawQuery(raw): RawQuery,
 ) -> Result<Json<Batch<Funding>>, ApiError> {
     let entries = symbols(&state, raw.as_deref()).await?;
+    Ok(Json(Batch {
+        items: funding_rows(&state, &entries).await,
+    }))
+}
+
+async fn funding_rows(
+    state: &CoreReadState,
+    entries: &[PairCatalogEntry],
+) -> Vec<MarketRow<Funding>> {
     let pairs = entries.iter().map(PairCatalogEntry::pair_id).collect();
     let snapshots = state.ticks.market_snapshots(&pairs).await;
-    let items = entries
-        .into_iter()
+    entries
+        .iter()
         .map(|entry| {
             let data = snapshots.get(&entry.pair_id()).and_then(|snapshot| {
                 let rate = snapshot.latest(TickType::FundingRateNext)?;
@@ -333,8 +342,41 @@ async fn funding(
                 data,
             }
         })
-        .collect();
-    Ok(Json(Batch { items }))
+        .collect()
+}
+
+#[derive(Serialize)]
+pub(super) struct PairQuotes {
+    bbo: Vec<MarketRow<Bbo>>,
+    funding: Vec<MarketRow<Funding>>,
+}
+
+pub(super) async fn pair_quotes(
+    State(state): State<ControlApiState>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<PairQuotes>, ApiError> {
+    let state = CoreReadState::from(&state);
+    read_pair_quotes(&state, raw.as_deref()).await.map(Json)
+}
+
+async fn read_pair_quotes(
+    state: &CoreReadState,
+    raw: Option<&str>,
+) -> Result<PairQuotes, ApiError> {
+    let pairs = raw_query_pairs(raw);
+    reject_unknown_query_fields(&pairs, &["symbol"])?;
+    if pairs.len() != 2 || pairs[0].1 == pairs[1].1 {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "需提供两个不同的 symbol。",
+        ));
+    }
+    let identities: Vec<_> = pairs.into_iter().map(|(_, symbol)| symbol).collect();
+    let entries = resolve_symbols(state, &identities, false).await?;
+    Ok(PairQuotes {
+        bbo: bbo_rows(state, &entries).await?,
+        funding: funding_rows(state, &entries).await,
+    })
 }
 
 #[derive(PartialEq, Serialize)]

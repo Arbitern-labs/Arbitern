@@ -752,6 +752,7 @@ fn build_router(
             "/api/v1/markets/minimum-pair-order-amount",
             get(get_minimum_pair_order_amount),
         )
+        .route("/api/v1/markets/pair-quotes", get(core_v0::pair_quotes))
         .route("/api/v1/markets/minute-candles", get(get_minute_candles))
         .route("/api/v1/markets/rate-history", get(get_rate_history))
         .route(
@@ -984,3 +985,6 @@ mod tests;
 #[cfg(test)]
 #[path = "test_support.rs"]
 mod test_support;
+
+#[cfg(test)]
+mod test_control_router;
