@@ -1,6 +1,6 @@
 # Core API v1
 
-`/api/core/v1` 是凍結的 Core 合同。所有路由以 `Authorization: Bearer <token>` 驗證，包含 WebSocket 升級。令牌經控制台簽發和撤銷。目錄與行情權限涵蓋公開目錄，卡片讀取、命令和事件另須各自的主體授權。控制台使用獨立的 [控制台 API](./control-api.md)。
+`/api/core/v1` 是凍結的 Core 合同。所有路由以 `Authorization: Bearer <token>` 驗證，包含 WebSocket 升級。Bearer 可由控制台簽發，或在 Core 啓動時載入具名部署身份。見 [部署身份](./deployment.md#具名部署身份)。目錄與行情權限涵蓋公開目錄，卡片讀取、命令和事件另須各自的主體授權。控制台使用獨立的 [控制台 API](./control-api.md)。
 
 ## 版本政策
 
@@ -66,7 +66,7 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 
 `GET /api/core/v1/events/stream` 使用 WebSocket 升級和 `Authorization: Bearer <token>`。在 URL 查詢中重複 `card_id` 或 `symbol` 指定固定篩選集合。完整品種鍵格式為 `venue:market_type:instrument`。每條連線需要 1 至 64 個不同主體，每令牌最多兩條事件連線。連線期間撤銷令牌會關閉會話。
 
-所有連線需要 `read:events`。卡片事件另需 `read:cards`，且每個卡片 ID 都要在令牌的 `grants.cardIds` 內。品種事件的完整鍵都要在 `grants.symbolKeys` 內。升級前會拒絕任何未授權的主體，即時與回放套用相同條件。經控制面 `POST /api/v1/tokens` 配置授權，變更時簽發新令牌並撤銷舊令牌。
+所有連線需要 `read:events`。卡片事件另需 `read:cards`，且每個卡片 ID 都要在令牌的 `grants.cardIds` 內。品種事件的完整鍵都要在 `grants.symbolKeys` 內。升級前會拒絕任何未授權的主體，即時與回放套用相同條件。控制台令牌經 `POST /api/v1/tokens` 配置授權，變更時簽發新令牌並撤銷舊令牌。具名部署身份由啓動清單配置同一組授權。
 
 事件信封含 `id`、`cursor`、`occurred_at_ms`、`type`、`subject` 和 `data`。主體為 `{card_id}` 或 `{symbol}`。定點十進制使用字串，時間使用整數 Unix 毫秒。
 

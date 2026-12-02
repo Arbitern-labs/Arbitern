@@ -56,7 +56,21 @@ struct Fixture {
 
 impl Fixture {
     async fn start(ticks: Arc<TickStore>, changes: Arc<MarketChangeHub>, count: usize) -> Self {
-        let tokens = crate::test_support::access_token_service();
+        Self::start_with_tokens(
+            ticks,
+            changes,
+            count,
+            crate::test_support::access_token_service(),
+        )
+        .await
+    }
+
+    async fn start_with_tokens(
+        ticks: Arc<TickStore>,
+        changes: Arc<MarketChangeHub>,
+        count: usize,
+        tokens: Arc<AccessTokenService>,
+    ) -> Self {
         let catalog = Arc::new(PairCatalogStore::new());
         let market_store = Arc::new(MarketStore::new());
         let pipelines = Arc::new(StreamPipelines::default());
@@ -671,5 +685,47 @@ async fn events_close_a_slow_writer_and_release_its_connection_slot() {
     .unwrap();
     assert_eq!(recv(&mut replacement).await["type"], "checkpoint");
     drop((slow, fast, replacement));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn named_deployment_identities_enforce_event_scopes_and_grants_before_upgrade() {
+    use arb_domain::{ACCESS_TOKEN_PREFIX, AccessTokenGrant};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let reader = format!("{ACCESS_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode([1; 32]));
+    let catalog = format!("{ACCESS_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode([2; 32]));
+    let grants = AccessTokenGrant {
+        card_ids: ["card-a".into()].into(),
+        symbol_keys: ["binance:spot:BTCUSDT".into()].into(),
+        ..Default::default()
+    };
+    let tokens = (*crate::test_support::access_token_service())
+        .clone()
+        .with_deployment_identity(
+            "reader",
+            &reader,
+            [AccessTokenScope::ReadEvents, AccessTokenScope::ReadCards].into(),
+            grants.clone(),
+        )
+        .unwrap()
+        .with_deployment_identity(
+            "catalog",
+            &catalog,
+            [AccessTokenScope::ReadCatalog].into(),
+            grants,
+        )
+        .unwrap();
+    let fixture =
+        Fixture::start_with_tokens(Arc::default(), Arc::default(), 0, Arc::new(tokens)).await;
+    let path = "/api/core/v1/events/stream?card_id=card-a&symbol=binance:spot:BTCUSDT";
+    assert_eq!(http_status(fixture.connect_path(&catalog, path).await), 403);
+    for query in ["card_id=card-b", "symbol=binance:usdm_futures:BTCUSDT"] {
+        let path = format!("/api/core/v1/events/stream?{query}");
+        assert_eq!(http_status(fixture.connect_path(&reader, &path).await), 403);
+    }
+    let mut socket = fixture.connect_path(&reader, path).await.unwrap();
+    assert_eq!(recv(&mut socket).await["type"], "checkpoint");
+    assert!(fixture.tokens.list().await.unwrap().is_empty());
     fixture.finish().await;
 }
