@@ -391,6 +391,7 @@ function makeMockState() {
     fractionalLeverageMode: false,
     emptyPositions: false,
     minuteRequests: [],
+    rateHistoryRequests: [],
     adjustmentRequests: [],
     executionApiLatency: executionLatencyFixture(),
     executionApiLatencyRequests: 0,
@@ -841,6 +842,9 @@ async function handleApi(route, state) {
     assert(to > from && to - from <= (interval === "5m" ? 7 * 86_400_000 : 86_400_000),
       `unexpected minute-candles window: ${from}..${to} (${interval})`);
     state.minuteRequests.push(query);
+    if ((state.xsecHistoryUnavailable && interval === "5m") || (state.minuteHistoryUnavailable && interval === "1m")) {
+      return responseJson(route, { error: { code: "minute_candles_unavailable" } }, 503);
+    }
     const price = query.market === "binance-futures" ? "123.45" : "124.56";
     const step = interval === "5m" ? 300_000 : 60_000;
     const xsec = state.xsecActive && interval === "5m"
@@ -866,6 +870,7 @@ async function handleApi(route, state) {
     const query = Object.fromEntries(url.searchParams);
     const from = Number(query.from);
     const to = Number(query.to);
+    state.rateHistoryRequests.push(query);
     if (String(query.market || "").endsWith("-spot")) {
       return responseJson(route, { error: { code: "rate_history_unsupported", message: "该市场没有公开的历史数据" } }, 501);
     }
@@ -1923,23 +1928,46 @@ async function assertXsecPairQuotes(page, state) {
   }
 }
 
-const HISTORY_ORIGIN = "http://localhost:8790";
-
-async function assertHistoryPluginOutage(page, state) {
+async function assertCoreHistoryCharts(page, state) {
   // Earlier strategy flows cover the original BTC watch in the same direction.
   const watch = opportunityFrom(MARKETS[1], MARKETS[0], "opp-history");
   state.opportunities = [...state.opportunities, watch];
-  state.historyPluginEnabled = true;
   await page.reload({ waitUntil: "domcontentloaded" });
   await button(page, "稍后设置").click();
-  await workbenchTab(page, "公開歷史").click();
-  const panel = page.frameLocator('iframe[title="公開歷史"]');
-  await panel.locator("#symbol").fill("okx:swap:BTC-USDT-SWAP");
-  await panel.locator("#load-candles").click();
-  await assertVisible(panel.locator("#candles tbody tr").first(), "sandbox history query");
 
-  state.historyPluginDown = true;
   state.emptySpreadHistory = true;
+  await workbenchTab(page, "自选").click();
+  await page.locator(`[data-card="w:${watch.id}"] article`).click();
+  const detail = page.getByRole("region", { name: "价差详情" });
+  await assertVisible(detail.locator(".wb-chart canvas").first(), "detail chart with Core minute candles");
+  await assertVisible(detail.locator(".wb-chart .note"), "estimated spread history from Core candles");
+  assert(state.historyRequests.some((r) => r.id === watch.id));
+  await page.keyboard.press("Escape");
+  await detail.waitFor({ state: "hidden" });
+
+  const strategy = hedgingFromRequest({
+    name: "Core rate history fixture", enabled: false,
+    long: { market: "okx-futures", pair: "BTC-USDT-SWAP", account: "mock-okx-account" },
+    short: { market: "binance-futures", pair: "BTCUSDT", account: "mock-binance-account" },
+    max_position_notional: "200", min_order_notional: "12", max_order_notional: "30",
+  }, "core-rate-history");
+  state.hedgings.push(strategy);
+  const before = state.rateHistoryRequests.length;
+  const card = strategyCard(page, strategy.hedging.id, state);
+  await card.focus();
+  await card.press("Enter");
+  for (const [name, kind] of [["溢价指数", "premium"], ["资金费率", "funding"]]) {
+    await detail.getByRole("checkbox", { name }).check();
+    await waitForCount(
+      () => new Set(state.rateHistoryRequests.slice(before).filter((r) => r.kind === kind).map((r) => r.market)).size,
+      2, `Core ${kind} history for both legs`);
+  }
+  assert.equal(await detail.locator(".wb-ind .nohist").count(), 0);
+
+  state.hedgings = state.hedgings.filter((record) => record !== strategy);
+  state.minuteHistoryUnavailable = true;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await button(page, "稍后设置").click();
   await page.evaluate(() => {
     window.historyChartLabels = new Set();
     const original = CanvasRenderingContext2D.prototype.fillText;
@@ -1948,10 +1976,10 @@ async function assertHistoryPluginOutage(page, state) {
       return original.call(this, label, ...args);
     };
   });
+  const minuteReadsBeforeOutage = state.minuteRequests.length;
   await workbenchTab(page, "自选").click();
   await page.locator(`[data-card="w:${watch.id}"] article`).click();
-  await waitForCount(() => state.historyPluginFailures ?? 0, 1, "unreachable history plugin");
-  const detail = page.getByRole("region", { name: "价差详情" });
+  await waitForCount(() => state.minuteRequests.length, minuteReadsBeforeOutage + 1, "unavailable Core minute history");
   await assertVisible(detail.locator(".wb-chart canvas").first(), "live chart without historical points");
   state.opportunities = state.opportunities.map((row) => row === watch ? { ...watch, gross_spread_bps: "543" } : row);
   broadcast(state);
@@ -1973,7 +2001,7 @@ async function run() {
     ["fr", "futures-ratio precision, regression, and basis conversion", assertWorkbenchRatio],
     ["risk", "native-pair filtering, stale quotes, risk, and terminal", assertWorkbenchRisk],
     ["xsec", "selected pair quotes, stale BBO fallback, and regression-ratio watch", assertXsecPairQuotes],
-    ["history", "sandbox history panel and live chart with the history plugin down", assertHistoryPluginOutage],
+    ["history", "Core spread history, minute backfill, rate history, and live chart", assertCoreHistoryCharts],
   ];
   const focused = new Map([
     ["--accounts-only", ["accounts"]],
@@ -2016,12 +2044,7 @@ async function run() {
     page = await context.newPage();
     await page.clock.install();
     page.setDefaultTimeout(DEFAULT_TIMEOUT);
-    page.on("pageerror", (error) => {
-      // Playwright's service-worker blocker runs in the opaque iframe too.
-      if (state.historyPluginEnabled && error.name === "SecurityError"
-          && error.message.includes("Service worker is disabled because the context is sandboxed")) return;
-      pageErrors.push(String(error.stack || error));
-    });
+    page.on("pageerror", (error) => pageErrors.push(String(error.stack || error)));
     page.on("response", (response) => {
       const responseUrl = new URL(response.url());
       const expectedEpisodeFailure = responseUrl.pathname === "/api/v1/episodes"
@@ -2029,13 +2052,14 @@ async function run() {
       const expectedStatusFailure = responseUrl.pathname === `/api/v1/hedgings/${state.failedStatusId}`
         && response.status() === 503 && state.expectedStatusUpdateFailures > 0;
       if (expectedStatusFailure) state.expectedStatusUpdateFailures -= 1;
-      if (response.status() >= 400 && !expectedEpisodeFailure && !expectedStatusFailure) {
+      const expectedMinuteFailure = responseUrl.pathname === "/api/v1/markets/minute-candles"
+        && response.status() === 503 && state.minuteHistoryUnavailable;
+      if (response.status() >= 400 && !expectedEpisodeFailure && !expectedStatusFailure && !expectedMinuteFailure) {
         httpErrors.push(`${response.status()} ${response.url()}`);
       }
     });
     page.on("requestfailed", (request) => {
       const error = request.failure()?.errorText || "failed";
-      if (state.historyPluginDown && request.url().startsWith(`${HISTORY_ORIGIN}/api/`)) return;
       // Changed/unmounted views cancel their obsolete read-only requests.
       const pathname = new URL(request.url()).pathname;
       if (error === "net::ERR_ABORTED" && (request.method() === "GET" && (pathname.startsWith("/api/v1/") || pathname === "/plugins/registry.json")
@@ -2048,33 +2072,6 @@ async function run() {
       // checks navigation only and keeps the run offline.
       if (requestUrl.href === "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js") {
         await route.fulfill({ contentType: "application/javascript", body: "" });
-        return;
-      }
-      if (state.historyPluginEnabled && requestUrl.pathname === "/plugins/registry.json" && requestUrl.origin === origin) {
-        await responseJson(route, [{ id: "history", version: "0.1.0", entry: HISTORY_ORIGIN, title: "公開歷史", capabilities: [] }]);
-        return;
-      }
-      if (state.historyPluginEnabled && requestUrl.origin === HISTORY_ORIGIN) {
-        if (requestUrl.pathname.startsWith("/api/")) {
-          assert.equal(route.request().headers().authorization, undefined);
-          assert.equal(route.request().headers().cookie, undefined);
-          if (state.historyPluginDown) {
-            state.historyPluginFailures = (state.historyPluginFailures ?? 0) + 1;
-            await route.abort("connectionrefused");
-          } else {
-            assert.equal(requestUrl.searchParams.get("symbol"), "okx:swap:BTC-USDT-SWAP");
-            await route.fulfill({
-              headers: { ...jsonHeaders, "access-control-allow-origin": "*" },
-              json: { candles: [{ timestamp: Date.now(), open: "1", high: "1", low: "1", close: "1", volume: "2" }] },
-            });
-          }
-        } else {
-          const file = requestUrl.pathname === "/" ? "index.html" : "panel.js";
-          await route.fulfill({
-            path: path.join(REPO_ROOT, "plugins/history/panel", file),
-            contentType: file === "index.html" ? "text/html" : "application/javascript",
-          });
-        }
         return;
       }
       if (requestUrl.origin !== origin) {

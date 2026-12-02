@@ -6,14 +6,172 @@
 use super::account_discovery_api::validate_supported_account_route;
 use super::*;
 use crate::test_support::control_state;
-use arb_domain::{KlineSeries, MarketFrame, PairDefinitionLeg, PairId, TradingMode};
+use arb_domain::{
+    HistoricalRatePoint, InstrumentMetadata, KlinePoint, KlineSeries, MarketFrame, MarketType,
+    PairCatalogEntry, PairDefinitionLeg, PairId, Subscription, TradingMode, Venue,
+};
 use arb_engine_core::{
-    FreshBboSnapshot, FreshPairBboSnapshot, MarketStore, PairBboSnapshotError,
+    FreshBboSnapshot, FreshPairBboSnapshot, MarketStore, PairBboSnapshotError, PairCatalogStore,
     PairStrategyEvaluation, PairStrategySpec, PairTradeDirection, SubscriptionRegistry,
+};
+use arb_ports::{
+    ControlMarketQuery, MinuteCandlesUnsupported, RateHistoryKind, RateHistoryUnsupported,
+};
+use axum::{
+    body::{Body, to_bytes},
+    http::Request,
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tower::ServiceExt;
+
+const HISTORY_MINUTE: i64 = 60_000;
+const HISTORY_BASE: i64 = 6 * 60 * HISTORY_MINUTE;
+
+fn history_listing() -> [PairCatalogEntry; 2] {
+    [
+        PairCatalogEntry::new(Venue::Okx, MarketType::Swap, "BTC-USDT-SWAP", "BTC", "USDT"),
+        PairCatalogEntry::new(Venue::Okx, MarketType::Swap, "ETH-USDT-SWAP", "ETH", "USDT"),
+    ]
+}
+
+struct HistoryMarketFixture;
+
+#[async_trait::async_trait]
+impl ControlMarketQuery for HistoryMarketFixture {
+    async fn fetch_rest_snapshot(&self, _: &Subscription) -> Result<(InstrumentMetadata, Decimal)> {
+        unreachable!()
+    }
+
+    async fn fetch_minute_candles(
+        &self,
+        subscription: &Subscription,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<KlinePoint>> {
+        if subscription.instrument == "ETH-USDT-SWAP" {
+            return Err(MinuteCandlesUnsupported.into());
+        }
+        assert_eq!(subscription.instrument, "BTC-USDT-SWAP");
+        Ok([11, 1, 3, 1, 10, 0, 6]
+            .into_iter()
+            .map(|minute| {
+                let open_time = (HISTORY_BASE + minute * HISTORY_MINUTE) * 1_000_000;
+                let price = Decimal::from(minute + 1);
+                KlinePoint {
+                    open_time,
+                    close_time: open_time + HISTORY_MINUTE * 1_000_000 - 1,
+                    open: price,
+                    high: price,
+                    low: price,
+                    close: price,
+                    base_volume: Decimal::ONE,
+                    quote_volume: price,
+                    trade_count: None,
+                }
+            })
+            .filter(|point| (from..to).contains(&point.open_time))
+            .collect())
+    }
+
+    async fn fetch_rate_history(
+        &self,
+        subscription: &Subscription,
+        kind: RateHistoryKind,
+        _: i64,
+        _: i64,
+    ) -> Result<Vec<HistoricalRatePoint>> {
+        if subscription.instrument == "ETH-USDT-SWAP" {
+            return Err(RateHistoryUnsupported(kind).into());
+        }
+        let sign = match kind {
+            RateHistoryKind::PremiumIndex => 1,
+            RateHistoryKind::SettledFunding => -1,
+        };
+        Ok([11, 1, 1, 6, 12, -1]
+            .into_iter()
+            .map(|minute| HistoricalRatePoint {
+                time: (HISTORY_BASE + minute * HISTORY_MINUTE) * 1_000_000,
+                value: Decimal::new(sign * minute, 4),
+            })
+            .collect())
+    }
+}
+
+async fn history_json(router: &Router, path: &str) -> (StatusCode, Value) {
+    let response = router
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn core_history_http_contract_covers_candles_rates_and_unsupported_markets() {
+    let pair_catalog = Arc::new(PairCatalogStore::new());
+    pair_catalog.seed(history_listing()).await;
+    let router =
+        crate::test_control_router::history_router(pair_catalog, Arc::new(HistoryMarketFixture));
+    let to = HISTORY_BASE + 12 * HISTORY_MINUTE;
+
+    for (endpoint, variant, key, expected) in [
+        (
+            "minute-candles",
+            "interval=1m",
+            "candles",
+            vec![0, 1, 3, 6, 10, 11],
+        ),
+        ("minute-candles", "interval=5m", "candles", vec![0, 5, 10]),
+        ("rate-history", "kind=premium", "points", vec![1, 6, 11]),
+        ("rate-history", "kind=funding", "points", vec![1, 6, 11]),
+    ] {
+        let path = format!(
+            "/api/v1/markets/{endpoint}?from={HISTORY_BASE}&to={to}&{variant}&market=okx-futures&pair=BTC-USDT-SWAP"
+        );
+        let (status, data) = history_json(&router, &path).await;
+        assert_eq!(status, StatusCode::OK);
+        let timestamps = data[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["timestamp"].as_i64().unwrap() - HISTORY_BASE) / HISTORY_MINUTE)
+            .collect::<Vec<_>>();
+        assert_eq!(timestamps, expected);
+        match variant {
+            "interval=5m" => {
+                assert_eq!(data["last_minute"], HISTORY_BASE + 11 * HISTORY_MINUTE);
+                assert_eq!(data["candles"][2]["close"], "12");
+                assert_eq!(data["candles"][2]["volume"], "23");
+            }
+            "kind=premium" => assert_eq!(data["points"][0]["value"], "0.0001"),
+            "kind=funding" => assert_eq!(data["points"][0]["value"], "-0.0001"),
+            _ => {}
+        }
+    }
+
+    for (endpoint, variant, expected_status) in [
+        (
+            "minute-candles",
+            "interval=1m",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "minute-candles",
+            "interval=5m",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        ("rate-history", "kind=funding", StatusCode::NOT_IMPLEMENTED),
+    ] {
+        let path = format!(
+            "/api/v1/markets/{endpoint}?from={HISTORY_BASE}&to={to}&{variant}&market=okx-futures&pair=ETH-USDT-SWAP"
+        );
+        assert_eq!(history_json(&router, &path).await.0, expected_status);
+    }
+}
 
 struct TestPipelineControl {
     routes: HashSet<(Venue, MarketType)>,

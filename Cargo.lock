@@ -444,31 +444,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-history"
-version = "0.1.0"
-dependencies = [
- "adapter-polling",
- "anyhow",
- "arb-control-api",
- "arb-domain",
- "arb-engine-core",
- "arb-history-service",
- "arb-ports",
- "arb-venue-registry",
- "async-trait",
- "axum",
- "reqwest",
- "rust_decimal",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tower",
- "tower-http",
- "url",
-]
-
-[[package]]
 name = "arb-history-service"
 version = "0.1.0"
 dependencies = [

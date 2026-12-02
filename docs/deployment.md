@@ -280,9 +280,9 @@ docker compose up --build -d
     }
   },
   {
-    "name": "history",
-    "secretFile": "/run/secrets/history_bearer",
-    "scopes": ["read:catalog"],
+    "name": "xsec",
+    "secretFile": "/run/secrets/xsec_bearer",
+    "scopes": ["read:catalog", "read:markets"],
     "grants": {}
   }
 ]
@@ -371,34 +371,18 @@ services:
 
 游標和事件 ID 在插件卷的 `events.sqlite3` 中持久化。外部 HTTP 已完成而游標／ID 事務尚未提交時若進程崩潰，重連可能重複投遞；渠道端故障或回放缺口也可能使事件未投遞。Core 重啓或回放超出窗口時，缺口會持久顯示並嘗試重新讀取已授權卡片的當前狀態；一次性事件（例如已經消失的狀態轉換）可能無法補回，面板應保留 `resync_required` 或 `gaps` 提示直到恢復。
 
-### 公開歷史插件（P4c，可選）
-
-在部署平台為 `history_bearer` 注入獨立祕密。Compose 可用 `HISTORY_BEARER_SOURCE` 指定檔案，默認讀取被 Git 忽略的 `history.key`。預設清單宣告具名 `history` 身份，只授予 `read:catalog`。服務經 Core v1 目錄核對完整品種鍵，再直接透過公開行情適配器讀取。面板與工作臺瀏覽器請求只攜帶公開查詢參數。
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.history.yml config
-docker compose -f docker-compose.yml -f docker-compose.history.yml build history
-docker compose -f docker-compose.yml -f docker-compose.history.yml up -d arbitern history
-```
-
-公開歷史的本地監聽端口為 8790。正式部署將 registry 的 `history` 入口設為和工作臺不同主機名的 HTTPS origin，並把該 origin 路由到插件。通知與歷史同時啟用時，透過共用的 `ARBITERN_PLUGIN_REGISTRY_FILE` 與 `ARBITERN_DEPLOYMENT_IDENTITIES_SOURCE` 提供合併清單，保留機會、通知和歷史項及各自的授權。
-
-`history-settings` 卷只存放可選的 `settings.json`，支持正整數 `max_concurrent_reads`，默認 8。分鐘線快取隨進程重建。確認 `/healthz`、工作臺面板握手及一筆代表性品種查詢。升級或回滾時固定鏡像版本與相符的 registry，保留相容設定後只重建 `history` 服務。移除 registry 的 `history` 項可讓工作臺改讀既有 Core 歷史路由。插件配置存在但服務失聯時，工作臺繼續繪製 Core 價差歷史與實時報價，公開歷史回填暫缺。
-
-插件公開提供 `GET /api/v1/markets/minute-candles`（`interval=1m|5m`）及 `GET /api/v1/markets/rate-history`（`kind=premium|funding`）。兩者以 `symbol=venue:market_type:instrument` 或既有 `market` 和 `pair` 指定品種，`from` 與 `to` 使用 Unix 毫秒。窗口、聚合、欄位與既有控制 API 共用。缺原生歷史回 501，目錄不可用或交易所讀取超時回 503。
-
 ### 進階機會插件（P4d，可選）
 
-在公開歷史插件的 Compose 組合上再加入進階機會覆蓋文件。
+在基礎 Compose 上加入進階機會覆蓋文件。
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.history.yml -f docker-compose.xsec.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.xsec.yml up -d --build
 ```
 
-為 `xsec_bearer` 注入獨立祕密，可透過 `XSEC_BEARER_SOURCE` 指向檔案。合併後 Core 使用 [進階機會身份清單](../plugins/xsec/deployment-identities.json)，其中 `xsec` 只有 `read:catalog` 與 `read:markets`，`history` 保留原身份。合併其他插件時，用部署端生成的 registry 和身份清單包含所有啟用項目，並加入相應祕密。進階機會預設以 `http://history:8790` 讀公開 K 線；可用 `ARBITERN_HISTORY_ORIGIN` 覆蓋，或在 `xsec-settings` 卷中的 `settings.json` 設定 `historyOrigin`。多個單獨覆蓋文件一起使用時，將 xsec 覆蓋放在最後。
+為 `xsec_bearer` 注入獨立祕密，可透過 `XSEC_BEARER_SOURCE` 指向檔案。合併後 Core 使用 [進階機會身份清單](../plugins/xsec/deployment-identities.json)，其中 `xsec` 只有 `read:catalog` 與 `read:markets`。合併其他插件時，用部署端生成的 registry 和身份清單包含所有啟用項目，並加入相應祕密。多個獨立覆蓋文件一起使用時，將 xsec 覆蓋放在最後。
 
 `arbitern-xsec:0.1.0` 由共用 `arb-supervisor` 管理，對外提供 `/healthz` 和沙箱面板。面板入口與 Core 須使用不同主機名，部署時在 [registry](../plugins/xsec/registry.json) 填入瀏覽器可達的獨立地址。Core bearer 只在 Node 服務端使用。詳情只請求所選配對的兩腿，快照缺少新鮮報價時才短租缺失的腿。任何一腿缺新鮮 BBO 時顯示手續費估算。公開歷史不可用時，面板提示 K 線歷史不可用，工作臺仍可操作。
 
-宿主經能力清單授權 `watch.status({pairs})`，每批最多 56 個方向配對，按輸入順序返回 `{watched, baseline}`。`watch.open({long, short})` 只按完整品種鍵開啟已存在的配對。`watch.add` 一律由宿主確認，進階機會可帶窗口起點 `anchorRatio`。`xsec.import({})` 只供進階機會首次複製該瀏覽器的舊組和選中組，此後監控組與偏好存於該插件名下的宿主儲存。主題和語言由工作臺傳入。
+宿主經能力清單授權 `watch.status({pairs})`，每批最多 56 個方向配對，按輸入順序返回 `{watched, baseline}`。`watch.open({long, short})` 只按完整品種鍵開啟已存在的配對。`watch.add` 一律由宿主確認，進階機會可帶窗口起點 `anchorRatio`。`xsec.import({})` 只供進階機會首次複製該瀏覽器的舊組和選中組，此後監控組與偏好存於該插件名下的宿主儲存。`xsec.candles({symbol,from,to})` 只授權進階機會面板。宿主將完整品種鍵轉為 Core 控制台的 `market` 和 `pair`，經同源 `/api/v1/markets/minute-candles` 查詢 5 分鐘線，每次最多七天，宿主最多允許八筆並行查詢，以便切換視圖時啟動新查詢。主題和語言由工作臺傳入。
 
-驗收時檢查 `/healthz`、面板啟動、舊組匯入、配對 K 線及自選確認。回滾時還原 registry 與具名身份清單，停止 xsec 服務，保留卷及瀏覽器資料以供再次啟用。Core 內建進階機會入口仍可使用。
+驗收時檢查 `/healthz`、面板啟動、舊組匯入、配對 K 線及自選確認。回滾時還原 registry 與具名身份清單，停止 xsec 服務，保留瀏覽器資料以供再次啟用。Core 內建進階機會入口仍可使用。

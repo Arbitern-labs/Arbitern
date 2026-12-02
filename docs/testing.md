@@ -55,7 +55,7 @@ Adapter 單測只使用脫敏協議夾具，覆蓋認證、分頁、時間、數
 
 ## 控制檯
 
-公開歷史驗收使用 `cargo test -p arb-history -p arb-history-service -p arb-venue-registry`。同一離線行情夾具經 Core 與插件 HTTP handler 比對 1m、UTC 5m、缺口、溢價和已結算費率。另驗證部分 5m 桶的增量更新、原生歷史缺失和讀取超時。構建控制檯後執行 `node scripts/test-ui-workflow.cjs --history-only`，檢查沙箱面板與插件失聯時仍更新的即時圖表。
+Core 歷史驗收使用 `cargo test -p arb-control-api -p arb-history-service -p arb-venue-registry`。離線行情夾具覆蓋 1m、UTC 5m、缺口、溢價和已結算費率，另驗證部分 5m 桶的增量更新、原生歷史缺失和讀取超時。構建控制檯後，`node scripts/test-ui-workflow.cjs --history-only` 驗證詳情圖的 Core 價差歷史、分鐘線補缺、費率歷史及實時更新，`node scripts/test-xsec-plugin.cjs` 比對內建頁與插件面板的 K 線和配對讀數，並模擬 Core 分鐘線讀取失敗。
 
 P2d 驗證先在 `web/control-ui` 運行 `npm run build`，再用 `ARBITERN_PLAYWRIGHT_MODULE` 指定 Playwright 模塊，執行 `node scripts/test-plugin-host.cjs` 和 `node scripts/test-ui-workflow.cjs --xsec-only`。前者驗證 sandbox、握手、操作白名單、儲存上限、舊通道、宿主確認與 Cookie/CSRF、面板故障和空清單。後者驗證只查所選配對、資金費和新鮮 BBO、盤口抵達前後的配對順序與超閾值數量、過期 BBO 回退、分鐘線及回歸比例。兩者均使用本地 mock。完整控制路由的配對報價測試另驗證 TOTP 會話 Cookie 可讀取 `{bbo,funding}`，Bearer 回傳 401。
 

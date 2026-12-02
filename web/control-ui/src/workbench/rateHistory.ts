@@ -17,8 +17,8 @@ const chunkCache = new Map<string, ChartPoint[]>();
 const unsupported = new Set<string>();
 
 /** 读取一条腿 `[from, to)` 内的历史；值换算成 %（与实时样本一致）。不支持的所 / 失败时返回空点与状态。 */
-export async function loadRateHistory(leg: LegRef, kind: RateHistoryKind, from: number, to: number, signal: AbortSignal, pluginEntry?: string): Promise<RateHistory> {
-  const legKey = `${pluginEntry ?? ""}|${kind}|${leg.market}|${leg.pair}`;
+export async function loadRateHistory(leg: LegRef, kind: RateHistoryKind, from: number, to: number, signal: AbortSignal): Promise<RateHistory> {
+  const legKey = `${kind}|${leg.market}|${leg.pair}`;
   if (unsupported.has(legKey)) return { points: [], status: "unsupported" };
   const start = Math.max(from, to - MAX_FILL_MS) - (kind === "funding" ? FUNDING_LOOKBACK_MS : 0);
   const out: ChartPoint[] = [];
@@ -28,7 +28,7 @@ export async function loadRateHistory(leg: LegRef, kind: RateHistoryKind, from: 
     let points = chunkCache.get(key);
     if (!points) {
       try {
-        const res = await getRateHistory(leg.market, leg.pair, kind, chunk, Math.min(end, to), signal, pluginEntry);
+        const res = await getRateHistory(leg.market, leg.pair, kind, chunk, Math.min(end, to), signal);
         points = res.points.map((p) => ({ t: p.timestamp, v: Number(p.value) * 100 })).filter((p) => Number.isFinite(p.v));
         if (end <= Date.now()) chunkCache.set(key, points);
       } catch (reason) {
