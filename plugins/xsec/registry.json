@@ -1,0 +1,34 @@
+[
+  {
+    "id": "opportunities",
+    "version": "0.1.0",
+    "entry": "http://localhost:8788/",
+    "title": "市場機會",
+    "capabilities": [
+      "storage.get",
+      "storage.set",
+      "watch.add"
+    ]
+  },
+  {
+    "id": "history",
+    "version": "0.1.0",
+    "entry": "http://localhost:8790/",
+    "title": "公開歷史",
+    "capabilities": []
+  },
+  {
+    "id": "xsec",
+    "version": "0.1.0",
+    "entry": "http://localhost:8791/",
+    "title": "進階機會插件",
+    "capabilities": [
+      "storage.get",
+      "storage.set",
+      "watch.status",
+      "watch.open",
+      "watch.add",
+      "xsec.import"
+    ]
+  }
+]

@@ -7,18 +7,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createOpportunity } from "../api/control-api";
 import type { HedgingRecord, OpportunityView, RegisteredMarketView } from "../api/contracts";
 import { VENUE_LABELS } from "../VenueLogo";
-import { isFuturesRatioPosition, message } from "../hedgingModel";
-import { ratioRegressionBase } from "./cardModel";
+import { message } from "../hedgingModel";
+import { monitorWatch, MONITOR_GROUPS_KEY as STORE_KEY, MONITOR_SELECTED_KEY as SELECTED_KEY } from "./monitorWatch";
 import { currentLanguage, t } from "../i18n";
 import { regressionFromRatio } from "./ruleDraft";
-import { PRODUCTS, baseOf, defaultBasis, marketId, productOf, same, useCoinNameMappings, useMarketSearch, watchedPair, type AddCommit, type Product } from "./AddSpread";
+import { PRODUCTS, baseOf, defaultBasis, marketId, productOf, same, useCoinNameMappings, useMarketSearch, type AddCommit, type Product } from "./AddSpread";
 
 type Member = Pick<RegisteredMarketView, "venue" | "market_type" | "kind" | "instrument" | "base_asset" | "quote_asset">;
 interface Group { id: string; name: string; members: Member[] }
 
 const MAX_MEMBERS = 8;
-const STORE_KEY = "arbitern.wb.xsec-groups";
-const SELECTED_KEY = "arbitern.wb.xsec-selected";
 const perp = (instrument: string, base: string): Member => ({ venue: "binance", market_type: "usdm_futures", kind: "contract", instrument, base_asset: base, quote_asset: "USDT" });
 /** 预设组：原 demo 的四只币安美股永续，只作演示，可以改成员或删除。 */
 const PRESET: Group[] = [{ id: "preset-memory", name: t("存储芯片"), members: [perp("MUUSDT", "MU"), perp("SNDKUSDT", "SNDK"), perp("SKHYUSDT", "SKHY"), perp("WDCUSDT", "WDC")] }];
@@ -102,13 +100,11 @@ export function MonitorPage({ theme, watches, records, onCommitted, onOpenExisti
     const watched: Record<string, string> = {}, bases: Record<string, number> = {};
     for (const g of groups) for (const a of g.members) for (const b of g.members) {
       if (a === b) continue;
-      const id = watchedPair(a, b, watches, records);
+      const { id, baseline } = monitorWatch(a, b, watches, records);
       if (!id) continue;
       const key = `${memberKey(a)}|${memberKey(b)}`;
       watched[key] = id;
-      const record = id.startsWith("w:") ? null : records.find((r) => r.hedging.id === id);
-      const base = record ? (isFuturesRatioPosition(record) ? ratioRegressionBase(record) : null) : Number(watches.find((w) => `w:${w.id}` === id)?.regression_ratio);
-      if (base != null && base > 0) bases[key] = base;
+      if (baseline != null) bases[key] = baseline;
     }
     return {
       type: "xsec:state", selected: current?.id ?? null, watched, bases, theme, lang: currentLanguage() === "en" ? "en" : "zh-Hans",
