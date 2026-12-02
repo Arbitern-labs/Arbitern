@@ -39,6 +39,9 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+arb-control-api = { workspace = true, features = ["test-support"] }
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

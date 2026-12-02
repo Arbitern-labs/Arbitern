@@ -1,7 +1,18 @@
-//! 完整控制路由的離線夾具，接收呼叫方提供的行情和認證，並注入記憶體控制狀態。
+//! 完整控制路由的離線夾具，接收呼叫方提供的行情、認證、控制狀態及事件分發。
 //! 未被路由測試使用的外部 Port 會立即報錯，夾具不啓動交易所或交易 Worker。
 
-use super::*;
+use super::{
+    AccessTokenService, AccountDataError, AccountPipelineFactory, AccountRepositoryPort,
+    AccountView, AccountWalletProfile, Arc, AuthService, CancellationToken, ControlApiState,
+    ControlMarketQuery, ControlProjection, ControlStatePort, Decimal, EpisodeStateError,
+    EpisodeStatePort, ExchangeEventHub, HedgingRuntime, LedgerService, MarketChangeHub,
+    MarketStatsService, MarketStore, MarketType, NewAccount, NotificationConfig,
+    NotificationDeliveryError, NotificationService, NotificationStatePort, OperatorLogStatePort,
+    OperatorStateError, OpportunityFeedSource, OpportunityRuntime, PairCatalogStore,
+    PersistedLedgerEvent, RegisteredBboMarket, RegisteredMarketSource, Result, Router,
+    SpreadHistoryError, SpreadHistoryPort, SubscriptionCoordinator, TickStore, TradingResetControl,
+    UiPreferences, async_trait, build_router, core_market_stream,
+};
 use arb_domain::{
     AccountInstrument, AccountScope, Episode, EpisodeEventQuery, EpisodeFill, EpisodeFillPage,
     EpisodeFunding, EpisodeFundingPage, EpisodePage, EpisodeQuery, EpisodeStatus,
@@ -441,6 +452,37 @@ impl SpreadHistoryPort for UnusedPorts {
     }
 }
 
+/// 控制路由測試共用的狀態端口、事件來源與取消生命週期。
+pub struct RouterFixtureControl {
+    pub access_tokens: Arc<AccessTokenService>,
+    pub control_state: Arc<dyn ControlStatePort>,
+    pub event_stream: Option<arb_engine_core::core_events::EventStream>,
+    pub shutdown: CancellationToken,
+}
+
+/// Builds the production router with offline ports and caller-owned cancellation.
+///
+/// # Panics
+/// Panics if fixture authentication or UI preferences cannot be loaded.
+#[cfg(feature = "test-support")]
+pub fn build_offline(
+    directory: &std::path::Path,
+    tick_store: Arc<TickStore>,
+    market_store: Arc<MarketStore>,
+    subscriptions: Arc<dyn SubscriptionCoordinator>,
+    control: RouterFixtureControl,
+) -> (Router, AccountRuntimeSystem) {
+    build(
+        directory,
+        Arc::new(AuthService::load(directory).expect("fixture auth loads")),
+        Arc::new(PairCatalogStore::new()),
+        tick_store,
+        market_store,
+        subscriptions,
+        control,
+    )
+}
+
 pub(super) fn build(
     directory: &std::path::Path,
     auth: Arc<AuthService>,
@@ -448,11 +490,15 @@ pub(super) fn build(
     tick_store: Arc<TickStore>,
     market_store: Arc<MarketStore>,
     subscriptions: Arc<dyn SubscriptionCoordinator>,
-    control: (Arc<AccessTokenService>, Arc<dyn ControlStatePort>),
+    control: RouterFixtureControl,
 ) -> (Router, AccountRuntimeSystem) {
-    let (access_tokens, control_state) = control;
+    let RouterFixtureControl {
+        access_tokens,
+        control_state,
+        event_stream,
+        shutdown,
+    } = control;
     let ports = Arc::new(UnusedPorts);
-    let shutdown = CancellationToken::new();
     let market_changes = Arc::new(MarketChangeHub::new());
     let runtime_hedgings = Arc::new(RuntimeHedgingStore::new());
     let exchange_events = Arc::new(ExchangeEventHub::new());
@@ -503,7 +549,7 @@ pub(super) fn build(
         shutdown.clone(),
     ));
     let state = ControlApiState {
-        event_stream: None,
+        event_stream,
         reset_cleanup: ports.clone(),
         auth,
         auth_required: true,
@@ -541,4 +587,19 @@ pub(super) fn build(
         build_router(state, directory.to_path_buf(), streams),
         accounts,
     )
+}
+
+/// Computes the persisted fingerprint for an interrupted command fixture.
+///
+/// # Panics
+/// Panics if the command cannot be serialized.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn command_fingerprint(
+    id: &str,
+    action: arb_ports::card_commands::CardCommand,
+    etag: &str,
+) -> String {
+    super::core_card_commands::command_fingerprint(id, action, etag)
+        .expect("fixture command serializes")
 }

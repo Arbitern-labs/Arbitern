@@ -304,7 +304,11 @@ impl Drop for ActiveCommand<'_> {
     }
 }
 
-fn command_fingerprint(id: &str, action: CardCommand, if_match: &str) -> Result<String, ApiError> {
+pub(super) fn command_fingerprint(
+    id: &str,
+    action: CardCommand,
+    if_match: &str,
+) -> Result<String, ApiError> {
     let canonical = serde_json::to_vec(&(id, action, if_match))
         .map_err(|error| ApiError::internal(error.into()))?;
     Ok(format!("{:x}", Sha256::digest(canonical)))
@@ -347,10 +351,6 @@ async fn command(
         .await
         .map_err(|error| ApiError::internal(error.into()))?
 }
-
-#[cfg(test)]
-#[path = "core_card_commands_tests.rs"]
-mod tests;
 
 #[cfg(test)]
 mod validation_tests {

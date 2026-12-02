@@ -1,6 +1,8 @@
 # 項目狀態
 
-P3b 接入 Core v1 卡片狀態及 enable、disable、close、rebalance。SQLite 設定版本、24 小時命令回執及審計與控制台共用寫入邊界，命令授權獨立於讀取。P3a 的事件流保留按令牌授權的卡片及品種篩選和 4096 筆進程內回放。整合客戶端及 v1 凍結分別排在 P3c、P3d。見 [Core API v1](./core-api-v1.md)。
+P3c 整合客戶端經本機 HTTP／WebSocket 驗證卡片 ETag、SQLite 命令回執、授權及事件回放與續接。測試使用真實控制路由，並在事件發佈邊界模擬執行結果及品種狀態轉換。v1 凍結排在 P3d。見 [Core API v1](./core-api-v1.md)。
+
+P3b 接入 Core v1 卡片狀態及 enable、disable、close、rebalance。SQLite 設定版本、24 小時命令回執及審計與控制台共用寫入邊界，命令授權獨立於讀取。P3a 的事件流保留按令牌授權的卡片及品種篩選和 4096 筆進程內回放。見 [Core API v1](./core-api-v1.md)。
 
 工作臺按策略 ID 鎖定狀態更新和編輯保存，卡片、詳情、菜單和編輯窗口共用鎖。人工全平進行中暫停編輯保存，完成後可保存原草稿，策略保持暫停。
 
