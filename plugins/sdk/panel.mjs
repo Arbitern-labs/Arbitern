@@ -47,17 +47,34 @@ export function connectHost(pluginId, version) {
     disconnect();
   });
 
+  function hostRequest(op, args) {
+    return new Promise((resolve, reject) => {
+      if (!port) return reject(new Error("工作臺尚未連線"));
+      const id = String(++requestId);
+      port.postMessage({ type: "request", id, op, args });
+      pending.set(id, { resolve, reject });
+    });
+  }
+
+  // The host accepts one ordinary operation at a time. Candle reads have a
+  // separate concurrency limit and use hostRequest directly.
+  let queue = Promise.resolve();
+  function requestSerial(op, args, signal) {
+    const result = queue.then(async () => {
+      signal?.throwIfAborted();
+      const value = await hostRequest(op, args);
+      signal?.throwIfAborted();
+      return value;
+    });
+    queue = result.catch(() => undefined);
+    return result;
+  }
+
   return {
     connected,
     get appearance() { return appearance; },
     isConnected: () => Boolean(port),
-    hostRequest(op, args) {
-      return new Promise((resolve, reject) => {
-        if (!port) return reject(new Error("工作臺尚未連線"));
-        const id = String(++requestId);
-        port.postMessage({ type: "request", id, op, args });
-        pending.set(id, { resolve, reject });
-      });
-    },
+    hostRequest,
+    requestSerial,
   };
 }

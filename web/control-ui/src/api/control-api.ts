@@ -25,7 +25,6 @@ import type {
   MarketRouteView,
   OpportunityQueryResponse,
   OpportunityDefinitionView,
-  OpportunityFeed,
   PairCatalogPage,
   RecordView,
   MarketStats,
@@ -593,14 +592,6 @@ function episodeEventUrl(
   url.searchParams.set("limit", "100");
   if (cursor) url.searchParams.set("cursor", cursor);
   return url;
-}
-
-/** 机会页的上游推送；后端还没有接入机会源时（404）返回 null，页面显示“机会源未接入”。 */
-export async function getOpportunityFeed(signal?: AbortSignal): Promise<OpportunityFeed | null> {
-  const response = await apiFetch(`${API_BASE}/opportunity-feed`, { headers: { Accept: "application/json" }, signal });
-  if (response.status === 404) return null;
-  if (!response.ok) throw await responseError(response);
-  return (await response.json()) as OpportunityFeed;
 }
 
 /** 后端只接受两腿的 venue / market_type / instrument（其余字段会被整体拒绝），

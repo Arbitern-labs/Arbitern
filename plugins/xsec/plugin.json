@@ -1,0 +1,19 @@
+{
+  "id": "xsec",
+  "version": "0.1.0",
+  "title": "截面比值监控",
+  "description": "读取 Core 行情与历史数据，展示监控组的比值偏离。",
+  "permissions": {
+    "net": [],
+    "core": { "scopes": ["read:catalog", "read:markets"] }
+  },
+  "settingsSchema": {},
+  "defaults": {},
+  "panel": {
+    "entry": "index.html",
+    "operations": [
+      "catalog",
+      "pair-quotes"
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 # 插件運行時
 
-工作臺的「系統設定 → 插件」管理套件、設定與授權。ZIP 及內置套件安裝後初始停用。啓用時需確認批准的網絡地址、Core scope 與授權。設定或授權變更只重啓該插件。停用、刪除及重裝先停止接收面板操作，撤銷實例身份，再回收子進程。重裝內置套件生成新身份、還原預設設定並保留資料。刪除移除快照與資料。持久標記確保首次預裝只執行一次。第 2 步的正式鏡像沒有預裝套件，測試套件只供驗證。
+工作臺的「系統設定 → 插件」管理套件、設定與授權。ZIP 及內置套件安裝後初始停用。啓用時需確認批准的網絡地址、Core scope 與授權。設定或授權變更只重啓該插件。停用、刪除及重裝先停止接收面板操作，撤銷實例身份，再回收子進程。重裝內置套件生成新身份、還原預設設定並保留資料。刪除移除快照與資料。持久標記確保首次預裝只執行一次。正式鏡像預裝機會與進階機會。測試套件只供驗證。
 
 ## 套件
 
@@ -9,6 +9,7 @@ ZIP 根目錄包含 `plugin.json`、`main.ts` 及可選的 `panel/`。清單字�
 - `id`、`version`、`title`、`description` 描述套件。ID 使用最多 48 個小寫 ASCII 字母、數字和連字符。
 - `permissions.net` 列出精確 `host:port`。`permissions.core` 使用 [Core v1 scope 和 grants](core-api-v1.md)，卡片讀、卡片命令與品種授權各自獨立。批准值必須是清單請求的子集。
 - `settingsSchema` 按名稱指定 `type`，支援 `string`、`number`、`boolean`。可選 `required`，缺值時顯示待配置。字串可標記 `secret`，禁止內置預設值。管理 API 省略敏感值，控制資料庫保存操作者輸入，備份應與控制資料同級保護。
+- `networkUrlSetting` 可指定一個已宣告的字串設定。非空值必須是無憑據的 HTTP(S) URL，宿主用其主機和端口生成一項待批准的網絡權限。更改來源主機或端口會移除舊授權。
 - `defaults` 指定安裝和重裝的預設設定。`panel.entry` 是 `panel/` 下的 HTML 相對路徑。`panel.operations` 列出可從面板呼叫的操作。
 
 HTTP 串流到暫存檔，壓縮上限 10 MiB，解壓上限 50 MiB，最多 1,000 項。路徑只接受常規檔案、目錄及受限 ASCII 名稱，拒絕連結、重名和逃逸。安裝器語法解析面板目錄以外的所有 TypeScript 檔案。靜態匯入只支援套件內相對 `.ts` 路徑與 `arbitern:plugin`。動態匯入、網絡與套件 specifier、TypeScript 外部載入指令都會被拒絕。原始碼每檔最多 512 KiB，合計 4 MiB。
@@ -34,15 +35,32 @@ Supervisor 最多啓用 8 個插件，每 5 秒探測健康，管道每訊框最
 | `PUT /api/v1/plugin-packages/{id}` | 寫入 `enabled`、`approval` 或 `settings`，設定值可用 `null` 移除 |
 | `DELETE /api/v1/plugin-packages/{id}` | 回收並刪除插件 |
 | `POST /api/v1/plugin-packages/{id}/reinstall` | 從內置套件安裝或重裝 |
-| `GET /api/v1/plugin-registry` | 生成面板入口。停用、待配置或無面板的表行使用不啓用標記 |
+| `GET /api/v1/plugin-registry` | 生成面板入口和宣告的管道操作。內置面板另帶宿主操作清單。停用、待配置或無面板的表行使用不啓用標記 |
 | `POST /api/v1/plugin-packages/{id}/panel` | 以 `{op,args}` 轉發已聲明操作 |
 
-父頁以不透明來源的沙箱 iframe、nonce 及專屬 MessagePort 綁定插件身份，再用同源 API 轉發。靜態資源從已配置插件的 `panel/` 目錄供應，CSP 限制外連、表單及基底 URL。過渡期保留靜態清單中的舊入口，表中同名記錄優先。
+父頁以不透明來源的沙箱 iframe、nonce 及專屬 MessagePort 綁定插件身份，再用同源 API 轉發。靜態資源從已配置插件的 `panel/` 目錄供應，CSP 限制外連、表單及基底 URL。通知插件過渡期沿用靜態清單。表中同名記錄優先。
+
+## 內置套件操作
+
+在「系統設定 → 插件」編輯並啓用機會或進階機會，批准 `read:catalog` 與 `read:markets`。啓用後工作臺顯示表註冊入口。機會的 `sourceUrl` 預設留空，面板顯示 `source not configured`。填寫不含憑據的雙榜端點 URL，將設定頁列出的精確 `host:port` 填入網絡批准欄後保存。外部請求禁止 HTTP 重新導向。
+
+機會從價差榜和資金費榜各取前 100 行，用 Core 目錄和規格確認候選。上游比較價按 USDT／標的顯示，資金費差按各腿週期折算爲每 8 小時。面板經有界分頁讀榜，兩腿詳情分別列出 Core 原生報價、規格和資金費。資金費榜失敗時繼續展示價差榜。
+
+進階機會將監控組與偏好保存於宿主按插件 ID 隔離的瀏覽器儲存。按監控組繪圖，經宿主讀 Core 的 5 分鐘線，選定配對後經插件讀兩腿盤口與資金費。兩面板缺新鮮盤口時短租缺失品種，加入自選均由宿主查目錄並確認。進階機會可附窗口起點比值。
 
 ## 本地驗證
 
-Dockerfile 固定 Deno 版本和歸檔摘要。本機若未安裝，將同版已驗證執行檔放在 `.claude/tools/deno/deno`。可用 `ARBITERN_DENO_BIN` 指定本地執行檔，`ARBITERN_PLUGIN_SDK_DIR` 和 `ARBITERN_BUNDLED_PLUGINS_DIR` 可覆寫預設套件路徑。測試使用離線 Core 路由和 `plugins/fixtures/runtime-probe`。
+Dockerfile 固定 Deno 版本和歸檔摘要。本機若未安裝，將同版已驗證執行檔放在 `.claude/tools/deno/deno`。可用 `ARBITERN_DENO_BIN` 指定本地執行檔，`ARBITERN_PLUGIN_SDK_DIR` 和 `ARBITERN_BUNDLED_PLUGINS_DIR` 可覆寫預設套件路徑。測試使用離線 Core 路由、`plugins/fixtures/runtime-probe` 及本機假機會源。用 `npm --prefix web/control-ui run build:plugins` 生成本機預裝套件。
 
 ```bash
 CARGO_BUILD_JOBS=1 cargo test -p arb-engine --bin arb-engine plugin_runtime::tests -- --include-ignored
+```
+
+兩個面板的瀏覽器驗收使用本機假 Core 與實際 Deno 管道。構建 UI 和插件面板後運行對應腳本。
+
+```bash
+npm --prefix web/control-ui run build
+npm --prefix web/control-ui run build:plugins
+node scripts/test-opportunities-plugin.cjs
+node scripts/test-xsec-plugin.cjs
 ```

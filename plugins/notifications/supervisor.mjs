@@ -52,11 +52,11 @@ async function stopChild(child, signal) {
 }
 
 export async function supervise({
-  server = fileURLToPath(new URL("server.mjs", import.meta.url)),
-  port = process.env.PORT ?? "8788",
-  executable = process.env.ARB_SUPERVISOR_EXECUTABLE ?? process.execPath,
+  server,
+  port = process.env.PORT ?? "8789",
+  executable = process.env.ARB_SUPERVISOR_EXECUTABLE ?? (server ? process.execPath : "/usr/local/bin/arb-notifications"),
   args = configuredArgs(process.env.ARB_SUPERVISOR_ARGS,
-    executable === process.execPath ? [server] : []),
+    server && executable === process.execPath ? [server] : []),
   stop,
 }) {
   let attempt = 0;
@@ -86,7 +86,7 @@ export async function supervise({
     }
 
     if (stop.aborted) break;
-    console.warn("[arb-supervisor] plugin stopped or unhealthy; restarting");
+    console.warn("[notifications-supervisor] plugin stopped or unhealthy; restarting");
     try {
       await delay(restartBackoff(attempt++), undefined, { signal: stop });
     } catch (error) {
@@ -103,7 +103,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     await supervise({ stop: controller.signal });
   } catch {
-    console.error("[arb-supervisor] child shutdown failed");
+    console.error("[notifications-supervisor] child shutdown failed");
     process.exit(1);
   }
 }

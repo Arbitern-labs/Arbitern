@@ -32,6 +32,7 @@ pub(super) struct Manifest {
     #[serde(default)]
     pub defaults: Map<String, Value>,
     pub panel: Option<Panel>,
+    pub network_url_setting: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -96,7 +97,7 @@ fn key(name: &str, max: usize) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-fn valid_network(address: &str) -> bool {
+pub(super) fn valid_network(address: &str) -> bool {
     let Some((host, port)) = address.rsplit_once(':') else {
         return false;
     };
@@ -153,7 +154,17 @@ pub(super) fn read_manifest(root: &Path) -> Result<Manifest> {
             }),
         "invalid settings schema"
     );
+    if let Some(name) = &manifest.network_url_setting {
+        ensure!(
+            manifest
+                .settings_schema
+                .get(name)
+                .is_some_and(|setting| matches!(setting.kind, SettingType::String)),
+            "network URL setting must be a declared string"
+        );
+    }
     manifest.validate_settings(&manifest.defaults)?;
+    manifest.requested_permissions(&manifest.defaults)?;
     ensure!(
         !manifest
             .defaults
@@ -181,6 +192,36 @@ pub(super) fn read_manifest(root: &Path) -> Result<Manifest> {
 }
 
 impl Manifest {
+    pub fn requested_permissions(
+        &self,
+        settings: &Map<String, Value>,
+    ) -> Result<PluginPermissions> {
+        let mut requested = self.permissions.clone();
+        if let Some(value) = self
+            .network_url_setting
+            .as_ref()
+            .and_then(|key| settings.get(key))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            let url = url::Url::parse(value).context("invalid network URL setting")?;
+            ensure!(
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none(),
+                "network URL setting requires HTTP(S) without credentials"
+            );
+            let host = url.host().context("missing network URL host")?;
+            let port = url
+                .port_or_known_default()
+                .context("missing network URL port")?;
+            let address = format!("{host}:{port}");
+            ensure!(valid_network(&address), "invalid network URL address");
+            requested.net.insert(address);
+        }
+        Ok(requested)
+    }
+
     pub(super) fn configured(&self, settings: &Map<String, Value>) -> bool {
         self.settings_schema.iter().all(|(name, field)| {
             !field.required

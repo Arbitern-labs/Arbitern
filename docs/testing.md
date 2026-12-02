@@ -63,7 +63,7 @@ P2d 驗證先在 `web/control-ui` 運行 `npm run build`，再用 `ARBITERN_PLAY
 
 人工全平殘留分賬迴歸：`cargo test -p arb-engine --bin arb-engine repair_runtime::tests::manual_close` 覆蓋合約分賬非零、賬戶已空時，經當前掛單及 REST 覈驗後持久 reset、自動停用和重啓回放；參數覆蓋 Binance UM、OKX Swap、Bybit Futures、Gate CrossEx。REST 失敗、真實倉位重新非零或本腿仍有未知原單時保留分賬/身份；共享賬戶的其他卡片不受影響。`node scripts/test-manual-close-card.cjs` 使用本地 SSR 驗證 A 爲零、B 爲 0.08 CL 時顯示 `清倉 0.08 CL`，零與未知持倉分別顯示 `0` 和 `--`，英文標籤及只帶卡片 ID 的 bodyless close 請求不變。
 
-機會源倍率迴歸：`cargo test -p arb-engine --bin arb-engine opportunity_source_api::tests` 覆蓋 Bybit `10000SATSUSDT` / Gate `SATS_USDT`、Aster `1000LUNCUSDT` / Gate 與 Bitget `LUNC` 在價差榜和資金費榜中的單次價格歸一、原生身份與數量倍率保留、USDT 比較價選擇，以及比較價缺失時不回退原生報價。全部使用本地 JSON 夾具，不連接上游或交易所。
+機會源比較價、倍率、資金費和資產配對迴歸使用 `deno test plugins/opportunities/boards.test.mjs`。內置套件與本機假源的授權驗收見[插件運行時](plugin-runtime.md#本地驗證)。
 
 工作臺隔離流程：先在 `web/control-ui` 執行 `npm run build`，再在倉庫根目錄運行 `node scripts/test-ui-workflow.cjs` 和 `node scripts/test-card-controls.cjs`。通過 `ARBITERN_PLAYWRIGHT_MODULE` 指向已安裝的 Playwright 模塊，可用 `ARBITERN_TEST_BROWSER_PATH` 指定 Chromium。腳本從臨時本地服務讀取生產構建，HTTP API 與 WebSocket 均使用夾具。
 

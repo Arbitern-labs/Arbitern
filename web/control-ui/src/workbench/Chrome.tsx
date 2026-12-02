@@ -1,4 +1,4 @@
-//! 工作台外框（方案 I 原型）：顶栏（品牌、自选 / 机会 / 进阶机会（截面价差）/ 利润 / 设置、搜索价差或命令、官方社交账号、主题、添加价差）、命令面板（⌘K / “/”）与状态栏。
+//! 工作台外框（方案 I 原型）：顶栏（品牌、自选 / 利润 / 设置与已启用插件、搜索价差或命令、官方社交账号、主题、添加价差）、命令面板（⌘K / “/”）与状态栏。
 //! 状态栏显示各交易所下单延迟、权益合计、今日净收益与最高风险，权益与收益各自定时读取；命令面板只调用工作台传入的动作。
 //! 不负责页面内容与交易写操作。
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -15,12 +15,12 @@ import { usePageVisible } from "../usePageVisible";
 /** 左上角显示的应用版本（SemVer，如 v1.4.0 或开发版 v1.5.0-dev.3）。 */
 const APP_VERSION = __APP_VERSION__;
 
-export type Page = "watch" | "opps" | "profit" | "monitor" | "settings" | `plugin:${string}`;
+export type Page = "watch" | "profit" | "settings" | `plugin:${string}`;
 
 export function TopBar({ theme, page, counts, plugins, onPage, onPalette, onTheme, onAdd }: {
   theme: "dark" | "light";
   page: Page;
-  counts: { watch: number; opps: number | null };
+  counts: { watch: number };
   plugins: ReadonlyArray<{ id: string; title: string }>;
   onPage: (p: Page) => void;
   onPalette: () => void;
@@ -32,7 +32,7 @@ export function TopBar({ theme, page, counts, plugins, onPage, onPalette, onThem
     <div className="wbp" data-theme={theme} style={{ display: "contents" }}><header className="topbar">
       <div className="brand"><span className="logo-mark" aria-hidden="true" /><b className="brand-wordmark">Arbitern</b></div>
       <nav className="pages" role="tablist" aria-label={t("页面")}>
-        {([["watch", t("自选"), counts.watch], ["opps", t("机会"), counts.opps], ["monitor", t("进阶机会"), null], ["profit", t("利润"), null], ["settings", t("设置"), null]] as const).map(([k, l, n]) => (
+        {([["watch", t("自选"), counts.watch], ["profit", t("利润"), null], ["settings", t("设置"), null]] as const).map(([k, l, n]) => (
           <button key={k} type="button" role="tab" aria-selected={page === k} className={`page ${page === k ? "on" : ""}`} onClick={() => onPage(k)}>{l}{n == null ? null : <span className="n">{n.toLocaleString("en-US")}</span>}</button>))}
         {plugins.map(({ id, title }) => {
           const key = `plugin:${id}` as const;

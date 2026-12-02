@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchBoards, normalizeBoards, pairMarkets, parseSourceUrl, rank } from "./opportunities.mjs";
+import { fetchBoards, normalizeBoards, pairMarkets, parseSourceUrl, rank } from "./boards.ts";
 
 function leg(venue, nativeSymbol, midpoint, identity = "crypto:asset", product = "perp") {
   return {
@@ -62,7 +62,7 @@ test("funding board failure degrades to price board, price board failure propaga
 
 test("source configuration accepts only HTTP(S) URLs without credentials", () => {
   for (const value of [undefined, "", "/relative", "ftp://example.test", "https://user:pass@example.test"]) {
-    assert.throws(() => parseSourceUrl(value), /ARBITERN_OPPORTUNITIES_SOURCE_URL/);
+    assert.throws(() => parseSourceUrl(value), /sourceUrl/);
   }
   assert.equal(parseSourceUrl("http://example.test/api").href, "http://example.test/api");
 });

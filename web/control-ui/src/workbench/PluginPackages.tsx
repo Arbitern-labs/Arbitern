@@ -52,6 +52,16 @@ function PluginPackageEditor({ item, busy, onSave }: {
   const [settings, setSettings] = useState<Record<string, unknown>>(() => ({ ...item.settings }));
   const requested = permissionDraft(item.permissions);
   const definitions = Object.entries(item.settingsSchema);
+  const source = item.networkUrlSetting ? settings[item.networkUrlSetting] : undefined;
+  let sourceAddress = "";
+  if (typeof source === "string" && source) {
+    try {
+      const url = new URL(source);
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        sourceAddress = `${url.hostname}:${url.port || (url.protocol === "https:" ? "443" : "80")}`;
+      }
+    } catch { /* Core validates the setting on save. */ }
+  }
   const save = () => {
     const next: Record<string, unknown> = {};
     for (const [key, definition] of definitions) {
@@ -68,7 +78,7 @@ function PluginPackageEditor({ item, busy, onSave }: {
       {(["net", "scopes", "cardIds", "symbolKeys", "commandCardIds"] as const).map((key) => {
         const label = key === "net" ? t("网络地址") : key === "scopes" ? t("Core 权限范围")
           : key === "cardIds" ? t("卡片授权") : key === "symbolKeys" ? t("品种授权") : t("命令卡授权");
-        return <SItem key={key} label={label} desc={requested[key] || t("插件未申请此权限")}>
+        return <SItem key={key} label={label} desc={(key === "net" && sourceAddress) || requested[key] || t("插件未申请此权限")}>
           <textarea className="plugin-textarea" aria-label={label} disabled={busy} value={approval[key]} rows={key === "net" ? 2 : 3}
             onChange={(event) => setApproval((current) => ({ ...current, [key]: event.target.value }))} />
         </SItem>;

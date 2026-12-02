@@ -528,10 +528,6 @@ async function handleApi(route, state) {
       })),
     });
   }
-  if (pathname === "/api/v1/opportunity-feed" && method === "GET") {
-    if (state.opportunityFeed === null) return responseJson(route, { error: { code: "not_configured", message: "未接入" } }, 404);
-    return responseJson(route, state.opportunityFeed ?? { source: "mock", coins: [] });
-  }
   if (pathname === "/api/v1/opportunity-metrics" && method === "GET") {
     return responseJson(route, state.opportunities.map((o) => ({
       id: o.id,
@@ -1281,8 +1277,6 @@ async function assertWorkbenchNavigation(page, state) {
   const writes = state.mutations.length;
   const pages = [
     ["自选", page.getByRole("region", { name: "自选价差卡片" })],
-    ["机会", page.getByRole("region", { name: "机会", exact: true })],
-    ["进阶机会", page.locator('iframe[title="截面价差监控"]')],
     ["利润", page.getByRole("main", { name: "利润" })],
     ["设置", page.getByRole("tablist", { name: "交易所" })],
   ];
@@ -1871,68 +1865,6 @@ async function assertWorkbenchSpotRule(page, state) {
   await editor.waitFor({ state: "hidden" });
 }
 
-async function assertXsecPairQuotes(page, state) {
-  const members = [MARKETS[0], MARKETS[6], MARKETS[7]];
-  await page.evaluate((members) => {
-    localStorage.setItem("arbitern.wb.xsec-groups", JSON.stringify([{ id: "p2d", name: "配对报价测试", members }]));
-    localStorage.setItem("arbitern.wb.xsec-selected", JSON.stringify("p2d"));
-    localStorage.setItem("xsec.view", "group");
-  }, members);
-  const opportunityFeeds = [];
-  const recordFeed = (request) => {
-    if (new URL(request.url()).pathname === "/api/v1/opportunity-feed") opportunityFeeds.push(request.url());
-  };
-  page.on("request", recordFeed);
-  state.xsecActive = true;
-  state.xsecMoveAt = Date.now() - 15 * 60_000;
-  let releaseQuotes;
-  state.xsecQuoteGate = new Promise((resolve) => { releaseQuotes = resolve; });
-  try {
-    await page.getByRole("tab", { name: "进阶机会" }).click();
-    const monitor = page.frameLocator('iframe[title="截面价差监控"]');
-    const validity = monitor.locator("#valBody");
-    await monitor.locator("#status").filter({ hasText: "已更新" }).waitFor();
-    const pairBoard = async () => ({
-      order: await monitor.locator(".prow").evaluateAll((rows) => rows.map(({ dataset }) => [dataset.a, dataset.b])),
-      count: await monitor.locator('#pairFilter [data-f="over"]').innerText(),
-      summary: await monitor.locator("#vSub").innerText(),
-    });
-    const historical = await pairBoard();
-    assert.equal(historical.count, "超阈值 3");
-    releaseQuotes();
-    await validity.getByText(/资金费（卖腿收/).waitFor();
-    assert.match(await validity.innerText(), /取自实时盘口/);
-    assert.deepEqual(await pairBoard(), historical);
-    assert.match(await validity.innerText(), /− 盘口 1\.99%/);
-    const first = state.xsecQuotes.at(-1);
-    assert(first.every((symbol) => members.some((m) => symbol === `${m.venue}:${m.market_type}:${m.instrument}`)));
-    const beforeSwitch = state.xsecQuotes.length;
-    state.xsecStale = true;
-    const next = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/markets/pair-quotes");
-    await monitor.locator(".prow:not(.sel)").first().click();
-    await next;
-    await validity.getByText(/某条腿没有最新报价/).waitFor();
-    assert.match(await validity.innerText(), /手续费 0\.20%/);
-    assert.equal(await validity.getByText(/资金费（卖腿收/).count(), 0);
-    assert.equal(state.xsecQuotes.length, beforeSwitch + 1);
-    const second = state.xsecQuotes.at(-1);
-    assert.notDeepEqual(second, first);
-
-    const start = state.mutations.length;
-    await monitor.locator('button[data-act="add"]').click();
-    const watch = await waitForMutation(state, (item) => item.method === "POST" && item.url === "/api/v1/opportunities"
-      && state.mutations.indexOf(item) >= start, "xsec watch regression ratio");
-    assert(Number(watch.body.regression_ratio) > 0);
-    assert.deepEqual([watch.body.first, watch.body.second].map((m) => `${m.venue}:${m.market_type}:${m.instrument}`).sort(), second);
-    assert.deepEqual(opportunityFeeds, []);
-  } finally {
-    releaseQuotes();
-    state.xsecActive = false;
-    page.off("request", recordFeed);
-    await page.getByRole("tab", { name: /^自选/ }).click();
-  }
-}
-
 async function assertCoreHistoryCharts(page, state) {
   // Earlier strategy flows cover the original BTC watch in the same direction.
   const watch = opportunityFrom(MARKETS[1], MARKETS[0], "opp-history");
@@ -2005,7 +1937,6 @@ async function run() {
     ["spot", "native spot and futures selection, contract-only leverage, and mixed ratio create", assertWorkbenchSpotRule],
     ["fr", "futures-ratio precision, regression, and basis conversion", assertWorkbenchRatio],
     ["risk", "native-pair filtering, stale quotes, risk, and terminal", assertWorkbenchRisk],
-    ["xsec", "selected pair quotes, stale BBO fallback, and regression-ratio watch", assertXsecPairQuotes],
     ["history", "Core spread history, minute backfill, rate history, and live chart", assertCoreHistoryCharts],
   ];
   const focused = new Map([
@@ -2019,7 +1950,6 @@ async function run() {
     ["--cards-only", ["risk"]],
     ["--pair-identity-only", ["spot", "risk"]],
     ["--risk-only", ["risk"]],
-    ["--xsec-only", ["xsec"]],
     ["--history-only", ["history"]],
   ]);
   const args = process.argv.slice(2);

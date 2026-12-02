@@ -326,16 +326,17 @@
   <div class="how"><p data-i18n-html="how1"></p><p data-i18n-html="how2"></p><p data-i18n-html="how3"></p><p data-i18n-html="how4"></p></div>
 </aside>
 
-<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-<script>
-// 截面价差监控（由 market-monitors 的 Memory Gap Monitor 改写，界面与计算对齐其最终版 v5「中性监控」）。
-// 监控组由工作台（父页面）保存和编辑，经 postMessage 发来；本页按组读取后端 /api/v1/markets/minute-candles?interval=5m
-// 的 5 分钟线（由闭合 1 分钟线聚合，任意交易所 / 产品），放进 5 分钟网格后计算：
+<script src="./chart.js"></script>
+<script type="module">
+import { startPlugin } from "./bridge.mjs";
+const plugin = await startPlugin();
+// 截面价差监控：页面计算、监控组编辑和行情读取都在插件面板内完成。
+// 监控组在面板内编辑，经宿主通道保存。本页把 Core 的 5 分钟线放进同一时间网格后计算：
 //   成员偏离 = 窗口涨跌 − β × 组内其他成员平均涨跌（去组均值），只用于“相对组内强弱”；
 //   配对按比值计算（两腿不是同一标的，不做价差）：比值偏离 = (A/B)(t) ÷ (A/B)(t − 窗口) − 1，单位 %，不做 β 调整；
 //   按纽约时间划分时段（隔夜 / 盘前 / 盘中 / 盘后，周末或美股假日合为一段），每个时段、每个配对一条阈值 =
 //   max(成本下限, k × σ, q 分位)：σ 与分位只用前 20 个同类已结束时段的收盘点（至少 10 个，周末至少 3 个），
-//   成本下限 = 4 次成交手续费 + 最低利润；当前读数再用实时盘口的一次开平滑点抬高下限（参考上游 Memory Gap Monitor 2026-11-24 版）；
+//   成本下限 = 4 次成交手续费 + 最低利润；当前读数再用实时盘口的一次开平滑点抬高下限；
 //   方向 = |比值偏离| 30 分钟内的变化（±0.10% 以内为持平）。
 // 所选配对另给出：扣成本净价差估算（盘口与资金费来自控制面配对报价，手续费为页面参数）、
 //   按本配对历史超阈值事件统计的偏离收窄 50% / 80% / 归零所需时间，以及相关性骤降、单腿放量、单边漂移的风险提示。
@@ -346,7 +347,6 @@
 // 本页不给开平仓或数量；净价差、回归时间与风险提示只是描述性估算；“加入自选”由父页面创建只看行情的组合；本页不下单、不写后端。
 (function (plugin) {
   const STEP = 300000, MIN = 60000, HOUR = 3600000, DAY = 86400000, REFRESH_MS = 30000;
-  const API = '/api/v1';
   // ---------- languages ----------
   const I18N = {
     en: {
@@ -378,7 +378,7 @@
       xr_time: 'Crossed (your time)', th_pair: 'Pair', xr_session: 'Session', xr_spread: 'Ratio deviation', xr_thr: 'Threshold', xr_peak: 'Widest after', xr_back: 'Back under the threshold',
       xr_after: 'after {d}', xr_still: 'still over', xr_never: 'not in that session', rec_none: 'No threshold crossings in the loaded history yet.',
       xr_sum: '{n} threshold crossings in the loaded history ({w} window); the ratio deviation fell back under the threshold within the same session in {p}% of them.',
-      hdr_line: '{win} {a}', lc_missing: 'The chart library did not load (cdn.jsdelivr.net).',
+      hdr_line: '{win} {a}', lc_missing: 'The chart library did not load.',
       kv_src: 'Source', srcVal: 'backend 5-minute candles (from closed 1-minute), refreshed every 30 s', kv_hist: 'History', histVal: '{d} days, {n} requests',
       pill_live: '<b>LIVE</b> · newest candle {ago}', pill_quiet: '<b>DELAYED</b> · newest candle {ago}', pill_off: '<b>NO DATA</b>', ago: '{m} min ago',
       history_unavailable: 'Candle history unavailable', st_loadingHist: 'Loading candles {done}/{total}…', st_backfill: 'Recent day shown; loading the rest of the lookback {done}/{total}…', st_live: 'Up to date · {t}', st_fail: 'Load failed: {msg}', st_displayErr: 'Display error: {msg}', st_nogroup: 'No group selected',
@@ -435,7 +435,7 @@
       xr_time: '超过时间（本地）', th_pair: '配对', xr_session: '时段', xr_spread: '比值偏离', xr_thr: '阈值', xr_peak: '之后最宽', xr_back: '回到阈值以下',
       xr_after: '{d} 后', xr_still: '仍在阈值以上', xr_never: '该时段内没有', rec_none: '已载入的历史里还没有超过阈值的记录。',
       xr_sum: '已载入历史中共 {n} 次超过阈值（{w} 窗口）；其中 {p}% 在同一时段内回到阈值以下。',
-      hdr_line: '{win} {a}', lc_missing: '图表库没有加载（cdn.jsdelivr.net）。',
+      hdr_line: '{win} {a}', lc_missing: '图表库没有加载。',
       kv_src: '来源', srcVal: '后端 5 分钟线（由闭合 1 分钟线聚合），每 30 秒刷新', kv_hist: '历史', histVal: '{d} 天，{n} 次请求',
       pill_live: '<b>实时</b> · 最新 K 线 {ago}', pill_quiet: '<b>延迟</b> · 最新 K 线 {ago}', pill_off: '<b>无数据</b>', ago: '{m} 分钟前',
       history_unavailable: 'K 线历史暂不可用', st_loadingHist: '正在读取 K 线 {done}/{total}…', st_backfill: '已显示最近一天，正在补齐回看期 {done}/{total}…', st_live: '已更新 · {t}', st_fail: '读取失败：{msg}', st_displayErr: '显示出错：{msg}', st_nogroup: '没有选中的监控组',
@@ -485,14 +485,14 @@
   const quant = (a, p) => { const s = a.filter(isFinite).sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : NaN; };
   const dur = ms => { const m = Math.max(0, Math.round(ms / MIN)), h = Math.floor(m / 60); return m < 60 ? tr('dur_m', { m }) : h < 24 ? tr('dur_hm', { h, m: m % 60 }) : tr('dur_dh', { d: Math.floor(h / 24), h: h % 24 }); };
   const winTxt = h => (LANG === 'en' ? h + 'h' : h + ' 小时');
-  const store = plugin?.store ?? { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* no storage */ } } };
+  const store = plugin.store;
   const med = a => { const s = a.filter(isFinite).sort((x, y) => x - y), m = s.length; return m ? (m % 2 ? s[(m - 1) / 2] : (s[m / 2 - 1] + s[m / 2]) / 2) : NaN; };
   const fmtPx = p => !isFinite(p) ? '–' : p >= 1000 ? p.toFixed(1) : p >= 100 ? p.toFixed(2) : p >= 10 ? p.toFixed(3) : p >= 1 ? p.toFixed(4) : p.toPrecision(4);
   const pctS = v => !isFinite(v) ? '–' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + '%';
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const status = html => { el('status').innerHTML = html; };
 
-  // ---------- New York sessions (from Memory Gap Monitor's GapEngine) ----------
+  // ---------- New York sessions ----------
   // 隔夜（UTC 0 点或前一交易日 20:00 起至纽约 04:00）、盘前 04:00–09:30、盘中 09:30–16:00、盘后 16:00–20:00；
   // 周末或美股假日合为一段 closed。时段首尾相接，一个收盘点 t 属于 start < t ≤ end 的时段。
   const NY = 'America/New_York';
@@ -539,7 +539,7 @@
   let ivMin = [5, 15, 60].includes(+store.get('xsec.iv')) ? +store.get('xsec.iv') : 5;
   // 偏离图显示哪些时段的阈值线；null = 只显示当前时段类型。
   let thrShow = (() => { try { const v = JSON.parse(store.get('xsec.thrShow') || 'null'); return Array.isArray(v) ? v : null; } catch (e) { return null; } })();
-  const toParent = plugin ? msg => { void plugin.send(msg); } : msg => { try { window.parent.postMessage(msg, location.origin); } catch (e) { /* standalone */ } };
+  const toParent = msg => { void plugin.send(msg); };
   // 阈值与成本参数（存本浏览器）：k = σ 倍数（0 = 不用 σ）、q = 分位数、fee = 每次成交手续费 %、edge = 扣成本后至少留的 %。
   const CFG_DEF = { k: 2, q: 0.9, fee: 0.05, edge: 0.2 }, CFG_LIM = { k: [0, 5], q: [0.75, 0.99], fee: [0, 0.5], edge: [0, 5] };
   const cfg = (() => {
@@ -560,12 +560,8 @@
     if (symbols.length !== 2) return;
     const request = new AbortController();
     booksRequest = request;
-    const q = new URLSearchParams();
-    symbols.forEach(symbol => q.append('symbol', symbol));
     try {
-      const r = plugin ? await plugin.data('pair-quotes', q, request.signal) : await fetch(`${API}/markets/pair-quotes?${q}`, { cache: 'no-store', credentials: 'same-origin', signal: request.signal });
-      if (!r.ok) throw new Error('pair quotes unavailable');
-      const j = await r.json();
+      const j = await plugin.pairQuotes(symbols, request.signal);
       if (request.signal.aborted) return;
       books.clear();
       const funding = new Map(j.funding.map(row => [row.symbol, row]));
@@ -616,14 +612,8 @@
   }
   async function candles(m, from, to) {
     requestsMade++;
-    if (plugin) {
-      try { return await plugin.candles(m.id, from, to); }
-      catch { throw new Error(tr('history_unavailable')); }
-    }
-    const q = new URLSearchParams({ market: m.market, pair: m.instrument, from: String(from), to: String(to), interval: '5m' });
-    const r = await fetch(`${API}/markets/minute-candles?${q}`, { cache: 'no-store', credentials: 'same-origin' });
-    if (!r.ok) { let msg = 'HTTP ' + r.status; try { const j = await r.json(); msg = (j.error && j.error.message) || msg; } catch (e) { /* not json */ } throw new Error(`${m.base}: ${msg}`); }
-    return r.json();
+    try { return await plugin.candles(m.id, from, to); }
+    catch { throw new Error(tr('history_unavailable')); }
   }
   const putAll = (c, j) => {
     // 第 5 项为成交额（计价币，交易所未提供时为 0 或缺失），只用于单腿放量提示
@@ -687,7 +677,7 @@
       if (seq !== loadSeq) return false;
       NAMES.forEach(s => { for (const t of mins[s].keys()) if (t < keep) mins[s].delete(t); entry(MEM[s]).from = Math.max(entry(MEM[s]).from, keep); });
       loadedFrom = keep;
-      if (plugin) loadErr = NAMES.every(s => errors[MEM[s].id]) ? tr('history_unavailable') : null;
+      loadErr = NAMES.every(s => errors[MEM[s].id]) ? tr('history_unavailable') : null;
       return true;
     } finally { refreshing = false; }
   }
@@ -1100,7 +1090,7 @@
     return `<div class="vline">${tr('cost_net', { net: `<b class="num ${net >= 0 ? 'pos' : 'neg'}">${pc(net)}</b>` })} ${parts}${isFinite(c.fund) ? ' · ' + tr('cost_fund', { f: pc(c.fund) }) : ''}${thr}</div>`;
   }
 
-  // ---------- ① candlesticks of the selected pair's two legs (TradingView Lightweight Charts) ----------
+  // ---------- ① candlesticks of the selected pair's two legs ----------
   const LCH = typeof window !== 'undefined' ? window.LightweightCharts : null;
   let charts = {}, syncing = false, syncingX = false, candlesReady = false, candleData = false;
   const cssv = n => { try { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); } catch (e) { return '#888'; } };
@@ -1149,7 +1139,7 @@
         localization: { timeFormatter: t => `${ld(t * 1000)} ${lt(t * 1000)}`, priceFormatter: p => fmtPx(p) },
         crosshair: { mode: 0 }
       });
-      const candle = chart.addCandlestickSeries({ ...candleColors(), borderVisible: false });
+      const candle = chart.addSeries(LCH.CandlestickSeries, { ...candleColors(), borderVisible: false });
       charts[s] = { s, chart, candle, box, bars: [] };
     });
     // 所有 K 线共用时间轴与十字光标，并联动偏离图
@@ -1236,7 +1226,7 @@
     }).join('');
     const kv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
     el('health').innerHTML = kv(tr('kv_src'), tr('srcVal')) + kv(tr('kv_hist'), tr('histVal', { d: lookDays, n: requestsMade }));
-    el('feedSrc').textContent = '/api/v1/markets/minute-candles';
+    el('feedSrc').textContent = 'Core 5-minute candles';
     const newest = Math.min(...NAMES.map(lastMin)), age = (tNow - newest - MIN) / MIN, pill = el('pill');
     if (!G) { pill.className = 'pill'; el('pillText').textContent = tr('loading'); }
     else if (!isFinite(newest)) { pill.className = 'pill off'; el('pillText').innerHTML = tr('pill_off'); }
@@ -1368,7 +1358,7 @@
         if (!alive()) return;
         recalcHome();
       }
-        status(plugin && [...uniq.values()].every(m => !entry(m).bars.size) ? tr('history_unavailable') : tr('st_live', { t: lt(now()) }));
+        status([...uniq.values()].every(m => !entry(m).bars.size) ? tr('history_unavailable') : tr('st_live', { t: lt(now()) }));
     } finally { if (seq === homeSeq) homeBusy = false; }
   }
   function renderHome() {
@@ -1389,7 +1379,7 @@
           <span class="nm">${esc(r.a)} / ${esc(r.b)} ${shortDir(r.d30)}</span><span class="num r" style="font-weight:650">${pc(r.d)}</span>${barHtml(r)}<span class="num r" style="font-size:12px;font-weight:700;color:${r.over ? 'var(--warn)' : 'var(--ink-2)'}">${pctTxt(r)}</span></button>`).join('') : ''}</div>`;
     }).join('') : `<div class="note" style="padding:8px">${tr('noGroup')}</div>`) + `<button type="button" class="gnew" data-new="1">${tr('home_new')}</button>`;
   }
-  function setView(v) { view = v; plugin?.setActive(v === 'group'); store.set('xsec.view', v); el('app').className = 'app' + (v === 'home' ? ' home' : ''); }
+  function setView(v) { view = v; plugin.setActive(v === 'group'); store.set('xsec.view', v); el('app').className = 'app' + (v === 'home' ? ' home' : ''); }
   // 从总览点进来要选中的配对（成员 id）换成当前组的成员键
   function applyPending() {
     if (!pendingPair) return;
@@ -1452,10 +1442,7 @@
       addBusy = false; addMsg = { err: !d.ok, text: d.message }; renderAdd();
     }
   }
-  if (plugin) plugin.onMessage(receive);
-  else window.addEventListener('message', e => {
-    if (e.source === window.parent && e.origin === location.origin && e.data && typeof e.data === 'object') receive(e.data);
-  });
+  plugin.onMessage(receive);
 
   // ---------- controls ----------
   const hit = (e, sel) => e.target && e.target.closest && e.target.closest(sel);
@@ -1538,7 +1525,7 @@
     if (!G || !NAMES.length) return;
     const seq = loadSeq, previousBooks = booksRequest;
     if (await refresh(seq) && seq === loadSeq && view === 'group') {
-      safeRecompute(); setCandleData(false); status(loadErr && plugin ? esc(loadErr) : tr('st_live', { t: lt(now()) }));
+      safeRecompute(); setCandleData(false); status(loadErr ? esc(loadErr) : tr('st_live', { t: lt(now()) }));
     }
     if (seq === loadSeq && view === 'group' && previousBooks === booksRequest) void loadBooks(true);
   }, REFRESH_MS);
@@ -1546,7 +1533,7 @@
   renderAll();
   toParent({ type: 'xsec:ready' });
   window.__monitor = { get views() { return views; }, get group() { return group; }, get crossings() { return crossings; }, get summaries() { return summaries; }, get view() { return view; }, pairRows, recompute };
-})(/* plugin transport */);
+})(plugin);
 </script>
 </body>
 </html>

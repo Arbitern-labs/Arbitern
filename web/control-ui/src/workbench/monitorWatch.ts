@@ -12,6 +12,3 @@ export function monitorWatch(long: Leg, short: Leg, watches: OpportunityView[], 
     : Number(watches.find((w) => `w:${w.id}` === id)?.regression_ratio);
   return { id, baseline: base != null && Number.isFinite(base) && base > 0 ? base : null };
 }
-
-export const MONITOR_GROUPS_KEY = "arbitern.wb.xsec-groups";
-export const MONITOR_SELECTED_KEY = "arbitern.wb.xsec-selected";

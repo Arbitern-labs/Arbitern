@@ -121,9 +121,10 @@ export interface CommandResponse {
 }
 
 export interface CoreMarketClient {
-  specs(symbols: string[] | string): Promise<MarketRow[]>;
-  funding(symbols: string[] | string): Promise<MarketRow[]>;
-  snapshot(symbols: string[] | string): Promise<MarketRow[]>;
+  specs(symbols: string[] | string, timeoutMs?: number): Promise<MarketRow[]>;
+  funding(symbols: string[] | string, timeoutMs?: number): Promise<MarketRow[]>;
+  snapshot(symbols: string[] | string, timeoutMs?: number): Promise<MarketRow[]>;
+  liveBbo(symbols: string[], snapshot: MarketRow[], timeoutMs?: number): Promise<Map<string, MarketRow>>;
   lease(symbols: string[] | string, timeoutMs?: number): Promise<Map<string, MarketRow>>;
 }
 
@@ -178,9 +179,18 @@ export class CoreClient {
 
     this.catalogGroups = (query = {}) => this.#catalogGroups(query);
     this.markets = {
-      specs: (symbols) => this.#market("specs", symbols),
-      funding: (symbols) => this.#market("funding", symbols),
-      snapshot: (symbols) => this.#market("snapshot", symbols),
+      specs: (symbols, timeoutMs) => this.#market("specs", symbols, timeoutMs),
+      funding: (symbols, timeoutMs) => this.#market("funding", symbols, timeoutMs),
+      snapshot: (symbols, timeoutMs) => this.#market("snapshot", symbols, timeoutMs),
+      liveBbo: async (symbols, snapshot, timeoutMs) => {
+        const quotes = new Map(snapshot.map((row) => [row.symbol, row]));
+        const missing = symbols.filter((symbol) => quotes.get(symbol)?.status !== "fresh");
+        if (missing.length) {
+          const leased = await this.markets.lease(missing, timeoutMs).catch(() => new Map<string, MarketRow>());
+          for (const [symbol, row] of leased) quotes.set(symbol, row);
+        }
+        return quotes;
+      },
       lease: (symbols, timeoutMs) => this.#lease(normalizeSymbols(symbols), timeoutMs ?? 1_800),
     };
     this.lease = this.markets.lease;
@@ -199,14 +209,14 @@ export class CoreClient {
     return catalogCollection(await this.#catalogRequest);
   }
 
-  async catalogPage(query: { venue?: string; market_type?: string; q?: string; cursor?: string; limit?: number } = {}): Promise<CatalogPage> {
+  async catalogPage(query: { venue?: string; market_type?: string; q?: string; cursor?: string; limit?: number } = {}, timeoutMs?: number): Promise<CatalogPage> {
     const params = new URLSearchParams();
     for (const key of ["venue", "market_type", "q", "cursor"] as const) {
       const value = query[key];
       if (value !== undefined) params.set(key, value);
     }
     if (query.limit !== undefined) params.set("limit", String(query.limit));
-    return this.#getJson<CatalogPage>("/catalog", params);
+    return this.#getJson<CatalogPage>("/catalog", params, timeoutMs);
   }
 
   async #loadCatalog(): Promise<CatalogItem[]> {
@@ -233,21 +243,21 @@ export class CoreClient {
     return this.#getJson<CatalogGroupsPage>("/catalog/groups", params);
   }
 
-  async #market(path: "specs" | "funding" | "snapshot", input: string[] | string): Promise<MarketRow[]> {
+  async #market(path: "specs" | "funding" | "snapshot", input: string[] | string, timeoutMs?: number): Promise<MarketRow[]> {
     const symbols = normalizeSymbols(input);
     const params = new URLSearchParams();
     for (const symbol of symbols) params.append("symbol", symbol);
-    const page = await this.#getJson<MarketPage>(`/markets/${path}`, params);
+    const page = await this.#getJson<MarketPage>(`/markets/${path}`, params, timeoutMs);
     return page.items;
   }
 
-  async #getJson<T>(path: string, query = new URLSearchParams()): Promise<T> {
+  async #getJson<T>(path: string, query = new URLSearchParams(), timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
     const url = new URL(`${CORE_PREFIX}${path}`, this.#origin);
     url.search = query.toString();
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${this.#bearer}`, Accept: "application/json" },
       redirect: "error",
-      signal: AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) throw await CoreError.fromResponse(response);
     return await response.json() as T;

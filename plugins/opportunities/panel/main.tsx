@@ -14,6 +14,25 @@ type Market = {
   funding: { rate: string; hours: number; next: number | null } | null;
 };
 type Feed = Record<Board, Row[]> & { markets: Record<string, Market> };
+type BoardState = { status: "unconfigured" | "unavailable" | "loading" | "ready"; feed?: Feed };
+
+async function readBoards(): Promise<BoardState> {
+  const { status, revision } = await hostRequest("boards", {}) as BoardState & { revision?: number };
+  if (status !== "ready") return { status };
+  const feed: Feed = { markets: {}, spread: [], carry: [] };
+  for (const board of ["spread", "carry"] as const) {
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const { rows, markets, next } = await hostRequest("board.page", { board, offset, revision }) as {
+        rows: Row[]; markets: Feed["markets"]; next: number | null;
+      };
+      feed[board].push(...rows);
+      Object.assign(feed.markets, markets);
+      offset = next;
+    }
+  }
+  return { status, feed };
+}
 type Projection<T> = { status: string; data: T | null };
 type Live = Record<string, {
   spec: Projection<{ quote_asset: string; trading_status: string }>;
@@ -33,23 +52,20 @@ const percent = (value: number | null, digits = 3) => value === null ? "—" : v
 const age = (value: number) => value > 0 ? Math.max(0, Math.round((Date.now() - value) / 1000)) + "s" : "—";
 const volume = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 });
 
-function useRead<T>(path: string | null, interval: number) {
-  const [data, setData] = useState<{ path: string; value: T }>();
+function useRead<T>(op: "boards" | "live", interval: number, pair?: string) {
+  const [data, setData] = useState<{ pair?: string; value: T }>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!path) return;
+
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function read() {
       let delay = interval;
-      if (!document.hidden) {
+      if (!document.hidden && isConnected()) {
         try {
-          const response = await fetch(new URL(path!, location.href), {
-            credentials: "omit", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(28_000)]),
-          });
-          if (!response.ok) throw new Error();
-          const value: T = await response.json();
-          setData({ path: path!, value });
+          const value = (op === "boards" ? await readBoards() : await hostRequest("live", { pair })) as T;
+          if (controller.signal.aborted) return;
+          setData({ pair, value });
           setFailed(false);
         } catch {
           if (controller.signal.aborted) return;
@@ -61,8 +77,8 @@ function useRead<T>(path: string | null, interval: number) {
     }
     void read();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [path, interval]);
-  return { data: data?.path === path ? data.value : undefined, failed };
+  }, [op, pair, interval]);
+  return { data: data && data.pair === pair ? data.value : undefined, failed };
 }
 
 function Funding({ market, live }: { market: Market; live?: Live[string] }) {
@@ -78,7 +94,7 @@ function Funding({ market, live }: { market: Market; live?: Live[string] }) {
 }
 
 function Detail({ row, markets, close }: { row: Row; markets: Feed["markets"]; close: () => void }) {
-  const { data, failed } = useRead<Live>("/api/live?" + new URLSearchParams({ pair: row.id }), 2500);
+  const { data, failed } = useRead<Live>("live", 2500, row.id);
   return <aside>
     <header><h2>{row.base} · 機會詳情</h2><button onClick={close}>關閉</button></header>
     {failed && <p role="status">Core 行情暫不可用</p>}
@@ -101,7 +117,11 @@ function Detail({ row, markets, close }: { row: Row; markets: Feed["markets"]; c
 }
 
 function App() {
-  const { data, failed } = useRead<Feed>("/api/boards", 1000);
+  const { data: result, failed } = useRead<BoardState>("boards", 1000);
+  const data = result?.feed;
+  const status = failed || result?.status === "unavailable" ? "機會資料暫不可用"
+    : result?.status === "unconfigured" ? "source not configured"
+    : !data ? "正在讀取機會…" : null;
   const [board, setBoard] = useState<Board>("spread");
   const [sort, setSort] = useState<{ key: Sort; ascending: boolean }>({ key: "spread", ascending: false });
   const [query, setQuery] = useState("");
@@ -213,7 +233,7 @@ function App() {
         <option value="10000000">≥10M</option>
       </select>
       <label><input type="checkbox" checked={onlyNew} onChange={(e) => setOnlyNew(e.target.checked)} />隱藏本次已加入</label>
-      <span role="status">{failed ? "機會資料暫不可用" : !data ? "正在讀取機會…" : `${view.length} 組`}</span>
+      <span role="status">{status ?? `${view.length} 組`}</span>
     </header>
     <header aria-label="交易所篩選">
       {venues.map((venue) => <button key={venue} aria-pressed={!excluded.includes(venue)}

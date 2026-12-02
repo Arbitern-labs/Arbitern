@@ -23,10 +23,8 @@ import { CardWall } from "./CardWall";
 import { CardMenu, ConfirmDialog, Palette, StatusBar, TopBar, type CardMenuItem, type ConfirmRequest, type Page, type PaletteItem } from "./Chrome";
 import { DetailCenter, DetailSide, WatchCenter, WatchSide, type Draft } from "./Detail";
 import { DEFAULT_RANGE, type ChartRange } from "./SpreadChart";
-import { OppsPage, useOpportunityFeed } from "./Opps";
 import { ProfitPage } from "./ProfitPage";
 import { monitorWatch } from "./monitorWatch";
-import { MonitorPage } from "./MonitorPage";
 import { PluginHost, usePluginRegistry, type PreparePluginWatch } from "./PluginHost";
 import { copyText } from "./clipboard";
 import { useNewErrorNotice } from "./errorLog";
@@ -167,7 +165,6 @@ export function Workbench() {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [adding, setAdding] = useState(false);
   const [palette, setPalette] = useState(false);
-  const oppFeed = useOpportunityFeed(page === "opps");
   const halted = useHaltedMarkets();
   const mappings = useCoinNameMappings();
   const watchMetrics = useOpportunityMetrics();
@@ -493,10 +490,9 @@ export function Workbench() {
     ...watchViews.map((v) => ({ group: t("价差"), label: v.name, sub: t("{0} ⇄ {1} · 只看行情", [v.legs[0].short, v.legs[1].short]), run: () => { setPage("watch"); openDetail(v.id); } })),
     { group: t("操作"), label: t("添加价差"), key: "N", run: () => setAdding(true) },
     { group: t("页面"), label: t("打开自选"), run: () => setPage("watch") },
-    { group: t("页面"), label: t("打开机会"), run: () => setPage("opps") },
-    { group: t("页面"), label: t("打开进阶机会"), run: () => setPage("monitor") },
     { group: t("页面"), label: t("打开利润"), run: () => setPage("profit") },
     { group: t("页面"), label: t("打开设置"), run: () => setPage("settings") },
+    ...plugins.map(({ id, title }) => ({ group: t("页面"), label: title, run: () => setPage(`plugin:${id}`) })),
     { group: t("操作"), label: t("切换深浅主题"), run: toggleTheme },
   ];
 
@@ -507,7 +503,7 @@ export function Workbench() {
 
   return (
     <div className={`wb ${termMin ? "term-min" : ""} ${pageFull ? "page-full" : ""}`} data-theme={theme}>
-      <TopBar theme={theme} page={page} plugins={plugins} counts={{ watch: items.length + watchViews.length, opps: oppFeed.feed ? oppFeed.count : null }}
+      <TopBar theme={theme} page={page} plugins={plugins} counts={{ watch: items.length + watchViews.length }}
         onPage={setPage} onPalette={() => setPalette(true)} onTheme={toggleTheme} onAdd={() => setAdding(true)} />
 
       {page === "watch" ? (
@@ -543,14 +539,8 @@ export function Workbench() {
               onRemove={() => askRemove(watchSel.id)} />
           </> : null}
         </main>
-      ) : page === "opps" ? (
-        <OppsPage theme={theme} feed={oppFeed.feed} error={oppFeed.error} watches={opportunities} records={items} onCommitted={committed}
-          onOpenExisting={openExisting} />
       ) : page === "profit" ? (
         <ProfitPage theme={theme} records={items} views={views} onOpen={(id) => { setPage("watch"); openDetail(id); }} />
-      ) : page === "monitor" ? (
-        <MonitorPage theme={theme} watches={opportunities} records={items} onCommitted={committed}
-          onOpenExisting={openExisting} />
       ) : plugin ? (
         <PluginHost key={plugin.id} plugin={plugin} theme={theme} prepareWatch={preparePluginWatch}
           lookupWatch={pluginWatchLookup} openWatch={openExisting} />

@@ -17,18 +17,7 @@ const memberValid = (m) => m && ["venue", "market_type", "kind", "instrument"].e
 const groupValid = (g) => g && typeof g.id === "string" && typeof g.name === "string"
   && Array.isArray(g.members) && g.members.length >= 2 && g.members.length <= 8 && g.members.every(memberValid);
 
-let queue = Promise.resolve();
-function request(op, args) {
-  const result = queue.then(() => host.hostRequest(op, args));
-  queue = result.catch(() => undefined);
-  return result;
-}
-
-function pluginData(path, query, signal) {
-  const url = new URL("/api/" + path, location.href);
-  url.search = query;
-  return fetch(url, { credentials: "omit", cache: "no-store", signal });
-}
+const request = host.requestSerial;
 
 function stored(raw, fallback) {
   try { return JSON.parse(raw) ?? fallback; } catch { return fallback; }
@@ -36,7 +25,6 @@ function stored(raw, fallback) {
 
 export async function startPlugin() {
   await new Promise((resolve) => host.connected.addEventListener("ready", resolve, { once: true }));
-  await request("xsec.import", {}).catch(() => null);
   const previous = stored(await request("storage.get", { key: "groups" }).catch(() => null), {});
   const prefs = stored(await request("storage.get", { key: "prefs" }).catch(() => null), {});
   let groups = Array.isArray(previous.groups) ? previous.groups.filter(groupValid) : preset;
@@ -138,9 +126,7 @@ export async function startPlugin() {
       searchRequest = controller;
       timer = setTimeout(async () => {
         try {
-          const response = await pluginData("catalog", new URLSearchParams({ q }), controller.signal);
-          if (!response.ok) throw new Error();
-          const rows = await response.json();
+          const rows = await request("catalog", { q }, controller.signal);
           if (controller.signal.aborted) return;
           results = rows;
           if (!rows.length) status.textContent = label("没有找到品种", "No markets found");
@@ -188,7 +174,7 @@ export async function startPlugin() {
   }, 3000);
 
   return {
-    data: pluginData,
+    pairQuotes: (symbols, signal) => request("pair-quotes", { symbols }, signal),
     candles: (symbol, from, to) => host.hostRequest("xsec.candles", { symbol, from, to }),
     store: {
       get: (key) => prefs[key] ?? null,
