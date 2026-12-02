@@ -144,6 +144,7 @@ null
 | `ARBITERN_LANGUAGE` | 未設置 | 可選的控制檯界面語言預設：`zh-CN` 或 `en`（也接受 `zh`/`english` 等別名）。只在數據目錄還沒有 `ui-preferences.json` 時生效；未設置時全新部署首次打開控制檯會要求選擇語言，已有賬戶的舊部署升級後默認中文 |
 | `ARBITERN_PUBLIC_URL` | 自動選擇局域網 IPv4，失敗時使用 loopback | 必須是無內嵌憑據的絕對 `http`/`https` URL；只用於 Bark 的圖標/深鏈，不改變控制面綁定 |
 | `ARBITERN_CONTROL_UI_DIR` | `web/control-ui/dist` | 覆蓋同源靜態 PWA 目錄 |
+| `ARBITERN_DEPLOYMENT_BEARER_FILE` | 未設定 | 可選部署祕密文件路徑。單行 `arbitern_` 加 32 字節的無填充 Base64URL；只在啓動時載入。權限固定爲 `read:catalog` 和 `read:markets`，文件缺席時沒有部署身份。 |
 | `ARBITERN_CONTROL_DATA_DIR` | `$XDG_DATA_HOME/arbitern` 或 `$HOME/.local/share/arbitern` | 數據基目錄；程序會追加 `control`，不要把 `control` 本身作爲變量值 |
 | `ARBITERN_CONTROL_MASTER_KEY` | 首次運行生成本地 `master.key` | 32 字節 Base64 主密鑰；生產環境由祕密存儲注入 |
 

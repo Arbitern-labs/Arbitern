@@ -6,7 +6,7 @@
 //! 2. 创建共享 Store、账户库，按交易所账户身份从 `SQLite` 恢复目录、订单归属及未决原单；仍不启动网络任务。
 //! 3. 把启动配置提交给订阅 Registry，只启动有 owner 的行情 Adapter，再启动独立币对目录刷新。
 //! 4. 启动账户 Supervisor、Episode、可选固定监控、动态配置和 watched scope 等 Engine 运行时。
-//! 5. 启动通知、品种巡检和监控投影，随后恢复交易 Worker、历史与诊断，最后绑定本机控制 API。
+//! 5. 装配通知和访问令牌服务（含可选部署身份），启动品种巡检和监控投影，随后恢复交易 Worker、历史与诊断，最后绑定本机控制 API。
 //! 6. 进入长期运行，等待预热/状态更新、`Ctrl-C` 或显式清理完成；退出时按依赖反向取消并 join，日志最后停。
 //! 7. 仅显式全账户清理成功时，在全部写入者退出后清库并 exec 当前程序；普通停机不清库。
 //!
@@ -666,7 +666,15 @@ async fn start_control_services(
         state.persistence.clone(),
         notification_delivery,
     ));
-    let access_tokens = Arc::new(AccessTokenService::new(state.persistence.clone()));
+    let mut access_tokens = AccessTokenService::new(state.persistence.clone());
+    if let Some(path) = std::env::var_os("ARBITERN_DEPLOYMENT_BEARER_FILE") {
+        match std::fs::read_to_string(path) {
+            Ok(secret) => access_tokens = access_tokens.with_deployment_bearer(&secret)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("读取部署令牌文件失败"),
+        }
+    }
+    let access_tokens = Arc::new(access_tokens);
     // 订阅品种停止交易/恢复交易的巡检与提醒复用同一通知服务。
     let instrument_status = InstrumentStatusRuntime::start(
         Arc::clone(&state.market_store),
