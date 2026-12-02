@@ -1423,11 +1423,35 @@ async function assertWorkbenchStrategy(page, state) {
   await edit();
   await field("entry").fill("0");
   await field("exit").fill("-0.5");
-  await button(editor, "保存").click();
+  let releaseSave;
+  const savePending = new Promise((resolve) => { releaseSave = resolve; });
+  const holdSave = async (route) => {
+    if (route.request().method() === "PUT") await savePending;
+    await route.fallback();
+  };
+  await page.route(`**${url}`, holdSave);
+  try {
+    await button(editor, "保存").click();
+    await button(editor, "正在保存…").waitFor();
+    assert.equal(await editor.getByRole("switch").isDisabled(), true, "editor switch is locked while saving");
+    assert.equal(await toggle.isDisabled(), true, "card switch shares the save lock");
+    // The modal overlays the card. Dispatch the card's context-menu event to inspect its action.
+    await card.dispatchEvent("contextmenu", { clientX: 200, clientY: 200 });
+    const menuToggle = page.getByRole("menuitem", { name: "暂停规则", exact: true });
+    await menuToggle.waitFor();
+    assert.equal(await menuToggle.isDisabled(), true, "context menu status action shares the save lock");
+    await menuToggle.dispatchEvent("click");
+    await editor.getByRole("switch").dispatchEvent("click");
+    assert.equal(state.mutations.length, start, "no competing write reaches the backend");
+  } finally {
+    releaseSave();
+    await page.unroute(`**${url}`, holdSave);
+  }
   const zero = await update(start, "zero entry update");
   assert.deepEqual(zero.body.params, ["200", "0", "-50"]);
   assert.equal(zero.body.status, "running");
   assert.equal(zero.body.position_ladder, null);
+  assert.equal(state.mutations.length, start + 1, "only the editor save was sent");
   await editor.waitFor({ state: "hidden" });
 
   await edit();

@@ -980,3 +980,7 @@ fn control_json<T>(
 #[cfg(test)]
 #[path = "control_api_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "test_support.rs"]
+mod test_support;

@@ -2,7 +2,6 @@
 //! 夾具由內存 Store 與模擬管線提供，測試不依賴交易所連線或生產啓動流程。
 
 use super::*;
-use adapter_sqlite::SqlitePersistenceAdapter;
 use arb_domain::{InstrumentKind, MarketFrame, ReferenceData, RiskLimitSource, Subscription};
 use arb_engine_core::{MarketChangeHub, SubscriptionRegistry};
 use arb_ports::{MarketPipelineControl, MarketRoute, SubscriptionCoordinator};
@@ -53,11 +52,7 @@ async fn request(app: &Router, path: &str, token: Option<&str>) -> (StatusCode, 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn read_routes_enforce_scopes_and_preserve_fixture_subscriptions() {
-    let directory = std::env::temp_dir().join(format!("arbitern-core-v0-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let tokens = Arc::new(AccessTokenService::new(Arc::new(
-        SqlitePersistenceAdapter::open(directory.join("ledger.sqlite3")).unwrap(),
-    )));
+    let tokens = crate::test_support::access_token_service();
     let catalog_token = tokens
         .issue(
             "catalog fixture".into(),
@@ -287,7 +282,6 @@ async fn read_routes_enforce_scopes_and_preserve_fixture_subscriptions() {
     assert_eq!(*pipelines.0.lock().unwrap(), subscriptions);
     assert!(changes.subscribe(contract.pair_id()).await.is_some());
     assert!(changes.subscribe(spot.pair_id()).await.is_none());
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[path = "core_market_stream_tests.rs"]

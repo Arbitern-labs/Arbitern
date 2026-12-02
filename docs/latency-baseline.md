@@ -10,6 +10,17 @@ cargo test --release -p arb-engine-core --lib benchmark_tick_to_trade_paper_pair
 
 該測試在內存中走完整的 Watch 喚醒 → 普通信號 → 組合鎖 → 規劃 → 模擬 place，不訪問網絡；OKX BTC-USDT-SWAP 多 + Binance BTCUSDT 空，100 個樣本。
 
+## 2026-12-02 冒煙基線重定（測試狀態改用 Port fake）
+
+測試夾具不再打開真實 SQLite，改用內存 Port fake。SQLite 讀寫原本就在計時窗口外，生產 Tick→place 路徑不變，但測量環境變了，此前的冒煙數字不能與之後直接比較。同機連跑 3 次的中位數（100 樣本）：
+
+| 區間 | p50 | p95 |
+| :-- | --: | --: |
+| tick → 第一條腿模擬 place | 69.6µs | 94.2µs |
+| tick → 兩條腿模擬 place | 90.9µs | 121.5µs |
+
+之後的階段以本節爲冒煙對比基線。
+
 ## 2026-12-01 基線（P0 前，dev `7211d21`）
 
 運行環境：2 vCPU，Linux，`rust-toolchain.toml` 指定工具鏈。

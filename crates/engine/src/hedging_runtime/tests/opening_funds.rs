@@ -14,13 +14,10 @@ use arb_domain::{
     AccountBalance, BalanceKey, HedgingExecutionSettings, HedgingNotionalExecutionSettings,
     HedgingRecord, OrderAcknowledgement, ReferenceData, StoredHedging, SubmitOrder,
 };
-use arb_ports::venue_module::{
-    AccountFactoryContext, ExecutionContext, ExecutionPurpose, VenueCredentials, VenueModule,
-};
 use arb_ports::{OrderExecutionError, OrderExecutionPort, OrderPreparationPort};
 use async_trait::async_trait;
 use rust_decimal::Decimal;
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 use tokio::sync::mpsc;
 
 struct OpeningFixture {
@@ -45,6 +42,19 @@ impl OrderPreparationPort for RejectPreparationPort {
             "opening-funds-fixture",
             "prepare denied",
         ))
+    }
+}
+
+struct NamespacedCashPreparationPort;
+
+#[async_trait]
+impl OrderPreparationPort for NamespacedCashPreparationPort {
+    async fn prepare_order(&self, _: &arb_domain::PrepareOrder) -> Result<(), OrderExecutionError> {
+        Ok(())
+    }
+
+    fn cash_balance_asset<'a>(&self, _: &str, asset: &'a str) -> Option<Cow<'a, str>> {
+        Some(Cow::Owned(format!("BINANCE:{asset}")))
     }
 }
 
@@ -1241,7 +1251,6 @@ async fn margin_policy_does_not_bypass_product_readiness_or_min_notional() {
 
 #[tokio::test]
 async fn crossex_cash_lookup_uses_adapter_namespace_and_never_another_wallet() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let leg = leg(
         Venue::GateCrossEx,
         MarketType::Spot,
@@ -1252,31 +1261,9 @@ async fn crossex_cash_lookup_uses_adapter_namespace_and_never_another_wallet() {
         unreachable!()
     };
     let accounts = AccountMirror::new(mpsc::channel(8).0);
-    // Only the pure identity mapping is called; fixture credentials stay offline.
-    let preparation = adapter_gate::CROSS_EX_MODULE
-        .products()
-        .iter()
-        .find(|product| product.venue() == leg.venue && product.market_type() == leg.market_type)
-        .unwrap()
-        .execution(
-            &VenueCredentials::new([
-                ("api_key", "fixture-key".into()),
-                ("api_secret", "fixture-secret".into()),
-            ]),
-            ExecutionContext {
-                account: AccountFactoryContext {
-                    account_id: &leg.account_id,
-                    wallet_profile: arb_domain::AccountWalletProfile::Standard,
-                    metadata: &[],
-                },
-                instruments: &[],
-                purpose: ExecutionPurpose::Trading,
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .prepare;
+    // The product adapter's pure cash-asset namespace mapping is represented by a Port fake;
+    // credentials and network setup are intentionally outside this Engine test.
+    let preparation = Arc::new(NamespacedCashPreparationPort);
     let ports = AccountExecutionPorts {
         order_latency: Arc::default(),
         preparation,

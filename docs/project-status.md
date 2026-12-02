@@ -1,5 +1,7 @@
 # 項目狀態
 
+工作臺按策略 ID 鎖定狀態更新和編輯保存，卡片、詳情、菜單和編輯窗口共用鎖。人工全平進行中暫停編輯保存，完成後可保存原草稿，策略保持暫停。
+
 P2c 已接入 Core v0 BBO WebSocket 和 Registry 行情租約 owner。每令牌最多兩條連線、合計 64 個品種，按 200 ms 合併行情並在撤銷、逾時和慢讀時回收。既有五個只讀 REST 端點繼續直接使用 Store。見 [Core v0 行情 WebSocket](./control-api.md#core-v0-行情-websocket)。
 
 P2a 已實作只讀訪問令牌簽發、列表和撤銷。Workbench 和既有設定面板支援選擇並顯示 `read:catalog` 和 `read:markets`；控制路由拒絕 Bearer。SQLite 直接使用新建表定義。見[安全邊界](./security.md#只讀訪問令牌)。

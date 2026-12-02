@@ -5615,6 +5615,11 @@ mod tests {
             Some(token.clone())
         );
 
+        assert_eq!(
+            adapter.find_access_token_by_id(&token.id).await.unwrap(),
+            Some(token.clone())
+        );
+
         adapter
             .rename_access_token(&token.id, "renamed-agent")
             .await
@@ -5629,6 +5634,13 @@ mod tests {
         assert_eq!(listed[0].last_used_at_ns, Some(61_000_000_000));
 
         adapter.revoke_access_token(&token.id).await.unwrap();
+        assert!(
+            adapter
+                .find_access_token_by_id(&token.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(adapter.list_access_tokens().await.unwrap().is_empty());
     }
 

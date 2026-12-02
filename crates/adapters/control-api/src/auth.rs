@@ -489,9 +489,8 @@ mod tests {
             auth_api::{ControlAuthState, require_auth},
             core_bearer::{CoreBearerAuth, require_core_bearer},
         };
-        use adapter_sqlite::SqlitePersistenceAdapter;
         use arb_domain::{AccessTokenScope, AccessTokenView};
-        use arb_engine_core::{AccessTokenService, unix_timestamp_ns};
+        use arb_engine_core::unix_timestamp_ns;
         use axum::{
             Extension, Router,
             body::to_bytes,
@@ -507,9 +506,7 @@ mod tests {
         let directory = test_directory();
         let auth = Arc::new(AuthService::load(&directory).unwrap());
         let preferences = Arc::new(UiPreferences::load(&directory, false).unwrap());
-        let tokens = Arc::new(AccessTokenService::new(Arc::new(
-            SqlitePersistenceAdapter::open(directory.join("ledger.sqlite3")).unwrap(),
-        )));
+        let tokens = crate::test_support::access_token_service();
         let issued = tokens
             .issue(
                 "test-client".into(),

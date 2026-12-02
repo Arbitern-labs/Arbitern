@@ -33,6 +33,8 @@
 
 首次訂閱、替換與重同步回傳 `{type:"snapshot",lease_id,epoch,seq:0,items}`。每次快照增加 `epoch`，每批增量回傳 `{type:"delta",epoch,seq,items}` 並將同一 epoch 的 `seq` 加一。新快照取代當前視圖。遇到跳號時發送 `resync`，重連後重新發送 `subscribe` 並以新連線上的快照建立視圖。每 200 ms 合併各品種最新的完整 BBO，只有內容或可用狀態變化才進入增量。每列的 `symbol`、`status` 和 `data` 沿用 REST 快照格式。
 
+WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:markets` 權限。
+
 請求錯誤回傳 `{type:"error",code}`。`symbol_quota`、`unknown_symbol` 或 `subscription_unavailable` 保留上一份租約品種。未首次訂閱的連線最多保留 30 秒。首訂後按最後一次續租計算 TTL，替換和重同步沿用當前期限。每連線最多排隊兩個輸出幀，另有最多一個寫入中的幀。佇列滿、寫入超過 2 秒、斷線、TTL 到期、令牌撤銷或服務停機均關閉流並釋放租約。暫時無法移除物理訂閱時，背景重試，連線名額立即歸還。
 
 ## 全賬戶開發清理

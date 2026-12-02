@@ -5,6 +5,7 @@
 
 use super::account_discovery_api::validate_supported_account_route;
 use super::*;
+use crate::test_support::control_state;
 use arb_domain::{KlineSeries, MarketFrame, PairDefinitionLeg, PairId, TradingMode};
 use arb_engine_core::{
     FreshBboSnapshot, FreshPairBboSnapshot, MarketStore, PairBboSnapshotError,
@@ -12,15 +13,7 @@ use arb_engine_core::{
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-
-fn test_venue_module(venue: Venue) -> Option<&'static dyn arb_ports::venue_module::VenueModule> {
-    match venue {
-        Venue::Okx => Some(&adapter_okx::MODULE),
-        Venue::Hyperliquid => Some(&adapter_hyperliquid::MODULE),
-        _ => None,
-    }
-}
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct TestPipelineControl {
     routes: HashSet<(Venue, MarketType)>,
@@ -958,23 +951,6 @@ fn totp_session_gate_only_applies_after_optional_enrollment() {
     assert!(totp_session_required(true, true));
 }
 
-fn control_state_path() -> std::path::PathBuf {
-    static NEXT_DATABASE: AtomicU64 = AtomicU64::new(1);
-    std::env::temp_dir().join(format!(
-        "arbitern-control-api-{}-{}.sqlite3",
-        std::process::id(),
-        NEXT_DATABASE.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-fn control_state_at(path: &std::path::Path) -> Arc<dyn ControlStatePort> {
-    Arc::new(adapter_sqlite::SqlitePersistenceAdapter::open(path).unwrap())
-}
-
-fn control_state() -> Arc<dyn ControlStatePort> {
-    control_state_at(&control_state_path())
-}
-
 async fn test_opportunity_runtime(
     projection: Arc<ControlProjection>,
     store: Arc<TickStore>,
@@ -1256,56 +1232,171 @@ fn hedging_insert_checks_supported_market_without_overriding_user_direction() {
 }
 
 #[test]
-fn okx_invalid_timestamp_is_not_reported_as_a_permission_problem() {
+fn control_api_wraps_generic_account_discovery_errors() {
     let error = map_account_discovery_error(
-        test_venue_module,
+        |_| None,
         Venue::Okx,
         AccountDataError::Rejected {
             status: 401,
-            code: "50112".into(),
-            message: "Invalid OK-ACCESS-TIMESTAMP".into(),
+            code: "fixture_rejected".into(),
+            message: "fixture message".into(),
         },
     );
-    assert_eq!(error.code, "exchange_timestamp_invalid");
-    assert!(error.message.contains("UTC 毫秒格式"));
-    assert!(!error.message.contains("白名单"));
+    assert_eq!(error.code, "account_discovery_rejected");
+    assert!(error.message.contains("fixture message"));
 }
 
-#[test]
-fn hyperliquid_discovery_errors_identify_the_actual_wallet_problem() {
-    let mismatch = map_account_discovery_error(
-        test_venue_module,
-        Venue::Hyperliquid,
-        AccountDataError::Rejected {
-            status: 200,
-            code: "hyperliquid_account_mismatch".into(),
-            message: "requested address is not a sub-account".into(),
-        },
-    );
-    assert_eq!(mismatch.code, "hyperliquid_wallet_relationship_invalid");
-    assert!(mismatch.message.contains("不要填写 API Wallet 地址"));
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn control_state_hedging_workflow_preserves_fields_through_update() {
+    let state = control_state();
+    // Model the bps values after the UI conversion, while limiting this test to the Rust
+    // control-state layer. This does not exercise the browser's percentage conversion itself.
+    let entry_spread_bps = Decimal::new(8, 1) * Decimal::from(100_u32); // 0.8% = 80 bps
+    let exit_spread_bps = Decimal::new(1, 1) * Decimal::from(100_u32); // 0.1% = 10 bps
+    let create_request: CreateHedgingRequest = serde_json::from_value(json!({
+        "name": "BTC 跨市场",
+        "long": {"market": "binance-futures", "pair": "BTCUSDT", "account": "binance-main"},
+        "short": {"market": "okx-futures", "pair": "BTC-USDT-SWAP", "account": "okx-main"},
+        "max_position_notional": "1000",
+        "entry_spread_bps": entry_spread_bps.to_string(),
+        "exit_spread_bps": exit_spread_bps.to_string(),
+        "execution_mode": "boost",
+        "enabled": false,
+        "slippage_ticks": 5
+    }))
+    .unwrap();
+    assert_eq!(create_request.name, "BTC 跨市场");
+    assert_eq!(create_request.entry_spread_bps, entry_spread_bps);
+    assert_eq!(create_request.exit_spread_bps, exit_spread_bps);
+    assert_eq!(create_request.execution_mode, TradingMode::Boost);
 
-    let expired = map_account_discovery_error(
-        test_venue_module,
-        Venue::Hyperliquid,
-        AccountDataError::Rejected {
-            status: 200,
-            code: "hyperliquid_agent_expired".into(),
-            message: "authorization expired".into(),
-        },
-    );
-    assert!(expired.message.contains("重新生成并授权"));
+    let hedging_id = "hedging-workflow-id".to_owned();
+    let long = HedgingLeg {
+        venue: Venue::Binance,
+        market_type: MarketType::UsdmFutures,
+        instrument: "BTCUSDT".into(),
+        account_id: "binance-main".into(),
+    };
+    let short = HedgingLeg {
+        venue: Venue::Okx,
+        market_type: MarketType::Swap,
+        instrument: "BTC-USDT-SWAP".into(),
+        account_id: "okx-main".into(),
+    };
+    let created_at_ns = 1_700_000_000_123_000_000;
+    state
+        .insert_hedging(HedgingRecord {
+            state: StoredHedging {
+                hedging: Hedging {
+                    id: hedging_id.clone(),
+                    long: long.clone(),
+                    short: short.clone(),
+                    scale: Decimal::ONE,
+                    quantity: Decimal::ZERO,
+                    status: HedgingStatus::Disabled,
+                    strategy: SPREAD_THRESHOLD_POSITION_STRATEGY_ID.into(),
+                    params: vec![
+                        Some(Decimal::from(1_000_u32)),
+                        Some(entry_spread_bps),
+                        Some(exit_spread_bps),
+                    ],
+                    position_ladder: None,
+                    created_at_ns,
+                },
+                display_name: create_request.name.clone(),
+                keyword: "btc_跨市场|binance|usdm_futures|btcusdt|okx|swap|btc-usdt-swap".into(),
+                written_notional: None,
+            },
+            execution: HedgingExecutionSettings {
+                mode: create_request.execution_mode,
+                notional: None,
+                long_slippage_ticks: 5,
+                short_slippage_ticks: 5,
+                ..HedgingExecutionSettings::default()
+            },
+        })
+        .await
+        .unwrap();
+    let created = state.load_hedging(&hedging_id).await.unwrap().unwrap();
+    assert_eq!(created.state.display_name, "BTC 跨市场");
+    assert_ne!(created.state.display_name, created.state.hedging.id);
+    assert_eq!(created.state.hedging.status, HedgingStatus::Disabled);
+    assert_eq!(created.state.hedging.params[1], Some(entry_spread_bps));
+    assert_eq!(created.state.hedging.params[2], Some(exit_spread_bps));
+    assert_eq!(created.execution.mode, TradingMode::Boost);
+    assert!(created.execution.notional.is_none());
 
-    let unapproved = map_account_discovery_error(
-        test_venue_module,
-        Venue::Hyperliquid,
-        AccountDataError::Rejected {
-            status: 200,
-            code: "hyperliquid_unapproved_key".into(),
-            message: "no supported balance".into(),
-        },
+    state.close_hedging(&hedging_id).await.unwrap();
+    let closed = state.load_hedging(&hedging_id).await.unwrap().unwrap();
+    assert_eq!(closed.state.hedging.status, HedgingStatus::ReduceOnly);
+    assert_eq!(closed.state.hedging.quantity, Decimal::ZERO);
+    assert_eq!(closed.state.hedging.long, created.state.hedging.long);
+    assert_eq!(closed.state.hedging.short, created.state.hedging.short);
+    assert_eq!(closed.state.hedging.scale, created.state.hedging.scale);
+    assert_eq!(closed.state.hedging.params, created.state.hedging.params);
+    assert_eq!(closed.execution, created.execution);
+
+    // Persist the same fields an API update candidate would carry: rename, swap both legs, keep
+    // disabled state, and replace execution/threshold fields under the stable ID.
+    let mut next = created.state.hedging.clone();
+    std::mem::swap(&mut next.long, &mut next.short);
+    next.quantity = Decimal::ZERO;
+    next.status = HedgingStatus::Disabled;
+    next.params = vec![
+        Some(Decimal::from(1_200_u32)),
+        Some(Decimal::from(120_u32)),
+        Some(Decimal::from(20_u32)),
+    ];
+    let update_name = "BTC 跨市场换腿";
+    let execution = HedgingExecutionSettings {
+        mode: TradingMode::Slow,
+        notional: Some(HedgingNotionalExecutionSettings {
+            max_position_notional: Decimal::from(1_200_u32),
+        }),
+        long_slippage_ticks: 7,
+        short_slippage_ticks: 7,
+        ..HedgingExecutionSettings::default()
+    };
+    let stored = state
+        .update_hedging(
+            HedgingUpdate {
+                id: hedging_id.clone(),
+                display_name: update_name.into(),
+                long: next.long.clone(),
+                short: next.short.clone(),
+                scale: next.scale,
+                quantity: next.quantity,
+                status: next.status,
+                strategy: next.strategy.clone(),
+                params: next.params.clone(),
+                position_ladder: None,
+                execution,
+            },
+            "btc_跨市场换腿|okx|swap|btc-usdt-swap|binance|usdm_futures|btcusdt".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.hedging.id, hedging_id);
+    assert_eq!(stored.display_name, "BTC 跨市场换腿");
+    assert_eq!(stored.hedging.long, short);
+    assert_eq!(stored.hedging.short, long);
+    assert_eq!(stored.hedging.params, next.params);
+    let updated_record = state.load_hedging(&hedging_id).await.unwrap().unwrap();
+    assert_eq!(
+        updated_record
+            .execution
+            .notional
+            .unwrap()
+            .max_position_notional,
+        Decimal::from(1_200_u32)
     );
-    assert!(unapproved.message.contains("不是有效的已授权 API Wallet"));
+    assert_eq!(updated_record.execution.long_slippage_ticks, 7);
+    assert_eq!(updated_record.execution.short_slippage_ticks, 7);
+    assert_eq!(updated_record.execution.mode, TradingMode::Slow);
+
+    state.delete_hedging(&hedging_id).await.unwrap();
+    assert!(state.load_hedging(&hedging_id).await.unwrap().is_none());
 }
 
 #[test]
@@ -1894,314 +1985,6 @@ async fn runtime_creates_an_unnamed_market_monitor() {
     assert_eq!(response["state"], "starting");
     shutdown.cancel();
     runtime.join().await;
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn control_state_workflow_preserves_monitor_and_hedging_data_across_reopen() {
-    let monitor_first = RegisteredBboMarket {
-        venue: Venue::Okx,
-        market_type: MarketType::Swap,
-        instrument: "BTC-USDT-SWAP".into(),
-        pair_id: PairId(11),
-    };
-    let monitor_second = RegisteredBboMarket {
-        venue: Venue::Binance,
-        market_type: MarketType::UsdmFutures,
-        instrument: "BTCUSDT".into(),
-        pair_id: PairId(12),
-    };
-    let monitor_replacement = RegisteredBboMarket {
-        venue: Venue::Binance,
-        market_type: MarketType::UsdmFutures,
-        instrument: "ETHUSDT".into(),
-        pair_id: PairId(13),
-    };
-    let state_path = control_state_path();
-    let state = control_state_at(&state_path);
-
-    // The monitor portion uses OpportunityRuntime + ControlStatePort directly. It does not
-    // construct the HTTP router or ControlApiState.
-    let monitor_id;
-    {
-        let store = Arc::new(TickStore::new());
-        let changes = Arc::new(MarketChangeHub::new());
-        let active = HashSet::from([
-            monitor_first.pair_id,
-            monitor_second.pair_id,
-            monitor_replacement.pair_id,
-        ]);
-        store.reset(active.clone()).await;
-        changes.reset(active).await;
-        let shutdown = CancellationToken::new();
-        let runtime = test_opportunity_runtime(
-            Arc::new(ControlProjection::new(0)),
-            store,
-            changes,
-            vec![
-                monitor_first.clone(),
-                monitor_second.clone(),
-                monitor_replacement.clone(),
-            ],
-            Arc::clone(&state),
-            shutdown.clone(),
-        )
-        .await;
-
-        let created = runtime
-            .create(
-                CreateOpportunityRequest {
-                    first: CreateOpportunityLeg {
-                        venue: monitor_first.venue,
-                        market_type: monitor_first.market_type,
-                        instrument: monitor_first.instrument.clone(),
-                    },
-                    second: CreateOpportunityLeg {
-                        venue: monitor_second.venue,
-                        market_type: monitor_second.market_type,
-                        instrument: monitor_second.instrument.clone(),
-                    },
-                    key_spread_threshold_bps: Some(Decimal::from(20_u32)),
-                    regression_ratio: None,
-                }
-                .into(),
-            )
-            .await
-            .unwrap();
-        monitor_id = created.id.clone();
-        let original_created_at_ns = state.list_pair_definitions().await.unwrap()[0].created_at_ns;
-
-        let updated = runtime
-            .update(
-                &monitor_id,
-                CreateOpportunityRequest {
-                    first: CreateOpportunityLeg {
-                        venue: monitor_first.venue,
-                        market_type: monitor_first.market_type,
-                        instrument: monitor_first.instrument.clone(),
-                    },
-                    second: CreateOpportunityLeg {
-                        venue: monitor_replacement.venue,
-                        market_type: monitor_replacement.market_type,
-                        instrument: monitor_replacement.instrument.clone(),
-                    },
-                    key_spread_threshold_bps: Some(Decimal::from(25_u32)),
-                    regression_ratio: None,
-                }
-                .into(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(updated.id, monitor_id);
-        let definition = state.list_pair_definitions().await.unwrap();
-        assert_eq!(definition.len(), 1);
-        assert_eq!(definition[0].id, monitor_id);
-        assert_eq!(definition[0].created_at_ns, original_created_at_ns);
-        assert_eq!(definition[0].second.instrument, "ETHUSDT");
-        assert_eq!(
-            definition[0].key_spread_threshold_bps,
-            Some(Decimal::from(25_u32))
-        );
-
-        runtime.delete(&monitor_id).await.unwrap();
-        assert!(state.list_pair_definitions().await.unwrap().is_empty());
-        assert_eq!(
-            state.list_deleted_pair_definition_ids().await.unwrap(),
-            vec![monitor_id.clone()]
-        );
-
-        shutdown.cancel();
-        runtime.join().await;
-    }
-
-    // Model the bps values after the UI conversion, while limiting this test to the Rust
-    // control-state layer. This does not exercise the browser's percentage conversion itself.
-    let entry_spread_bps = Decimal::new(8, 1) * Decimal::from(100_u32); // 0.8% = 80 bps
-    let exit_spread_bps = Decimal::new(1, 1) * Decimal::from(100_u32); // 0.1% = 10 bps
-    let create_request: CreateHedgingRequest = serde_json::from_value(json!({
-        "name": "BTC 跨市场",
-        "long": {"market": "binance-futures", "pair": "BTCUSDT", "account": "binance-main"},
-        "short": {"market": "okx-futures", "pair": "BTC-USDT-SWAP", "account": "okx-main"},
-        "max_position_notional": "1000",
-        "entry_spread_bps": entry_spread_bps.to_string(),
-        "exit_spread_bps": exit_spread_bps.to_string(),
-        "execution_mode": "boost",
-        "enabled": false,
-        "slippage_ticks": 5
-    }))
-    .unwrap();
-    assert_eq!(create_request.name, "BTC 跨市场");
-    assert_eq!(create_request.entry_spread_bps, entry_spread_bps);
-    assert_eq!(create_request.exit_spread_bps, exit_spread_bps);
-    assert_eq!(create_request.execution_mode, TradingMode::Boost);
-
-    let hedging_id = "hedging-workflow-id".to_owned();
-    let long = HedgingLeg {
-        venue: Venue::Binance,
-        market_type: MarketType::UsdmFutures,
-        instrument: "BTCUSDT".into(),
-        account_id: "binance-main".into(),
-    };
-    let short = HedgingLeg {
-        venue: Venue::Okx,
-        market_type: MarketType::Swap,
-        instrument: "BTC-USDT-SWAP".into(),
-        account_id: "okx-main".into(),
-    };
-    let created_at_ns = 1_700_000_000_123_000_000;
-    state
-        .insert_hedging(HedgingRecord {
-            state: StoredHedging {
-                hedging: Hedging {
-                    id: hedging_id.clone(),
-                    long: long.clone(),
-                    short: short.clone(),
-                    scale: Decimal::ONE,
-                    quantity: Decimal::ZERO,
-                    status: HedgingStatus::Disabled,
-                    strategy: SPREAD_THRESHOLD_POSITION_STRATEGY_ID.into(),
-                    params: vec![
-                        Some(Decimal::from(1_000_u32)),
-                        Some(entry_spread_bps),
-                        Some(exit_spread_bps),
-                    ],
-                    position_ladder: None,
-                    created_at_ns,
-                },
-                display_name: create_request.name.clone(),
-                keyword: "btc_跨市场|binance|usdm_futures|btcusdt|okx|swap|btc-usdt-swap".into(),
-                written_notional: None,
-            },
-            execution: HedgingExecutionSettings {
-                mode: create_request.execution_mode,
-                notional: None,
-                long_slippage_ticks: 5,
-                short_slippage_ticks: 5,
-                ..HedgingExecutionSettings::default()
-            },
-        })
-        .await
-        .unwrap();
-    let created = state.load_hedging(&hedging_id).await.unwrap().unwrap();
-    assert_eq!(created.state.display_name, "BTC 跨市场");
-    assert_ne!(created.state.display_name, created.state.hedging.id);
-    assert_eq!(created.state.hedging.status, HedgingStatus::Disabled);
-    assert_eq!(created.state.hedging.params[1], Some(entry_spread_bps));
-    assert_eq!(created.state.hedging.params[2], Some(exit_spread_bps));
-    assert_eq!(created.execution.mode, TradingMode::Boost);
-    assert!(created.execution.notional.is_none());
-
-    state.close_hedging(&hedging_id).await.unwrap();
-    let closed = state.load_hedging(&hedging_id).await.unwrap().unwrap();
-    assert_eq!(closed.state.hedging.status, HedgingStatus::ReduceOnly);
-    assert_eq!(closed.state.hedging.quantity, Decimal::ZERO);
-    assert_eq!(closed.state.hedging.long, created.state.hedging.long);
-    assert_eq!(closed.state.hedging.short, created.state.hedging.short);
-    assert_eq!(closed.state.hedging.scale, created.state.hedging.scale);
-    assert_eq!(closed.state.hedging.params, created.state.hedging.params);
-    assert_eq!(closed.execution, created.execution);
-
-    // Persist the same fields an API update candidate would carry: rename, swap both legs, keep
-    // disabled state, and replace execution/threshold fields under the stable ID. This test
-    // intentionally does not invoke the HTTP handlers in control_api_hedgings.rs
-    // (create_hedging/update_hedging/delete_hedging/swap_hedging_legs) or apply_hedging_update;
-    // their direct unit coverage lives in that module.
-    let mut next = created.state.hedging.clone();
-    std::mem::swap(&mut next.long, &mut next.short);
-    next.quantity = Decimal::ZERO;
-    next.status = HedgingStatus::Disabled;
-    next.params = vec![
-        Some(Decimal::from(1_200_u32)),
-        Some(Decimal::from(120_u32)),
-        Some(Decimal::from(20_u32)),
-    ];
-    let update_name = "BTC 跨市场换腿";
-    let execution = HedgingExecutionSettings {
-        mode: TradingMode::Slow,
-        notional: Some(HedgingNotionalExecutionSettings {
-            max_position_notional: Decimal::from(1_200_u32),
-        }),
-        long_slippage_ticks: 7,
-        short_slippage_ticks: 7,
-        ..HedgingExecutionSettings::default()
-    };
-    let stored = state
-        .update_hedging(
-            HedgingUpdate {
-                id: hedging_id.clone(),
-                display_name: update_name.into(),
-                long: next.long.clone(),
-                short: next.short.clone(),
-                scale: next.scale,
-                quantity: next.quantity,
-                status: next.status,
-                strategy: next.strategy.clone(),
-                params: next.params.clone(),
-                position_ladder: None,
-                execution,
-            },
-            "btc_跨市场换腿|okx|swap|btc-usdt-swap|binance|usdm_futures|btcusdt".into(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(stored.hedging.id, hedging_id);
-    assert_eq!(stored.display_name, "BTC 跨市场换腿");
-    assert_eq!(stored.hedging.long, short);
-    assert_eq!(stored.hedging.short, long);
-    assert_eq!(stored.hedging.params, next.params);
-    let updated_record = state.load_hedging(&hedging_id).await.unwrap().unwrap();
-    assert_eq!(
-        updated_record
-            .execution
-            .notional
-            .unwrap()
-            .max_position_notional,
-        Decimal::from(1_200_u32)
-    );
-    assert_eq!(updated_record.execution.long_slippage_ticks, 7);
-    assert_eq!(updated_record.execution.short_slippage_ticks, 7);
-    assert_eq!(updated_record.execution.mode, TradingMode::Slow);
-
-    drop(state);
-    let reopened = control_state_at(&state_path);
-    let persisted = reopened.load_hedging(&hedging_id).await.unwrap().unwrap();
-    assert_eq!(persisted.state.hedging.id, hedging_id);
-    assert_eq!(persisted.state.display_name, "BTC 跨市场换腿");
-    assert_eq!(persisted.state.hedging.long, short);
-    assert_eq!(persisted.state.hedging.short, long);
-    assert_eq!(persisted.state.hedging.status, HedgingStatus::Disabled);
-    assert_eq!(persisted.state.hedging.params, next.params);
-    assert_eq!(persisted.state.hedging.created_at_ns, created_at_ns);
-    assert_eq!(persisted.state.written_notional, None);
-    assert_eq!(
-        persisted.execution.notional.unwrap().max_position_notional,
-        Decimal::from(1_200_u32)
-    );
-    assert_eq!(persisted.execution.long_slippage_ticks, 7);
-    assert_eq!(persisted.execution.short_slippage_ticks, 7);
-    assert_eq!(persisted.execution.mode, TradingMode::Slow);
-    assert_eq!(
-        reopened.list_deleted_pair_definition_ids().await.unwrap(),
-        vec![monitor_id.clone()]
-    );
-
-    reopened.delete_hedging(&hedging_id).await.unwrap();
-    drop(reopened);
-    let reopened_after_delete = control_state_at(&state_path);
-    assert!(
-        reopened_after_delete
-            .load_hedging(&hedging_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        reopened_after_delete
-            .list_deleted_pair_definition_ids()
-            .await
-            .unwrap(),
-        vec![monitor_id]
-    );
 }
 
 #[test]

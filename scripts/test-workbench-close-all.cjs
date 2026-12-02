@@ -94,16 +94,19 @@ async function run() {
     await waitFor(() => editorToggle.isDisabled());
     assert.equal(await editorToggle.getAttribute("aria-checked"), "false");
 
-    const updateRequest = page.waitForRequest((r) => r.url().endsWith("/api/v1/hedgings/h-btc-sf") && r.method() === "PUT");
-    await dialog.getByRole("button", { name: "保存", exact: true }).click();
-    const body = (await updateRequest).postDataJSON();
-    assert.equal(body.status, "reduce-only");
-    assert.equal(Number(body.quantity), 0);
-    await dialog.waitFor({ state: "hidden" });
+    const save = dialog.getByRole("button", { name: "保存", exact: true });
+    assert.equal(await save.isDisabled(), true);
     await waitFor(() => card.getByRole("switch").isDisabled());
     assert.match(await card.textContent(), /已暂停 · 平仓中/);
     await waitFor(async () => (await card.getByText("已暂停", { exact: true }).count()) > 0 && !(await card.textContent()).includes("平仓中") && !(await card.getByRole("switch").isDisabled()), 15_000);
     assert.equal(await card.getByRole("switch").getAttribute("aria-checked"), "false");
+
+    const updateRequest = page.waitForRequest((r) => r.url().endsWith("/api/v1/hedgings/h-btc-sf") && r.method() === "PUT");
+    await save.click();
+    const body = (await updateRequest).postDataJSON();
+    assert.equal(body.status, "disabled");
+    assert.equal(Number(body.quantity), 0);
+    await dialog.waitFor({ state: "hidden" });
     assert.deepEqual({ outside, failed, pageErrors }, { outside: [], failed: [], pageErrors: [] });
     console.log(JSON.stringify({ ok: true, matrix, saved: { status: body.status, quantity: body.quantity }, complete: "disabled/paused" }));
   } catch (error) {

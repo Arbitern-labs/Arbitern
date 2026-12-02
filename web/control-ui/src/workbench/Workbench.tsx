@@ -135,6 +135,7 @@ export function Workbench() {
   /* 价差图默认看最近 1 天、5 分钟一根；回看范围与周期始终各有一个选中 */
   const [period, setPeriod] = useState<SpreadHistoryPeriod>(DEFAULT_RANGE[2]);
   const [range, setRange] = useState<ChartRange | null>(DEFAULT_RANGE[0]);
+  const pending = useRef(new Set<string>());
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [toasts, setToasts] = useState<Array<{ id: number; text: string; kind: "ok" | "err" | "info" }>>([]);
   const [termMin, setTermMin] = useState(() => localStorage.getItem("arbitern.wb.term-min") === "1");
@@ -222,12 +223,22 @@ export function Workbench() {
   }, []);
   /* 执行错误常只出现几秒；新出现时弹提示，历史在详情右栏「错误记录」里回看（后端日志保留）。 */
   useNewErrorNotice(views, (name, text) => notice(`${name}：${text}`, "err"));
+  const beginMutation = useCallback((id: string) => {
+    if (pending.current.has(id)) return;
+    pending.current.add(id);
+    setBusy(new Set(pending.current));
+    return () => {
+      pending.current.delete(id);
+      setBusy(new Set(pending.current));
+    };
+  }, []);
   const run = useCallback(async (id: string, work: () => Promise<void>, ok?: string) => {
-    setBusy((b) => new Set(b).add(id));
+    const finish = beginMutation(id);
+    if (!finish) return;
     try { await work(); if (ok) notice(ok, "ok"); await refresh(); }
     catch (reason: unknown) { notice(message(reason, t("操作失败")), "err"); }
-    finally { setBusy((b) => { const n = new Set(b); n.delete(id); return n; }); }
-  }, [notice, refresh]);
+    finally { finish(); }
+  }, [beginMutation, notice, refresh]);
 
   /* 打开详情前先记下当前卡片宽度：三栏布局只减少列数，卡片保持原尺寸（与原型一致，不出现左右缩放） */
   const lockCardWidth = useCallback(() => {
@@ -423,7 +434,7 @@ export function Workbench() {
     return [
       r ? { label: t("编辑规则"), run: () => { openDetail(id); setEditor({ mode: "edit", id }); } }
         : { label: t("设置规则"), disabled: missing.length > 0, title: missing.length ? t("缺少钱包：{0}", [missing.join("、")]) : undefined, run: () => { openDetail(id); if (o) openRuleForWatch(o); } },
-      ...(r ? [{ label: on ? t("暂停规则") : t("启用规则"), disabled: isManualClose(r), title: isManualClose(r) ? t("正在平掉全部仓位，完成后保持暂停") : undefined, run: () => actions.onToggle(r) }] : []),
+      ...(r ? [{ label: on ? t("暂停规则") : t("启用规则"), disabled: busy.has(id) || isManualClose(r), title: isManualClose(r) ? t("正在平掉全部仓位，完成后保持暂停") : undefined, run: () => actions.onToggle(r) }] : []),
       ...(r ? [{ label: t("创建反向卡片"), title: t("{0} 做多 ⇄ {1} 做空，参数在设置规则里调整", [v.legs[1].short, v.legs[0].short]), run: () => void run(id, () => openReverse(r, v)) }] : []),
       { label: t("复制品种代码"), run: () => copy(`${symbolOf(v.legs[0].market, v.legs[0].pair)} ⇄ ${symbolOf(v.legs[1].market, v.legs[1].pair)}`) },
       { label: t("平掉全部仓位"), danger: true, separatorBefore: true, disabled: !v.hasPosition, title: v.hasPosition ? t("两腿按已确认仓位分别只减仓") : t("没有已确认的持仓"), run: () => { if (r) closeAll(r, v.name); } },
@@ -507,6 +518,8 @@ export function Workbench() {
         <StrategyWindow key={editRecord.hedging.id} theme={theme} record={editRecord} view={views.get(editRecord.hedging.id) ?? cardView(editRecord)} period={period} range={range} onPeriod={setPeriod} onRange={setRange}
           onClose={() => setEditor(null)}
           onSaved={async (text) => { notice(text, "ok"); await refresh(); }}
+          cardBusy={busy.has(editRecord.hedging.id)}
+          beginSave={() => beginMutation(editRecord.hedging.id)}
           onToggle={() => actions.onToggle(editRecord)}
           onCloseAll={() => closeAll(editRecord, editRecord.name)}
           onRemove={() => askRemove(editRecord.hedging.id)} />

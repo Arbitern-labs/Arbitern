@@ -331,9 +331,6 @@ dependencies = [
 name = "arb-control-api"
 version = "0.1.0"
 dependencies = [
- "adapter-hyperliquid",
- "adapter-okx",
- "adapter-sqlite",
  "aes-gcm",
  "anyhow",
  "arb-domain",
@@ -415,8 +412,6 @@ dependencies = [
 name = "arb-engine-core"
 version = "0.1.0"
 dependencies = [
- "adapter-gate",
- "adapter-sqlite",
  "anyhow",
  "arb-domain",
  "arb-ports",
@@ -427,7 +422,6 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "rust_decimal",
- "rustls",
  "serde",
  "serde_json",
  "sha2",
