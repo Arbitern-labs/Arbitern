@@ -18,13 +18,23 @@ Private WS/REST ─→ AccountSupervisor ─→ AccountMirror ─→ Ledger/Epis
 
 Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴異步 I/O 或交易所。Ports 表達快照、私有流、歷史和執行能力。Engine 負責行情狀態、賬戶監督、策略數學、數量和方向、訂單身份及純內存收斂。Adapters 只處理外部協議、認證、簽名、原生單位和連接生命週期。Apps 負責裝配、配置、進程級取消和停機 join。
 
+## 核心與插件職責
+
+Core 負責交易場所接入、行情與歷史資料（含 K 線和費率）、交易執行、賬本、業務判定、安全、插件平台、Core API v1 及最小控制台。控制台保留核心操作及插件管理入口。
+
+插件以 TypeScript 在 Deno 中運行，透過 Core API 讀取授權資料，只能將自身資料存入獨立 SQLite 和小型 KV。獲明確授權時，插件可以提交卡片級命令，由 Core 驗證、受理和執行。插件不得發送原始訂單，亦不得存取交易密鑰、Core 資料庫或其他插件的資料。
+
+1. 判定在 Core，投遞在插件。
+2. 數據源在 Core，加工在插件。
+3. 下單只在 Core。
+
 ## 控制面入站
 
-`arb-control-api` 提供 HTTP 路由、靜態 PWA、認證、WebSocket 和頁面投影。Apps 注入目前的 BBO 配置、固定的機會榜來源和重置服務，並沿用共享取消信號啓停。預覽、分鐘線和費率歷史通過 `ControlMarketQuery` 使用既有產品路由。Engine 的 `OpportunityRuntime` 通過現有控制狀態與訂閱端口恢復、建立和刪除動態監控，經 `OpportunityObserver` 提供 Worker 狀態。控制面在邊界將 Engine 的錯誤和監控定義映射爲 HTTP 回應。 Core v1 在 HTTP 邊界檢查卡片讀取與命令授權，與控制台共用 reset 准入。卡片命令在 Engine 檢查目前狀態，再經 `ControlStatePort` 受理。SQLite 同一事務提交設定版本、回執及審計，背景設定寫入經同一版本條件。再平衡的單次內存請求由既有行情 Worker 消費，顯式平倉則由獨立修復器執行。
+`arb-control-api` 提供 HTTP 路由、靜態 PWA、認證、WebSocket 和頁面投影。Apps 注入目前的 BBO 配置和重置服務，並沿用共享取消信號啓停。預覽、分鐘線和費率歷史通過 `ControlMarketQuery` 使用既有產品路由。Engine 的 `OpportunityRuntime` 通過現有控制狀態與訂閱端口恢復、建立和刪除動態監控，經 `OpportunityObserver` 提供 Worker 狀態。控制面在邊界將 Engine 的錯誤和監控定義映射爲 HTTP 回應。 Core v1 在 HTTP 邊界檢查卡片讀取與命令授權，與控制台共用 reset 准入。卡片命令在 Engine 檢查目前狀態，再經 `ControlStatePort` 受理。SQLite 同一事務提交設定版本、回執及審計，背景設定寫入經同一版本條件。再平衡的單次內存請求由既有行情 Worker 消費，顯式平倉則由獨立修復器執行。
 
 ## 插件宿主
 
-Apps 在控制面就緒後啓動獨立 supervisor。SQLite Adapter 透過插件持久化端口保存安裝狀態，控制 API 透過另一端口轉發管理與面板訊息。插件子進程只透過本機 Bearer Core v1 或有界的 stdin/stdout 訊框與宿主交互，Core v1 重用現有 scope、grants 與串流撤銷。具名的過渡部署入口繼續服務既有插件。見 [插件運行時](plugin-runtime.md)。
+Apps 在控制面就緒後啓動獨立 supervisor。SQLite Adapter 透過插件持久化端口保存安裝狀態，控制 API 透過另一端口轉發管理與面板訊息。插件子進程只透過本機 Bearer Core v1 或有界的 stdin/stdout 訊框與宿主交互，Core v1 重用現有 scope、grants 與串流撤銷。具名部署身份暫供獨立通知服務使用。見 [插件運行時](plugin-runtime.md)。
 
 ## 通知插件
 
@@ -32,7 +42,7 @@ Apps 在控制面就緒後啓動獨立 supervisor。SQLite Adapter 透過插件�
 
 ## Core 歷史查詢
 
-Core 控制路由經本地目錄解析品種，由 `arb-history-service` 校驗窗口、透過公開行情 Port 讀取交易所資料，並管理 UTC 分鐘聚合和進程內分段快取。詳情圖使用 Core 價差歷史，缺口以分鐘線估算；溢價和已結算資金費率由費率路由提供。進階機會的內建頁直接讀取 Core 5 分鐘線，插件面板透過工作臺宿主讀取同一路由。
+Core 控制路由經本地目錄解析品種，由 `arb-history-service` 校驗窗口、透過公開行情 Port 讀取交易所資料，並管理 UTC 分鐘聚合和進程內分段快取。詳情圖使用 Core 價差歷史，缺口以分鐘線估算；溢價和已結算資金費率由費率路由提供。進階機會插件面板透過工作臺宿主讀取 Core 的 5 分鐘線。
 
 ## Venue 與產品構造
 

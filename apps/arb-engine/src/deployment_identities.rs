@@ -9,7 +9,6 @@ use serde::Deserialize;
 use std::{
     collections::BTreeSet,
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -24,16 +23,8 @@ struct DeploymentIdentity {
 
 pub(crate) fn load(
     mut service: AccessTokenService,
-    opportunities_file: Option<&Path>,
     identities_file: Option<&Path>,
 ) -> Result<AccessTokenService> {
-    if let Some(path) = opportunities_file {
-        match fs::read_to_string(path) {
-            Ok(secret) => service = service.with_deployment_bearer(&secret)?,
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("读取机会插件部署令牌文件失败"),
-        }
-    }
     if let Some(path) = identities_file {
         let manifest = fs::read(path).context("读取部署身份清单失败")?;
         let identities: Vec<DeploymentIdentity> =
@@ -63,27 +54,22 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
-    async fn core_only_startup_accepts_missing_opportunities_file_and_no_manifest() {
+    async fn core_only_startup_accepts_no_manifest() {
         let directory = test_directory();
         let state =
             Arc::new(SqlitePersistenceAdapter::open(directory.join("ledger.sqlite3")).unwrap());
-        let service = load(
-            AccessTokenService::new(state),
-            Some(&directory.join("missing")),
-            None,
-        )
-        .unwrap();
+        let service = load(AccessTokenService::new(state), None).unwrap();
         assert!(service.list().await.unwrap().is_empty());
         assert!(service.verify(&bearer(1), 1).await.unwrap().is_none());
         fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
-    async fn manifest_loads_separate_files_alongside_opportunities() {
+    async fn manifest_loads_separate_files_for_named_identities() {
         let directory = test_directory();
         let state =
             Arc::new(SqlitePersistenceAdapter::open(directory.join("ledger.sqlite3")).unwrap());
-        let files = ["legacy", "events", "catalog"];
+        let files = ["events", "catalog"];
         for (byte, file) in (1..).zip(files) {
             fs::write(directory.join(file), bearer(byte)).unwrap();
         }
@@ -97,33 +83,19 @@ mod tests {
         ]"#,
         )
         .unwrap();
-        let service = load(
-            AccessTokenService::new(state.clone()),
-            Some(&directory.join("legacy")),
-            Some(&manifest),
-        )
-        .unwrap();
-        let legacy = service.verify(&bearer(1), 1).await.unwrap().unwrap();
-        let events = service.verify(&bearer(2), 1).await.unwrap().unwrap();
-        let catalog = service.verify(&bearer(3), 1).await.unwrap().unwrap();
-        assert_eq!(legacy.id, "deployment:opportunities");
+        let service = load(AccessTokenService::new(state.clone()), Some(&manifest)).unwrap();
+        let events = service.verify(&bearer(1), 1).await.unwrap().unwrap();
+        let catalog = service.verify(&bearer(2), 1).await.unwrap().unwrap();
         assert_eq!(events.id, "deployment:notifications");
         assert!(events.grants.allows_symbol("binance:spot:BTCUSDT"));
         assert_eq!(catalog.id, "deployment:history");
         assert_eq!(catalog.scopes, [AccessTokenScope::ReadCatalog].into());
         assert!(service.list().await.unwrap().is_empty());
 
-        fs::write(directory.join("catalog"), bearer(2)).unwrap();
-        assert!(
-            load(
-                AccessTokenService::new(state.clone()),
-                None,
-                Some(&manifest)
-            )
-            .is_err()
-        );
+        fs::write(directory.join("catalog"), bearer(1)).unwrap();
+        assert!(load(AccessTokenService::new(state.clone()), Some(&manifest)).is_err());
         fs::remove_file(directory.join("catalog")).unwrap();
-        assert!(load(AccessTokenService::new(state), None, Some(&manifest)).is_err());
+        assert!(load(AccessTokenService::new(state), Some(&manifest)).is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 

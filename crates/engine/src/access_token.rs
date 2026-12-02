@@ -22,7 +22,6 @@ use tokio::sync::{Mutex, broadcast};
 const DEPLOYMENT_ID_PREFIX: &str = "deployment:";
 const PLUGIN_ID_PREFIX: &str = "plugin:";
 const INSTANCE_TTL: Duration = Duration::from_secs(30);
-const OPPORTUNITIES: &str = "opportunities";
 
 pub const ACCESS_TOKEN_LAST_USED_THROTTLE_NS: i64 = 60_000_000_000;
 
@@ -135,34 +134,19 @@ impl AccessTokenService {
         }
     }
 
-    /// Registers the process-local deployment identity from a 32-byte URL-safe bearer.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the bearer is malformed.
-    pub fn with_deployment_bearer(self, token: &str) -> Result<Self, AccessTokenServiceError> {
-        self.register_deployment_identity(
-            OPPORTUNITIES,
-            token,
-            [AccessTokenScope::ReadMarkets, AccessTokenScope::ReadCatalog].into(),
-            AccessTokenGrant::default(),
-        )
-    }
-
     /// Registers a named, process-local read identity with explicit subject grants.
     ///
     /// # Errors
     ///
-    /// Rejects reserved or invalid names, invalid permissions, malformed tokens and duplicates.
+    /// Rejects invalid names, invalid permissions, malformed tokens and duplicates.
     pub fn with_deployment_identity(
-        self,
+        mut self,
         name: &str,
         token: &str,
         scopes: BTreeSet<AccessTokenScope>,
         grants: AccessTokenGrant,
     ) -> Result<Self, AccessTokenServiceError> {
-        if name == OPPORTUNITIES
-            || name.is_empty()
+        if name.is_empty()
             || !name.bytes().all(|byte| {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
             })
@@ -175,16 +159,6 @@ impl AccessTokenService {
                 "invalid deployment identity name or permissions".into(),
             ));
         }
-        self.register_deployment_identity(name, token, scopes, grants)
-    }
-
-    fn register_deployment_identity(
-        mut self,
-        name: &str,
-        token: &str,
-        scopes: BTreeSet<AccessTokenScope>,
-        grants: AccessTokenGrant,
-    ) -> Result<Self, AccessTokenServiceError> {
         let token = token.trim();
         if token
             .strip_prefix(ACCESS_TOKEN_PREFIX)
@@ -528,14 +502,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deployment_identity_has_fixed_scopes_and_is_ephemeral() {
+    async fn named_deployment_identity_is_ephemeral() {
         let state = Arc::new(State::default());
         let token = format!("{ACCESS_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode([42; 32]));
+        let scopes = [AccessTokenScope::ReadEvents, AccessTokenScope::ReadCards];
         let service = AccessTokenService::new(state.clone())
-            .with_deployment_bearer(&format!("{token}\n"))
+            .with_deployment_identity(
+                "notifications",
+                &format!("{token}\n"),
+                scopes.into(),
+                AccessTokenGrant::default(),
+            )
             .unwrap();
         let identity = service.verify(&token, 1).await.unwrap().unwrap();
-        let scopes = [AccessTokenScope::ReadMarkets, AccessTokenScope::ReadCatalog];
         assert_eq!(identity.scopes, scopes.into());
         assert!(identity.grants.is_empty());
         for scope in scopes {

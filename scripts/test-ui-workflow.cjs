@@ -1997,7 +1997,7 @@ async function run() {
       const error = request.failure()?.errorText || "failed";
       // Changed/unmounted views cancel their obsolete read-only requests.
       const pathname = new URL(request.url()).pathname;
-      if (error === "net::ERR_ABORTED" && (request.method() === "GET" && (pathname.startsWith("/api/v1/") || pathname === "/plugins/registry.json")
+      if (error === "net::ERR_ABORTED" && (request.method() === "GET" && pathname.startsWith("/api/v1/")
         || request.method() === "POST" && pathname === "/api/v1/accounts/equity")) return;
       failedRequests.push(`${request.method()} ${request.url()} · ${error}`);
     });

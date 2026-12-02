@@ -86,7 +86,6 @@ const PANEL_HTML = String.raw`<!doctype html>
 
 async function run() {
   const workbench = await startStaticServer();
-  const plugin = await startStaticServer();
   let browser;
   try {
     const executablePath = process.env.ARBITERN_TEST_BROWSER_PATH || undefined;
@@ -107,14 +106,13 @@ async function run() {
       if (request.resourceType() === "document") documentRequests.push(request.url());
     });
     let available = true;
-    const pluginOrigin = plugin.origin.replace("127.0.0.1", "localhost");
-    const capabilities = ["storage.get", "storage.set", "watch.add", "watch.status", "watch.open"];
-    await page.route(`${workbench.origin}/plugins/registry.json`, (route) => route.fulfill({ json: available ? [
-      { id: "test-panel", version: "1.0.0", entry: `${pluginOrigin}/panel.html?id=test-panel`, title: "Test panel", capabilities },
-      { id: "offline", version: "1.0.0", entry: `${pluginOrigin}/offline`, title: "Offline panel", capabilities: [] },
-    ] : [] }));
-    await page.route(`${pluginOrigin}/panel.html**`, (route) => route.fulfill({ body: PANEL_HTML, contentType: "text/html" }));
-    await page.route(`${pluginOrigin}/offline`, (route) => route.fulfill({ status: 503, body: "Unavailable" }));
+    const hostOperations = ["storage.get", "storage.set", "watch.add", "watch.status", "watch.open"];
+    const testEntry = "/plugin-panels/test-panel/index.html";
+    const offlineEntry = "/plugin-panels/offline/index.html";
+    await page.route(`${workbench.origin}${testEntry}`, (route) => route.fulfill({
+      body: PANEL_HTML, contentType: "text/html",
+    }));
+    await page.route(`${workbench.origin}${offlineEntry}`, (route) => route.fulfill({ status: 503, body: "Unavailable" }));
     const runtimeEntry = "/plugin-panels/runtime-probe/index.html";
     const runtimeCalls = [];
     const runtimePanel = fs.readFileSync(path.join(__dirname, "../plugins/fixtures/runtime-probe/panel/index.html"), "utf8");
@@ -137,10 +135,13 @@ async function run() {
     await page.route("**/api/v1/**", async (route) => {
       const target = new URL(route.request().url()).pathname;
       if (target === "/api/v1/plugin-registry") {
-        return route.fulfill({ json: available ? [{
-          id: "runtime-probe", runtime: true, title: "Runtime probe", version: "1.0.0",
-          entry: runtimeEntry, capabilities: ["echo"],
-        }] : [] });
+        return route.fulfill({ json: available ? [
+          { id: "test-panel", runtime: true, version: "1.0.0", entry: testEntry, title: "Test panel", capabilities: [], hostOperations },
+          { id: "offline", runtime: true, version: "1.0.0", entry: offlineEntry, title: "Offline panel", capabilities: [] },
+          { id: "runtime-probe", runtime: true, version: "1.0.0", entry: runtimeEntry, title: "Runtime probe", capabilities: ["echo"] },
+        ] : [
+          { id: "test-panel", runtime: true, active: false },
+        ] });
       }
       if (target.startsWith("/api/v1/plugin-packages/") && target.endsWith("/panel")) {
         const headers = await route.request().allHeaders();
@@ -315,7 +316,7 @@ async function run() {
     await page.getByText("插件暂不可用").waitFor();
     await page.getByRole("tab", { name: /^自选/ }).click();
     available = false;
-    const registry = page.waitForResponse(`${workbench.origin}/plugins/registry.json`);
+    const registry = page.waitForResponse(`${workbench.origin}/api/v1/plugin-registry`);
     await page.reload();
     const offer = page.getByRole("button", { name: "稍后设置" });
     await offer.or(page.getByRole("tab", { name: /^自选/ })).first().waitFor();
@@ -325,10 +326,10 @@ async function run() {
     assert.equal(await tab.count(), 0);
     assert.equal(await page.getByRole("tab", { name: "Offline panel" }).count(), 0);
     assert.deepEqual(errors, [], JSON.stringify(documentRequests));
-    console.log("Plugin host passed (sandbox, handshake, capabilities, storage, stale port, watch confirmation, runtime RPC isolation, ZIP and package management, unavailable, empty registry)");
+    console.log("Plugin host passed (sandbox, handshake, capabilities, storage, stale port, watch confirmation, runtime RPC isolation, ZIP and package management, unavailable, inactive registry)");
   } finally {
     await browser?.close();
-    await Promise.all([workbench.server, plugin.server].map((server) => new Promise((resolve) => server.close(resolve))));
+    await new Promise((resolve) => workbench.server.close(resolve));
   }
 }
 
