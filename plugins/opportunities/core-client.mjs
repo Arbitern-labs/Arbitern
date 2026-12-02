@@ -4,6 +4,7 @@ const MAX_SYMBOLS = 64;
 export class CoreClient {
   #catalog;
   #catalogUntil = 0;
+  #catalogRequest;
   #specs = new Map();
   #specsUntil = 0;
 
@@ -30,6 +31,11 @@ export class CoreClient {
 
   async catalog() {
     if (Date.now() < this.#catalogUntil) return this.#catalog;
+    this.#catalogRequest ??= this.#loadCatalog().finally(() => { this.#catalogRequest = undefined; });
+    return this.#catalogRequest;
+  }
+
+  async #loadCatalog() {
     const items = new Map();
     const seen = new Set();
     const query = new URLSearchParams({ limit: "200" });
@@ -121,15 +127,20 @@ export class CoreClient {
     });
   }
 
-  async live(symbols) {
-    const [specs, snapshot, funding] = await Promise.all([
-      this.specs(symbols), this.snapshot(symbols), this.funding(symbols),
-    ]);
+  async liveBbo(symbols, snapshot) {
     const quotes = new Map(snapshot.map((row) => [row.symbol, row]));
     const missing = symbols.filter((symbol) => quotes.get(symbol)?.status !== "fresh");
     if (missing.length) {
       for (const [symbol, row] of await this.lease(missing)) quotes.set(symbol, row);
     }
+    return quotes;
+  }
+
+  async live(symbols) {
+    const [specs, snapshot, funding] = await Promise.all([
+      this.specs(symbols), this.snapshot(symbols), this.funding(symbols),
+    ]);
+    const quotes = await this.liveBbo(symbols, snapshot);
     return Object.fromEntries(symbols.map((symbol, i) => [symbol, {
       spec: specs[i], bbo: quotes.get(symbol), funding: funding[i],
     }]));

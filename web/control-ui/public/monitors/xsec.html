@@ -220,6 +220,13 @@
     .seg { flex-wrap: wrap; } .chead .links { margin-left: 0; }
     .main, .strip { min-width: 0; } body { overflow-x: hidden; } #home { grid-row: auto; }
   }
+  .plugin-group-editor { width:min(620px, 90vw); border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); }
+  .plugin-group-editor::backdrop { background:#0008; }
+  .plugin-editor-body { display:grid; gap:8px; }
+  .plugin-group-editor input { font:inherit; padding:8px; color:var(--ink); background:var(--bg); border:1px solid var(--line); }
+  #plugin-members, #plugin-results { display:flex; flex-wrap:wrap; gap:5px; max-height:170px; overflow:auto; }
+  .plugin-group-editor button { padding:5px 8px; }
+  .plugin-group-editor footer { display:flex; justify-content:flex-end; gap:8px; }
 </style>
 </head>
 <body>
@@ -337,7 +344,7 @@
 // 第二层是单个组：左列配对榜 + 相对组内强弱，中列该配对的偏离走势、超阈值记录、回归时间与关系有效性，右列所选配对两条腿的 K 线。
 // 配对总是“比值走高的一腿在前”：加入自选时它是卖出腿，另一腿是买入腿；本页没有反向开仓的入口。
 // 本页不给开平仓或数量；净价差、回归时间与风险提示只是描述性估算；“加入自选”由父页面创建只看行情的组合；本页不下单、不写后端。
-(function () {
+(function (plugin) {
   const STEP = 300000, MIN = 60000, HOUR = 3600000, DAY = 86400000, REFRESH_MS = 30000;
   const API = '/api/v1';
   // ---------- languages ----------
@@ -374,7 +381,7 @@
       hdr_line: '{win} {a}', lc_missing: 'The chart library did not load (cdn.jsdelivr.net).',
       kv_src: 'Source', srcVal: 'backend 5-minute candles (from closed 1-minute), refreshed every 30 s', kv_hist: 'History', histVal: '{d} days, {n} requests',
       pill_live: '<b>LIVE</b> · newest candle {ago}', pill_quiet: '<b>DELAYED</b> · newest candle {ago}', pill_off: '<b>NO DATA</b>', ago: '{m} min ago',
-      st_loadingHist: 'Loading candles {done}/{total}…', st_backfill: 'Recent day shown; loading the rest of the lookback {done}/{total}…', st_live: 'Up to date · {t}', st_fail: 'Load failed: {msg}', st_displayErr: 'Display error: {msg}', st_nogroup: 'No group selected',
+      history_unavailable: 'Candle history unavailable', st_loadingHist: 'Loading candles {done}/{total}…', st_backfill: 'Recent day shown; loading the rest of the lookback {done}/{total}…', st_live: 'Up to date · {t}', st_fail: 'Load failed: {msg}', st_displayErr: 'Display error: {msg}', st_nogroup: 'No group selected',
       backHome: '‹ Groups', pb_title: 'Pairs · {w}', pb_all: 'All {n}', pb_over: 'Past threshold {n}', pb_hdr: 'Sell / Buy', pb_dev: 'Ratio dev.', pb_thr: 'vs thr.',
       pb_hdrTip: 'The leg whose ratio rose is rich and becomes the sell leg when added to the watchlist; the other is cheap and becomes the buy leg. The sides swap when the ratio deviation changes sign.',
       pb_thrTip: 'Deviation ÷ this session\'s threshold. The tick on the bar is the threshold.', pb_sell: 'S', pb_buy: 'B', pb_back: 'back {k}/{n}', pb_in: 'watching', card_dev: 'card basis', card_tip: 'Change from the fixed regression ratio {r} saved when this pair was added to the watchlist; same basis as the card. The pair list and chart measure change over the last {w}, so their baseline keeps moving. This uses 5-minute closes, the card uses order-book prices, so the two differ slightly.', pb_none: 'No pair is past its threshold right now.',
@@ -431,7 +438,7 @@
       hdr_line: '{win} {a}', lc_missing: '图表库没有加载（cdn.jsdelivr.net）。',
       kv_src: '来源', srcVal: '后端 5 分钟线（由闭合 1 分钟线聚合），每 30 秒刷新', kv_hist: '历史', histVal: '{d} 天，{n} 次请求',
       pill_live: '<b>实时</b> · 最新 K 线 {ago}', pill_quiet: '<b>延迟</b> · 最新 K 线 {ago}', pill_off: '<b>无数据</b>', ago: '{m} 分钟前',
-      st_loadingHist: '正在读取 K 线 {done}/{total}…', st_backfill: '已显示最近一天，正在补齐回看期 {done}/{total}…', st_live: '已更新 · {t}', st_fail: '读取失败：{msg}', st_displayErr: '显示出错：{msg}', st_nogroup: '没有选中的监控组',
+      history_unavailable: 'K 线历史暂不可用', st_loadingHist: '正在读取 K 线 {done}/{total}…', st_backfill: '已显示最近一天，正在补齐回看期 {done}/{total}…', st_live: '已更新 · {t}', st_fail: '读取失败：{msg}', st_displayErr: '显示出错：{msg}', st_nogroup: '没有选中的监控组',
       backHome: '‹ 监控组', pb_title: '配对榜 · {w}', pb_all: '全部 {n}', pb_over: '超阈值 {n}', pb_hdr: '卖出 / 买入', pb_dev: '比值偏离', pb_thr: '对阈值',
       pb_hdrTip: '比值走高的一腿偏贵，加入自选时作卖出腿；另一腿偏便宜，作买入腿。比值偏离变号时两腿自动对调。',
       pb_thrTip: '偏离 ÷ 当前时段阈值。条上的竖线是阈值，越过即超阈值。', pb_sell: '卖', pb_buy: '买', pb_back: '回落 {k}/{n}', pb_in: '已自选', card_dev: '卡片口径', card_tip: '相对加入自选时固定的回归比例 {r} 的偏离，与卡片同一口径；配对榜与偏离图是近 {w} 的变化，基准随时间滚动。这里用 5 分钟收盘价、卡片用盘口价，数值会有小差。', pb_none: '现在没有超过阈值的配对。',
@@ -478,7 +485,7 @@
   const quant = (a, p) => { const s = a.filter(isFinite).sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : NaN; };
   const dur = ms => { const m = Math.max(0, Math.round(ms / MIN)), h = Math.floor(m / 60); return m < 60 ? tr('dur_m', { m }) : h < 24 ? tr('dur_hm', { h, m: m % 60 }) : tr('dur_dh', { d: Math.floor(h / 24), h: h % 24 }); };
   const winTxt = h => (LANG === 'en' ? h + 'h' : h + ' 小时');
-  const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* no storage */ } } };
+  const store = plugin?.store ?? { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* no storage */ } } };
   const med = a => { const s = a.filter(isFinite).sort((x, y) => x - y), m = s.length; return m ? (m % 2 ? s[(m - 1) / 2] : (s[m / 2 - 1] + s[m / 2]) / 2) : NaN; };
   const fmtPx = p => !isFinite(p) ? '–' : p >= 1000 ? p.toFixed(1) : p >= 100 ? p.toFixed(2) : p >= 10 ? p.toFixed(3) : p >= 1 ? p.toFixed(4) : p.toPrecision(4);
   const pctS = v => !isFinite(v) ? '–' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + '%';
@@ -532,7 +539,7 @@
   let ivMin = [5, 15, 60].includes(+store.get('xsec.iv')) ? +store.get('xsec.iv') : 5;
   // 偏离图显示哪些时段的阈值线；null = 只显示当前时段类型。
   let thrShow = (() => { try { const v = JSON.parse(store.get('xsec.thrShow') || 'null'); return Array.isArray(v) ? v : null; } catch (e) { return null; } })();
-  const toParent = msg => { try { window.parent.postMessage(msg, location.origin); } catch (e) { /* standalone */ } };
+  const toParent = plugin ? msg => { void plugin.send(msg); } : msg => { try { window.parent.postMessage(msg, location.origin); } catch (e) { /* standalone */ } };
   // 阈值与成本参数（存本浏览器）：k = σ 倍数（0 = 不用 σ）、q = 分位数、fee = 每次成交手续费 %、edge = 扣成本后至少留的 %。
   const CFG_DEF = { k: 2, q: 0.9, fee: 0.05, edge: 0.2 }, CFG_LIM = { k: [0, 5], q: [0.75, 0.99], fee: [0, 0.5], edge: [0, 5] };
   const cfg = (() => {
@@ -556,7 +563,7 @@
     const q = new URLSearchParams();
     symbols.forEach(symbol => q.append('symbol', symbol));
     try {
-      const r = await fetch(`${API}/markets/pair-quotes?${q}`, { cache: 'no-store', credentials: 'same-origin', signal: request.signal });
+      const r = plugin ? await plugin.data('pair-quotes', q, request.signal) : await fetch(`${API}/markets/pair-quotes?${q}`, { cache: 'no-store', credentials: 'same-origin', signal: request.signal });
       if (!r.ok) throw new Error('pair quotes unavailable');
       const j = await r.json();
       if (request.signal.aborted) return;
@@ -610,7 +617,8 @@
   async function candles(m, from, to) {
     requestsMade++;
     const q = new URLSearchParams({ market: m.market, pair: m.instrument, from: String(from), to: String(to), interval: '5m' });
-    const r = await fetch(`${API}/markets/minute-candles?${q}`, { cache: 'no-store', credentials: 'same-origin' });
+    const r = plugin ? await plugin.data('minute-candles', new URLSearchParams({ symbol: m.id, from, to })) : await fetch(`${API}/markets/minute-candles?${q}`, { cache: 'no-store', credentials: 'same-origin' });
+    if (plugin && !r.ok) throw new Error(tr('history_unavailable'));
     if (!r.ok) { let msg = 'HTTP ' + r.status; try { const j = await r.json(); msg = (j.error && j.error.message) || msg; } catch (e) { /* not json */ } throw new Error(`${m.base}: ${msg}`); }
     return r.json();
   }
@@ -672,10 +680,11 @@
     refreshing = true;
     try {
       const end = now(), keep = keepFrom(), g = NAMES.map(s => gaps(MEM[s], keep, end));
-      await runJobs(interleave(g.map(x => x.recent.concat(x.rest))), () => seq === loadSeq);
+      const errors = await runJobs(interleave(g.map(x => x.recent.concat(x.rest))), () => seq === loadSeq);
       if (seq !== loadSeq) return false;
       NAMES.forEach(s => { for (const t of mins[s].keys()) if (t < keep) mins[s].delete(t); entry(MEM[s]).from = Math.max(entry(MEM[s]).from, keep); });
       loadedFrom = keep;
+      if (plugin) loadErr = NAMES.every(s => errors[MEM[s].id]) ? tr('history_unavailable') : null;
       return true;
     } finally { refreshing = false; }
   }
@@ -1224,7 +1233,7 @@
     }).join('');
     const kv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
     el('health').innerHTML = kv(tr('kv_src'), tr('srcVal')) + kv(tr('kv_hist'), tr('histVal', { d: lookDays, n: requestsMade }));
-    el('feedSrc').textContent = '/api/v1/markets/minute-candles';
+    el('feedSrc').textContent = plugin ? '/api/minute-candles' : '/api/v1/markets/minute-candles';
     const newest = Math.min(...NAMES.map(lastMin)), age = (tNow - newest - MIN) / MIN, pill = el('pill');
     if (!G) { pill.className = 'pill'; el('pillText').textContent = tr('loading'); }
     else if (!isFinite(newest)) { pill.className = 'pill off'; el('pillText').innerHTML = tr('pill_off'); }
@@ -1356,7 +1365,7 @@
         if (!alive()) return;
         recalcHome();
       }
-      status(tr('st_live', { t: lt(now()) }));
+        status(plugin && [...uniq.values()].every(m => !entry(m).bars.size) ? tr('history_unavailable') : tr('st_live', { t: lt(now()) }));
     } finally { if (seq === homeSeq) homeBusy = false; }
   }
   function renderHome() {
@@ -1377,7 +1386,7 @@
           <span class="nm">${esc(r.a)} / ${esc(r.b)} ${shortDir(r.d30)}</span><span class="num r" style="font-weight:650">${pc(r.d)}</span>${barHtml(r)}<span class="num r" style="font-size:12px;font-weight:700;color:${r.over ? 'var(--warn)' : 'var(--ink-2)'}">${pctTxt(r)}</span></button>`).join('') : ''}</div>`;
     }).join('') : `<div class="note" style="padding:8px">${tr('noGroup')}</div>`) + `<button type="button" class="gnew" data-new="1">${tr('home_new')}</button>`;
   }
-  function setView(v) { view = v; store.set('xsec.view', v); el('app').className = 'app' + (v === 'home' ? ' home' : ''); }
+  function setView(v) { view = v; plugin?.setActive(v === 'group'); store.set('xsec.view', v); el('app').className = 'app' + (v === 'home' ? ' home' : ''); }
   // 从总览点进来要选中的配对（成员 id）换成当前组的成员键
   function applyPending() {
     if (!pendingPair) return;
@@ -1428,9 +1437,7 @@
     if (view === 'group') load();
     else { loadSeq++; G = null; views = null; loadedSig = ''; renderAll(); }   // 在总览里：进入该组时再读
   }
-  window.addEventListener('message', e => {
-    if (e.origin !== location.origin || !e.data || typeof e.data !== 'object') return;
-    const d = e.data;
+  function receive(d) {
     if (d.type === 'xsec:state') {
       groups = d.groups || []; watched = d.watched || {}; bases = d.bases || {};
       if (d.lang && I18N[d.lang] && d.lang !== LANG) { LANG = d.lang; applyStatic(); }
@@ -1441,6 +1448,10 @@
     } else if (d.type === 'xsec:watch-result') {
       addBusy = false; addMsg = { err: !d.ok, text: d.message }; renderAdd();
     }
+  }
+  if (plugin) plugin.onMessage(receive);
+  else window.addEventListener('message', e => {
+    if (e.source === window.parent && e.origin === location.origin && e.data && typeof e.data === 'object') receive(e.data);
   });
 
   // ---------- controls ----------
@@ -1471,7 +1482,7 @@
     const [A, B] = chartPair();
     if (b.dataset.act === 'add') { addBusy = true; addMsg = null; renderAdd(); // anchorRatio：窗口起点的买入腿 / 卖出腿比值，父页面存为卡片的回归比例，卡片的偏离就和这里的比值偏离对得上
       const k0 = views.kNow - views.W; toParent({ type: 'xsec:add-watch', cheap: MEM[B].id, rich: MEM[A].id, anchorRatio: G.px[B][k0] / G.px[A][k0] }); }
-    else if (b.dataset.act === 'open') toParent({ type: 'xsec:open', id: b.dataset.card });
+    else if (b.dataset.act === 'open') toParent({ type: 'xsec:open', id: b.dataset.card, cheap: MEM[B].id, rich: MEM[A].id });
   });
   el('pairReset').addEventListener('click', () => { selPair = null; memFilter = null; onlyOver = false; addMsg = null; renderPairViews(); });
   el('detailsBtn').addEventListener('click', () => { el('drawer').className = 'drawer open'; });
@@ -1524,7 +1535,7 @@
     if (!G || !NAMES.length) return;
     const seq = loadSeq, previousBooks = booksRequest;
     if (await refresh(seq) && seq === loadSeq && view === 'group') {
-      safeRecompute(); setCandleData(false); status(tr('st_live', { t: lt(now()) }));
+      safeRecompute(); setCandleData(false); status(loadErr && plugin ? esc(loadErr) : tr('st_live', { t: lt(now()) }));
     }
     if (seq === loadSeq && view === 'group' && previousBooks === booksRequest) void loadBooks(true);
   }, REFRESH_MS);
@@ -1532,7 +1543,7 @@
   renderAll();
   toParent({ type: 'xsec:ready' });
   window.__monitor = { get views() { return views; }, get group() { return group; }, get crossings() { return crossings; }, get summaries() { return summaries; }, get view() { return view; }, pairRows, recompute };
-})();
+})(/* plugin transport */);
 </script>
 </body>
 </html>

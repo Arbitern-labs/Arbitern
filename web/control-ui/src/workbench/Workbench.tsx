@@ -25,12 +25,13 @@ import { DetailCenter, DetailSide, WatchCenter, WatchSide, type Draft } from "./
 import { DEFAULT_RANGE, type ChartRange } from "./SpreadChart";
 import { OppsPage, useOpportunityFeed } from "./Opps";
 import { ProfitPage } from "./ProfitPage";
+import { monitorWatch } from "./monitorWatch";
 import { MonitorPage } from "./MonitorPage";
 import { HistoryPluginEntry, PluginHost, usePluginRegistry, type PreparePluginWatch } from "./PluginHost";
 import { copyText } from "./clipboard";
 import { useNewErrorNotice } from "./errorLog";
 import { oneClickClose, oneClickOpen, oneClickRestore } from "./oneClick";
-import { blankRecord, regressionFromMidBps } from "./ruleDraft";
+import { blankRecord, regressionFromMidBps, regressionFromRatio } from "./ruleDraft";
 import { StrategyWindow } from "./StrategyWindow";
 import { Terminal } from "./Terminal";
 import { useHedgingWall } from "./useHedgingWall";
@@ -119,6 +120,15 @@ function pluginLeg(symbol: unknown): Parameters<typeof catalogEntryOf>[0] {
   const leg = { venue, market_type, instrument } as Parameters<typeof catalogEntryOf>[0];
   if (!marketId(leg)) throw new Error("Unsupported market");
   return leg;
+}
+
+function pluginPair(args: unknown, allowAnchor = false) {
+  if (!args || typeof args !== "object" || !("long" in args) || !("short" in args)
+      || args.long === args.short
+      || Object.keys(args).some((key) => key !== "long" && key !== "short" && !(allowAnchor && key === "anchorRatio"))) {
+    throw new Error("Invalid watch pair");
+  }
+  return { long: pluginLeg(args.long), short: pluginLeg(args.short) };
 }
 
 export function Workbench() {
@@ -301,19 +311,19 @@ export function Workbench() {
     return [legs.long ? null : v.legs[0].short, legs.short ? null : v.legs[1].short].filter((x): x is string => x != null);
   };
   /** 新建的监控组合在推送到达前先显示一张“等待行情”的卡片。 */
-  const showProvisional = (opportunityId: string, a: RegisteredMarketView, b: RegisteredMarketView) => {
+  const showProvisional = (opportunityId: string, a: RegisteredMarketView, b: RegisteredMarketView, regression: string | null = null) => {
     const provisional: OpportunityView = {
       id: opportunityId, symbol: "", status: "waiting_for_market_data", direction: "long_a_short_b",
       a_leg: { instrument: a.instrument, venue: a.venue, market_type: a.market_type, price: "", size: "" },
       b_leg: { instrument: b.instrument, venue: b.venue, market_type: b.market_type, price: "", size: "" },
-      gross_spread_bps: "", key_spread_threshold_bps: null, age_ms: 0, observed_at: new Date().toISOString(),
+      gross_spread_bps: "", key_spread_threshold_bps: null, regression_ratio: regression, age_ms: 0, observed_at: new Date().toISOString(),
     };
     setPendingAdd((cur) => [...cur.filter((o) => o.id !== provisional.id), provisional]);
     return provisional;
   };
-  const committed = async (c: AddCommit) => {
+  const committed = async (c: AddCommit, regression?: string | null) => {
     setAdding(false);
-    const provisional = showProvisional(c.opportunityId, c.a, c.b);
+    const provisional = showProvisional(c.opportunityId, c.a, c.b, regression);
     if (c.stay) { notice(t("已加入自选，开始订阅两条腿的行情"), "ok"); return; }
     setPage("watch");
     openDetail(`w:${c.opportunityId}`);
@@ -322,18 +332,24 @@ export function Workbench() {
       notice(t("已加入自选，请完成规则设置"), "ok");
     } else notice(t("已加入自选，开始订阅两条腿的行情"), "ok");
   };
-  const preparePluginWatch: PreparePluginWatch = async (args, signal) => {
-    if (!args || typeof args !== "object" || !("long" in args) || !("short" in args)
-        || Object.keys(args).length !== 2 || args.long === args.short) throw new Error("Invalid watch pair");
-    const long = pluginLeg(args.long), short = pluginLeg(args.short);
+  const pluginWatchLookup = (args: unknown) => {
+    const { long, short } = pluginPair(args);
+    return monitorWatch(long, short, opportunities, items);
+  };
+  const openExisting = (id: string) => { setPage("watch"); openDetail(id); };
+  const preparePluginWatch: PreparePluginWatch = async (args, signal, pluginId) => {
+    const { long, short } = pluginPair(args, pluginId === "xsec");
     const [first, second] = await Promise.all([catalogEntryOf(long, signal), catalogEntryOf(short, signal)]);
     if (!first || !second) throw new Error("Unknown market");
+    const basis = defaultBasis(first, second, mappings);
+    const anchor = args && typeof args === "object" && "anchorRatio" in args ? args.anchorRatio : null;
+    const regression = basis === "ratio" && typeof anchor === "number" ? regressionFromRatio(anchor) : null;
     return {
-      body: t("买入 {0}，卖出 {1}。", [args.long, args.short]),
+      body: t("买入 {0}，卖出 {1}。", [`${long.venue}:${long.market_type}:${long.instrument}`,
+        `${short.venue}:${short.market_type}:${short.instrument}`]),
       commit: async () => {
-        const created = await createOpportunity({ first, second });
-        await committed({ mode: "watch", opportunityId: created.opportunity_id, a: first, b: second,
-          basis: defaultBasis(first, second, mappings), stay: true });
+        const created = await createOpportunity({ first, second, ...(regression ? { regression_ratio: regression } : {}) });
+        await committed({ mode: "watch", opportunityId: created.opportunity_id, a: first, b: second, basis, stay: true }, regression);
         return created.opportunity_id;
       },
     };
@@ -530,14 +546,15 @@ export function Workbench() {
         </main>
       ) : page === "opps" ? (
         <OppsPage theme={theme} feed={oppFeed.feed} error={oppFeed.error} watches={opportunities} records={items} onCommitted={committed}
-          onOpenExisting={(id) => { setPage("watch"); openDetail(id); }} />
+          onOpenExisting={openExisting} />
       ) : page === "profit" ? (
         <ProfitPage theme={theme} records={items} views={views} onOpen={(id) => { setPage("watch"); openDetail(id); }} />
       ) : page === "monitor" ? (
         <MonitorPage theme={theme} watches={opportunities} records={items} onCommitted={committed}
-          onOpenExisting={(id) => { setPage("watch"); openDetail(id); }} />
+          onOpenExisting={openExisting} />
       ) : plugin ? (
-        <PluginHost key={plugin.id} plugin={plugin} theme={theme} prepareWatch={preparePluginWatch} />
+        <PluginHost key={plugin.id} plugin={plugin} theme={theme} prepareWatch={preparePluginWatch}
+          lookupWatch={pluginWatchLookup} openWatch={openExisting} />
       ) : (
         <SettingsPage theme={theme} snapshot={snapshot} latency={latency.snapshot} records={items} views={views} />
       )}

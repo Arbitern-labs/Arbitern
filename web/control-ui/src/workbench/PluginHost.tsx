@@ -1,11 +1,13 @@
 import { createContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getOpportunityFeed } from "../api/control-api";
-import { t } from "../i18n";
+import { currentLanguage, t } from "../i18n";
 import { ConfirmDialog, type ConfirmRequest } from "./Chrome";
+
+import { MONITOR_GROUPS_KEY, MONITOR_SELECTED_KEY } from "./monitorWatch";
 
 export const HistoryPluginEntry = createContext<string | undefined>(undefined);
 
-const OPS = ["opportunities.read", "storage.get", "storage.set", "watch.add"] as const;
+const OPS = ["opportunities.read", "storage.get", "storage.set", "watch.add", "watch.status", "watch.open", "xsec.import"] as const;
 type Operation = typeof OPS[number];
 export interface PluginManifest {
   id: string;
@@ -71,21 +73,42 @@ function storage(id: string, op: "storage.get" | "storage.set", args: unknown): 
   return null;
 }
 
-export type PreparePluginWatch = (args: unknown, signal: AbortSignal) => Promise<{
+export type PreparePluginWatch = (args: unknown, signal: AbortSignal, pluginId: string) => Promise<{
   body: string;
   commit: () => Promise<string>;
 }>;
 
-export function PluginHost({ plugin, theme, prepareWatch }: {
+function importMonitorGroups(id: string) {
+  if (id !== "xsec") throw new Error("Invalid plugin");
+  const marker = "arbitern.plugin.xsec.legacy-imported";
+  if (localStorage.getItem(marker)) return null;
+  const groups: unknown = JSON.parse(localStorage.getItem(MONITOR_GROUPS_KEY) ?? "null");
+  const selected: unknown = JSON.parse(localStorage.getItem(MONITOR_SELECTED_KEY) ?? "null");
+  const legacy = Array.isArray(groups) ? { groups, selected } : null;
+  if (legacy && !storage(id, "storage.get", { key: "groups" })) {
+    storage(id, "storage.set", { key: "groups", value: JSON.stringify(legacy) });
+  }
+  localStorage.setItem(marker, "1");
+  return legacy;
+}
+
+export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch }: {
   plugin: PluginManifest;
   theme: "dark" | "light";
   prepareWatch: PreparePluginWatch;
+  lookupWatch: (args: unknown) => { id: string | null; baseline: number | null };
+  openWatch: (id: string) => void;
 }) {
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
-  const prepare = useRef(prepareWatch);
-  prepare.current = prepareWatch;
+  const callbacks = useRef({ prepareWatch, lookupWatch, openWatch });
+  callbacks.current = { prepareWatch, lookupWatch, openWatch };
+  const lang = currentLanguage() === "en" ? "en" : "zh-Hans";
+  const appearance = useRef({ theme, lang });
+  appearance.current = { theme, lang };
+  const publish = useRef<(data: object) => void>(() => undefined);
+  useEffect(() => { publish.current({ type: "appearance", theme, lang }); }, [theme, lang]);
   const [nonce] = useState(() => Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"));
   const onLoad = useRef<() => void>(() => undefined);
 
@@ -100,6 +123,7 @@ export function PluginHost({ plugin, theme, prepareWatch }: {
       connection?.abort();
       port?.close();
       port = undefined;
+      publish.current = () => undefined;
       awaitingHello = false;
       busy = false;
     };
@@ -140,6 +164,8 @@ export function PluginHost({ plugin, theme, prepareWatch }: {
         if (data.type === "bye") { fail(); return; }
         if (!ready && data.type === "ack" && data.protocol === 1) {
           ready = true;
+          publish.current = (data) => port1.postMessage(data);
+          publish.current({ type: "appearance", ...appearance.current });
           clearTimeout(timeout);
           setStatus("ready");
           return;
@@ -159,7 +185,7 @@ export function PluginHost({ plugin, theme, prepareWatch }: {
             let result: unknown;
             if (op === "opportunities.read") result = await getOpportunityFeed(signal);
             else if (op === "watch.add") {
-              const watch = await prepare.current(args, signal);
+              const watch = await callbacks.current.prepareWatch(args, signal, plugin.id);
               if (signal.aborted) return;
               const accepted = await new Promise<boolean>((resolve) => {
                 const cancel = () => resolve(false);
@@ -178,6 +204,22 @@ export function PluginHost({ plugin, theme, prepareWatch }: {
               });
               if (!accepted || signal.aborted) { send({ ok: false, error: "cancelled" }); return; }
               result = { opportunity_id: await watch.commit() };
+            } else if (op === "watch.status") {
+              if (!record(args) || Object.keys(args).length !== 1 || !Array.isArray(args.pairs)
+                  || args.pairs.length < 1 || args.pairs.length > 56) throw new Error("Invalid pair batch");
+              result = args.pairs.map((pair) => {
+                const { id, baseline } = callbacks.current.lookupWatch(pair);
+                return { watched: id !== null, baseline };
+              });
+            } else if (op === "watch.open") {
+              const { id } = callbacks.current.lookupWatch(args);
+              if (id === null) throw new Error("Watch unavailable");
+              send({ ok: true, result: null });
+              callbacks.current.openWatch(id);
+              return;
+            } else if (op === "xsec.import") {
+              if (!record(args) || Object.keys(args).length !== 0) throw new Error("Invalid import request");
+              result = importMonitorGroups(plugin.id);
             } else result = storage(plugin.id, op, args);
             send({ ok: true, result });
           } catch {
@@ -187,7 +229,7 @@ export function PluginHost({ plugin, theme, prepareWatch }: {
           }
         }
       };
-      target.postMessage({ type: "arbitern:connect", protocol: 1, id: plugin.id, version: plugin.version }, "*", [port2]);
+      target.postMessage({ type: "arbitern:connect", protocol: 1, id: plugin.id, version: plugin.version, ...appearance.current }, "*", [port2]);
     };
     window.addEventListener("message", hello);
     window.addEventListener("pagehide", close);

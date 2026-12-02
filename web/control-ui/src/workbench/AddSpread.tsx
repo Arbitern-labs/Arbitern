@@ -19,7 +19,7 @@ export const PRODUCTS: Record<Product, string> = { spot: t("现货"), perp: t("�
 const DELIVERY = /[-_](\d{6}|\d{2}[A-Z]{3}\d{2})$/;
 export const productOf = (m: RegisteredMarketView): Product | null =>
   m.kind === "spot" ? "spot" : m.kind === "contract" ? (DELIVERY.test(m.instrument) ? "delivery" : "perp") : null;
-export const marketId = (m: RegisteredMarketView) => arbiternMarketId(m.venue, m.market_type);
+export const marketId = (m: Pick<RegisteredMarketView, "venue" | "market_type">) => arbiternMarketId(m.venue, m.market_type);
 export const same = (x: RegisteredMarketView | null, y: RegisteredMarketView | null) => Boolean(x && y && x.venue === y.venue && x.market_type === y.market_type && x.instrument === y.instrument);
 export const baseOf = (m: RegisteredMarketView) => m.base_asset || m.instrument;
 /** 判断“是不是同一标的”用的名字：先用币名映射，再用后端规范化的 group.name（1000BONK 与 kBONK 都是 BONK），
@@ -170,7 +170,7 @@ export function useCoinNameMappings(): CoinNameMapping[] {
 }
 
 /** 已在自选中的同一对（监控组合或策略，按 A / B 两腿）；没有时为 null。返回卡片 id。 */
-export function watchedPair(A: RegisteredMarketView, B: RegisteredMarketView, watches: OpportunityView[], records: HedgingRecord[]): string | null {
+export function watchedPair(A: Pick<RegisteredMarketView, "venue" | "market_type" | "instrument">, B: typeof A, watches: OpportunityView[], records: HedgingRecord[]): string | null {
   const w = watches.find((x) => x.a_leg.venue === A.venue && x.a_leg.market_type === A.market_type && x.a_leg.instrument === A.instrument
     && x.b_leg.venue === B.venue && x.b_leg.market_type === B.market_type && x.b_leg.instrument === B.instrument);
   if (w) return `w:${w.id}`;

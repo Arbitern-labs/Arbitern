@@ -1,0 +1,44 @@
+services:
+  arbitern:
+    environment:
+      ARBITERN_DEPLOYMENT_IDENTITIES_FILE: /app/config/xsec-deployment-identities.json
+    volumes:
+      - type: bind
+        source: ${ARBITERN_PLUGIN_REGISTRY_FILE:-./plugins/xsec/registry.json}
+        target: /app/web/control-ui/dist/plugins/registry.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ARBITERN_DEPLOYMENT_IDENTITIES_SOURCE:-./plugins/xsec/deployment-identities.json}
+        target: /app/config/xsec-deployment-identities.json
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - xsec_bearer
+
+  xsec:
+    build:
+      context: .
+      dockerfile: plugins/xsec/Dockerfile
+    image: arbitern-xsec:0.1.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8791:8791"
+    volumes:
+      - xsec-settings:/var/lib/arbitern-plugins/xsec
+    secrets:
+      - xsec_bearer
+    environment:
+      ARBITERN_CORE_ORIGIN: http://arbitern:8787
+      ARBITERN_HISTORY_ORIGIN: ${ARBITERN_HISTORY_ORIGIN:-}
+      XSEC_BEARER_FILE: /run/secrets/xsec_bearer
+      PORT: 8791
+
+volumes:
+  xsec-settings:
+
+secrets:
+  xsec_bearer:
+    file: ${XSEC_BEARER_SOURCE:-./xsec.key}
