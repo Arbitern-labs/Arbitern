@@ -312,10 +312,12 @@ impl arb_ports::ControlMarketQuery for MarketPipelineManager {
         // A read-only history request owns only this future; cancellation never affects live feeds.
         tokio::select! {
             () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
-            result = tokio::time::timeout(std::time::Duration::from_secs(30), adapter.fetch_minute_candles(subscription, from_ns, to_ns)) => {
-                result.context("minute history timed out")?.map_err(|error| anyhow::anyhow!(error.to_string()))
-            }
+            result = arb_venue_registry::read_minute_candles(adapter.as_ref(), subscription, from_ns, to_ns) => result,
         }
+    }
+
+    fn native_history_subscription(&self, subscription: &Subscription) -> Option<Subscription> {
+        self.cross_ex_routes.native_subscription(subscription)
     }
 
     /// Reads public premium-index or settled-funding history for a chart window.
@@ -328,8 +330,7 @@ impl arb_ports::ControlMarketQuery for MarketPipelineManager {
         to_ns: i64,
     ) -> Result<Vec<arb_domain::HistoricalRatePoint>> {
         let request = if subscription.venue == Venue::GateCrossEx {
-            self.cross_ex_routes
-                .native_subscription(subscription)
+            self.native_history_subscription(subscription)
                 .ok_or_else(|| anyhow::Error::new(arb_ports::RateHistoryUnsupported(kind)))?
         } else {
             subscription.clone()
@@ -338,9 +339,7 @@ impl arb_ports::ControlMarketQuery for MarketPipelineManager {
         // Same isolation as minute history: only this future owns the request.
         tokio::select! {
             () = self.shutdown.cancelled() => anyhow::bail!("market service stopped"),
-            result = tokio::time::timeout(std::time::Duration::from_secs(30), adapter.fetch_rate_history(&request, kind, from_ns, to_ns)) => {
-                result.context("rate history timed out")?.map_err(anyhow::Error::from_boxed)
-            }
+            result = arb_venue_registry::read_rate_history(adapter.as_ref(), &request, kind, from_ns, to_ns) => result,
         }
     }
 }

@@ -219,7 +219,7 @@ pub trait PublicMarketSource: Send + Sync + 'static {
         _from_ns: i64,
         _to_ns: i64,
     ) -> Result<Vec<KlinePoint>, SourceError> {
-        Err("public minute candles are unavailable for this market".into())
+        Err(Box::new(arb_ports::MinuteCandlesUnsupported))
     }
 
     /// One-shot premium-index or settled-funding history; markets without a native source say so.

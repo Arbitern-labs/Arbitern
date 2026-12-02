@@ -263,15 +263,7 @@ pub(super) fn spread_history_period(value: &str) -> Result<(&'static str, i64), 
 }
 
 pub(super) fn milliseconds_to_nanoseconds(value: i64) -> Result<i64, ApiError> {
-    if value < 0 {
-        return Err(ApiError::bad_request(
-            "invalid_spread_history_window",
-            "历史时间不能为负数。",
-        ));
-    }
-    value
-        .checked_mul(1_000_000)
-        .ok_or_else(|| ApiError::bad_request("invalid_spread_history_window", "历史时间超出范围。"))
+    Ok(arb_history_service::milliseconds_to_nanoseconds(value)?)
 }
 
 pub(super) fn map_spread_history_error(error: SpreadHistoryError) -> ApiError {

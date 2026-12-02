@@ -1,51 +1,12 @@
-//! 应用的静态 Venue 工厂注册表。按运行期产品身份查找构造器，供各装配入口调用。
-//! 注册表不管理运行实例、账户发现重试或交易执行。
+//! Core 使用共用 Venue 注册表裝配產品；本處驗證 Core 的管線與帳戶合同。
 
-use arb_domain::{MarketType, Venue};
-use arb_ports::venue_module::{ProductModule, VenueModule};
-
-// Preserve startup ordering: Binance's larger catalog goes last.
-static VENUE_MODULES: &[&dyn VenueModule] = &[
-    &adapter_okx::MODULE,
-    &adapter_bybit::MODULE,
-    &adapter_bitget::MODULE,
-    &adapter_gate::MODULE,
-    &adapter_gate::CROSS_EX_MODULE,
-    &adapter_hyperliquid::MODULE,
-    &adapter_kraken::MODULE,
-    &adapter_aster::MODULE,
-    &adapter_binance::MODULE,
-];
-
-pub(crate) fn pair_catalog_adapters() -> Vec<std::sync::Arc<dyn arb_ports::PairCatalogPort>> {
-    VENUE_MODULES
-        .iter()
-        .map(|module| module.pair_catalog())
-        .collect()
-}
-
-pub(crate) fn venue_module(venue: Venue) -> Option<&'static dyn VenueModule> {
-    VENUE_MODULES
-        .iter()
-        .copied()
-        .find(|module| module.venue() == venue)
-}
-
-pub(crate) fn product_module(
-    venue: Venue,
-    market: MarketType,
-) -> Option<&'static dyn ProductModule> {
-    venue_module(venue)?
-        .products()
-        .iter()
-        .copied()
-        .find(|product| product.venue() == venue && product.market_type() == market)
-}
+pub(crate) use arb_venue_registry::{pair_catalog_adapters, product_module, venue_module};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::architecture_contract::PIPELINES;
+    use arb_domain::{MarketType, Venue};
     use arb_engine_core::account_discovery::SUPPORTED_ACCOUNT_ROUTES;
     use arb_ports::account_repository::runtime_product_identity;
     use std::collections::HashSet;
@@ -54,7 +15,7 @@ mod tests {
     fn registered_market_data_matches_pipeline_specs() {
         let mut identities = HashSet::new();
         let mut venues = HashSet::new();
-        for module in VENUE_MODULES {
+        for module in arb_venue_registry::VENUE_MODULES {
             assert!(
                 venues.insert(module.venue()),
                 "duplicate venue {:?}",
@@ -92,7 +53,7 @@ mod tests {
             futures_api_key: Some("futures-key".into()),
             futures_api_secret: Some("futures-secret".into()),
         };
-        for module in VENUE_MODULES {
+        for module in arb_venue_registry::VENUE_MODULES {
             let schema = module.credential_schema();
             let credentials = secrets.venue_credentials(schema);
             for field in schema.fields {

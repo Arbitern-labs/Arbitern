@@ -1,0 +1,10 @@
+[
+  {
+    "name": "history",
+    "secretFile": "/run/secrets/history_bearer",
+    "grants": {},
+    "scopes": [
+      "read:catalog"
+    ]
+  }
+]

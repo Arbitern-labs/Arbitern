@@ -6,6 +6,9 @@ members = [
     "crates/ports",
     "crates/engine",
     "crates/notification-service",
+    "crates/history-service",
+    "crates/venue-registry",
+    "apps/history",
     "apps/notifications",
     "crates/adapters/binance",
     "crates/adapters/okx",
@@ -41,6 +44,8 @@ arb-control-api = { path = "crates/adapters/control-api" }
 arb-engine-core = { path = "crates/engine" }
 arb-ports = { path = "crates/ports" }
 arb-notification-service = { path = "crates/notification-service" }
+arb-history-service = { path = "crates/history-service" }
+arb-venue-registry = { path = "crates/venue-registry" }
 adapter-binance = { path = "crates/adapters/binance" }
 adapter-okx = { path = "crates/adapters/okx" }
 adapter-polling = { path = "crates/adapters/polling" }

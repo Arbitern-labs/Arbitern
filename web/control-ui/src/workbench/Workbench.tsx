@@ -26,7 +26,7 @@ import { DEFAULT_RANGE, type ChartRange } from "./SpreadChart";
 import { OppsPage, useOpportunityFeed } from "./Opps";
 import { ProfitPage } from "./ProfitPage";
 import { MonitorPage } from "./MonitorPage";
-import { PluginHost, usePluginRegistry, type PreparePluginWatch } from "./PluginHost";
+import { HistoryPluginEntry, PluginHost, usePluginRegistry, type PreparePluginWatch } from "./PluginHost";
 import { copyText } from "./clipboard";
 import { useNewErrorNotice } from "./errorLog";
 import { oneClickClose, oneClickOpen, oneClickRestore } from "./oneClick";
@@ -490,6 +490,7 @@ export function Workbench() {
   const editRecord = editor?.mode === "edit" ? items.find((x) => x.hedging.id === editor.id) ?? null : null;
 
   return (
+    <HistoryPluginEntry.Provider value={plugins.find(({ id }) => id === "history")?.entry}>
     <div className={`wb ${termMin ? "term-min" : ""} ${pageFull ? "page-full" : ""}`} data-theme={theme}>
       <TopBar theme={theme} page={page} plugins={plugins} counts={{ watch: items.length + watchViews.length, opps: oppFeed.feed ? oppFeed.count : null }}
         onPage={setPage} onPalette={() => setPalette(true)} onTheme={toggleTheme} onAdd={() => setAdding(true)} />
@@ -575,5 +576,6 @@ export function Workbench() {
 
       <div className="wb-toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className={`wb-toast ${t.kind}`}>{t.text}</div>)}</div>
     </div>
+    </HistoryPluginEntry.Provider>
   );
 }

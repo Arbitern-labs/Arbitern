@@ -11,6 +11,11 @@ use crate::RateHistoryKind;
 
 #[async_trait]
 pub trait ControlMarketQuery: Send + Sync {
+    /// Native backing market for a derived product, as reconciled by the catalog runtime.
+    fn native_history_subscription(&self, _subscription: &Subscription) -> Option<Subscription> {
+        None
+    }
+
     async fn fetch_rest_snapshot(
         &self,
         subscription: &Subscription,

@@ -565,8 +565,7 @@ pub(super) fn build(
         market_stats: Arc::new(MarketStatsService::new(Vec::new())),
         registered_markets: ports.clone(),
         opportunity_source: OpportunityFeedSource::new(""),
-        minute_candles: Arc::default(),
-        five_minute_candles: Arc::default(),
+        history: Arc::default(),
         market_queries: ports.clone(),
         tick_store,
         market_store,
@@ -602,4 +601,24 @@ pub fn command_fingerprint(
 ) -> String {
     super::core_card_commands::command_fingerprint(id, action, etag)
         .expect("fixture command serializes")
+}
+
+/// Mounts the production Core history handlers with deterministic public ports.
+#[cfg(feature = "test-support")]
+pub fn history_router(
+    pair_catalog: Arc<PairCatalogStore>,
+    market_queries: Arc<dyn ControlMarketQuery>,
+) -> Router {
+    use axum::routing::get;
+    Router::new()
+        .route(
+            "/api/v1/markets/minute-candles",
+            get(super::get_minute_candles),
+        )
+        .route("/api/v1/markets/rate-history", get(super::get_rate_history))
+        .with_state(super::CoreHistoryState {
+            pair_catalog,
+            market_queries,
+            history: Arc::default(),
+        })
 }
