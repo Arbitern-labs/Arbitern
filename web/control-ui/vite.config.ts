@@ -29,6 +29,7 @@ export default defineConfig({
         target: `http://127.0.0.1:${BACKEND_PORT}`,
         ws: true,
       },
+      "/plugin-panels": { target: `http://127.0.0.1:${BACKEND_PORT}` },
     },
   },
   preview: {
