@@ -1,10 +1,5 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-
-registerHooks({ resolve(specifier, context, nextResolve) {
-  return nextResolve(specifier.startsWith(".") && !/\.\w+$/.test(specifier) ? `${specifier}.ts` : specifier, context);
-} });
-const { positionAmountQuoteUnit, ratioToRegressionPercent, regressionPercentToRatio, ratioInputText, ratioInputRaw } = await import("../web/control-ui/src/futuresRatio.ts");
+import { positionAmountQuoteUnit, ratioToRegressionPercent, regressionPercentToRatio, ratioInputText, ratioInputRaw } from "../web/control-ui/src/futuresRatio.ts";
 
 const spread = ratioToRegressionPercent(99, 100);
 assert(Math.abs(spread - (200 / 199)) < 1e-12);
@@ -12,15 +7,12 @@ assert(Math.abs(regressionPercentToRatio(spread, 100) - 99) < 1e-10);
 assert.equal(ratioToRegressionPercent(0, 100), null);
 assert.equal(regressionPercentToRatio(-200, 100), null);
 
-for (const [a, b] of [["USDT", "USDC"], ["usdc", "usdt"]]) {
-  assert.equal(positionAmountQuoteUnit(a, b, true), "USDT/USDC（名义）");
-  assert.equal(positionAmountQuoteUnit(a, b, false), null);
+for (const [a, b] of [["USDT", "USDC"], ["usdc", "usdt"], ["USD", "USDC"], ["FDUSD", "USD1"]]) {
+  assert.equal(positionAmountQuoteUnit(a, b), "USD 稳定币（名义）");
 }
-for (const fr of [true, false]) {
-  assert.equal(positionAmountQuoteUnit("usdt", "USDT", fr), "USDT");
-  for (const [a, b] of [["", ""], ["USDT", undefined], ["USD", "USDC"], ["BTC", "USDT"]]) {
-    assert.equal(positionAmountQuoteUnit(a, b, fr), null);
-  }
+assert.equal(positionAmountQuoteUnit("usdt", "USDT"), "USDT");
+for (const [a, b] of [["", ""], ["USDT", undefined], ["BTC", "USDT"]]) {
+  assert.equal(positionAmountQuoteUnit(a, b), null);
 }
 
 for (const invalid of ["", " ", null, undefined, -200, 200, 201]) {

@@ -1,11 +1,16 @@
 // Pure UI profit projection regression; no network, credentials or trading actions.
 import assert from "node:assert/strict";
-import {
+import { registerHooks } from "node:module";
+
+registerHooks({ resolve(specifier, context, nextResolve) {
+  return nextResolve(specifier.startsWith(".") && !/\.\w+$/.test(specifier) ? `${specifier}.ts` : specifier, context);
+} });
+const {
   beijingDay,
   episodeCurrency,
   episodeNetProfit,
   summarizeProfit,
-} from "../web/control-ui/src/profit-display.ts";
+} = await import("../web/control-ui/src/profit-display.ts");
 
 const pair = (quote) => quote === null ? null : { quote };
 const episode = ({ id, closeTime, status = "closed", ...values }) => ({
@@ -61,7 +66,7 @@ assert.equal(beijingDay(at("2025-01-31T16:00:00Z")), "2025-02-01");
 assert.equal(beijingDay(at("2025-02-28T16:00:00Z")), "2025-03-01");
 
 assert.equal(episodeCurrency(row({ id: "currency", closeTime: now })), "USDT");
-assert.equal(episodeCurrency(row({ id: "mismatch", closeTime: now, shortQuote: "USD" })), null);
+assert.equal(episodeCurrency(row({ id: "mismatch", closeTime: now, shortQuote: "BTC" })), null);
 assert.equal(episodeCurrency(row({ id: "missing", closeTime: now, quote: null })), null);
 assert.equal(episodeCurrency(row({ id: "catalog-quote", closeTime: now, pairMetadata: false, quoteAsset: "USDT" })), "USDT");
 assert.equal(episodeCurrency(row({ id: "explicit-null", closeTime: now, quoteAsset: null })), null);
@@ -181,12 +186,13 @@ assert.deepEqual(summarizeProfit([], "USDT", "all", now), {
   total: 0,
   points: [{ day: "2025-03-04", value: 0 }],
 });
-console.log("profit display: Beijing dates, currency isolation, fee/funding totals and unknown propagation passed");
-
+const nominalQuote = "USD 稳定币（名义）";
 const nominal = row({ id: "cross-stable", closeTime: now, quote: "USDT", shortQuote: "USDC",
-  quoteAsset: "USDT/USDC（名义）", longCashFlow: 3, shortCashFlow: -1 });
-assert.equal(episodeCurrency(nominal), "USDT/USDC（名义）");
-assert.equal(summarizeProfit([nominal], "USDT/USDC（名义）", "all", now).total, 2);
-for (const currency of ["USDT", "USDC"]) {
+  quoteAsset: nominalQuote, longCashFlow: 3, shortCashFlow: -1 });
+assert.equal(episodeCurrency(nominal), nominalQuote);
+assert.equal(episodeCurrency({ ...nominal, quoteAsset: undefined }), nominalQuote);
+assert.equal(summarizeProfit([nominal], "USDT", "all", now).total, 2);
+for (const currency of [nominalQuote, "USDC"]) {
   assert.equal(summarizeProfit([nominal], currency, "all", now).total, 0);
 }
+console.log("profit display: Beijing dates, currency grouping, fee/funding totals and unknown propagation passed");
