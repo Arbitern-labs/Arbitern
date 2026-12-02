@@ -1,13 +1,13 @@
-import { createContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getOpportunityFeed } from "../api/control-api";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { arbiternMarketId } from "../ArbiternPanels";
+import { getMinuteCandles, getOpportunityFeed } from "../api/control-api";
+import type { AccountMarketType, Venue } from "../api/contracts";
 import { currentLanguage, t } from "../i18n";
 import { ConfirmDialog, type ConfirmRequest } from "./Chrome";
 
 import { MONITOR_GROUPS_KEY, MONITOR_SELECTED_KEY } from "./monitorWatch";
 
-export const HistoryPluginEntry = createContext<string | undefined>(undefined);
-
-const OPS = ["opportunities.read", "storage.get", "storage.set", "watch.add", "watch.status", "watch.open", "xsec.import"] as const;
+const OPS = ["opportunities.read", "storage.get", "storage.set", "watch.add", "watch.status", "watch.open", "xsec.import", "xsec.candles"] as const;
 type Operation = typeof OPS[number];
 export interface PluginManifest {
   id: string;
@@ -92,6 +92,23 @@ function importMonitorGroups(id: string) {
   return legacy;
 }
 
+// Allow the next view to start its four reads while the previous view drains.
+const XSEC_CANDLE_READS = 8;
+const XSEC_CANDLE_WINDOW_MS = 7 * 86_400_000;
+
+async function xsecCandles(args: unknown, signal: AbortSignal) {
+  if (!record(args) || Object.keys(args).length !== 3) throw new Error("Invalid candle request");
+  const { symbol, from, to } = args;
+  if (typeof symbol !== "string" || symbol.length > 256 || typeof from !== "number" || typeof to !== "number"
+      || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)
+      || from < 0 || to <= from || to - from > XSEC_CANDLE_WINDOW_MS) throw new Error("Invalid candle request");
+  const [venue, product, ...instrument] = symbol.split(":");
+  const pair = instrument.join(":");
+  const market = arbiternMarketId(venue as Venue, product as AccountMarketType);
+  if (!market || !pair) throw new Error("Invalid candle symbol");
+  return getMinuteCandles(market, pair, from, to, AbortSignal.any([signal, AbortSignal.timeout(20_000)]), "5m");
+}
+
 export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch }: {
   plugin: PluginManifest;
   theme: "dark" | "light";
@@ -156,6 +173,7 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
       port = port1;
       const signal = connection.signal;
       let ready = false;
+      let candleReads = 0;
       const disconnected = () => { if (!signal.aborted) fail(); };
       port1.onmessageerror = disconnected;
       port1.addEventListener("close", disconnected);
@@ -177,6 +195,17 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
         };
         if (!operation(op) || !plugin.capabilities.includes(op)) {
           send({ ok: false, error: "operation_not_allowed" });
+        } else if (op === "xsec.candles") {
+          if (plugin.id !== "xsec") { send({ ok: false, error: "operation_not_allowed" }); return; }
+          if (candleReads >= XSEC_CANDLE_READS) { send({ ok: false, error: "busy" }); return; }
+          candleReads++;
+          try {
+            send({ ok: true, result: await xsecCandles(args, signal) });
+          } catch {
+            send({ ok: false, error: "request_failed" });
+          } finally {
+            candleReads--;
+          }
         } else if (busy) {
           send({ ok: false, error: "busy" });
         } else {

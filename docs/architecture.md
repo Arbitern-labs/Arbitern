@@ -26,9 +26,9 @@ Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴�
 
 `apps/notifications` 是獨立的程序裝配入口。它使用 Core v1 事件串流接收已判定的通知，透過既有通知 State 和 Delivery Ports 使用命名卷內的渠道設定及三渠道 HTTP Adapter。Core 和插件共用 `crates/notification-service` 的逐渠道冷卻、並行投遞和測試訊息，各自擁有獨立的狀態和生命週期。插件直接依賴共享服務、Domain、Ports 和所需 Adapters，Core Engine 及其應用裝配都在程序邊界另一側。事件的發佈沿用背景巡檢和執行鎖釋放後的邊界。
 
-## 公開歷史插件
+## Core 歷史查詢
 
-P4c 的公開歷史插件以 Core v1 目錄解析完整品種，再經共用 Venue 註冊表及公開行情 Port 回源。Core 與插件各持有自己的 `HistoryService` 和分鐘線分段快取，兩者共用窗口規則及資料投影。
+Core 控制路由經本地目錄解析品種，由 `arb-history-service` 校驗窗口、透過公開行情 Port 讀取交易所資料，並管理 UTC 分鐘聚合和進程內分段快取。詳情圖使用 Core 價差歷史，缺口以分鐘線估算；溢價和已結算資金費率由費率路由提供。進階機會的內建頁直接讀取 Core 5 分鐘線，插件面板透過工作臺宿主讀取同一路由。
 
 ## Venue 與產品構造
 

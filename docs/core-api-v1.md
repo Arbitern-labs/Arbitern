@@ -21,7 +21,7 @@ v1 可新增可選欄位和事件類型。客戶端應忽略未知的回應欄�
 目錄回傳 `{version,total,items,cursor}`，預設每頁 50 筆並限制在 1–200 筆。下一頁沿用原查詢條件及回傳的 `cursor`，值為 `null` 時已達末頁。`version` 是進程內的目錄版本。分頁讀取當前目錄版本，需同版資料時，發現版本變動便從第一頁重取。分組的 `total` 和頁大小按成員列計算，同組可跨頁，客戶端按 `(underlying, name)` 合併 `members`。尚無產品元資料時，目錄的 `trading_status` 為 `null`。
 
 目錄項包含 `symbol`、`venue`、`market_type`、`instrument`、`name`、`base_asset`、`quote_asset`、`kind`、`group`（`underlying`、`name`、十進制字串 `divider`）及 `trading_status`（`trading`、`halted` 或 `null`）。`kind` 為 `spot`、`contract`、`margin` 或 `other`，`underlying` 為 `coin`、`equity` 或 `commodity`。部分產品另有 `reality`、`tokenized` 或 `wsname`。分組項包含 `underlying`、`name`、`members`。
-派生產品若已由 Core 對應至原生市場，可附加 `native_history_symbol` 完整品種鍵。公開歷史插件使用該欄位選擇原生費率來源。
+派生產品若已由 Core 對應至原生市場，可附加 `native_history_symbol` 完整品種鍵。
 
 批次端點接受 1–64 個重複的 `symbol=venue:market_type:instrument` 參數，保留請求順序。原生品種可以包含冒號，品種身份須與目錄中的 `symbol` 完全一致。格式錯誤回傳 400，任何品種不在公開目錄時整批回傳 404。成功回傳 `{items:[{symbol,status,data}]}`。交易數值用十進制字串，時間單位為納秒。
 

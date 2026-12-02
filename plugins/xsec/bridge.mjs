@@ -189,6 +189,7 @@ export async function startPlugin() {
 
   return {
     data: pluginData,
+    candles: (symbol, from, to) => host.hostRequest("xsec.candles", { symbol, from, to }),
     store: {
       get: (key) => prefs[key] ?? null,
       set(key, value) {

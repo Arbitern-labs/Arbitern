@@ -8,7 +8,6 @@ members = [
     "crates/notification-service",
     "crates/history-service",
     "crates/venue-registry",
-    "apps/history",
     "apps/notifications",
     "crates/adapters/binance",
     "crates/adapters/okx",

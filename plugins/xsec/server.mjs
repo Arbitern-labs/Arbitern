@@ -2,23 +2,12 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { join } from "node:path";
 import { CoreClient } from "../opportunities/core-client.mjs";
 
 const port = Number(process.env.PORT ?? 8791);
 const bearer = (await readFile(process.env.XSEC_BEARER_FILE, "utf8")).trim();
 if (!/^arbitern_[A-Za-z0-9_-]{43}$/.test(bearer)) throw new Error("Invalid deployment bearer format");
 const core = new CoreClient(process.env.ARBITERN_CORE_ORIGIN ?? "http://arbitern:8787", bearer);
-const settings = await readFile(join(process.env.XSEC_DATA_DIR ?? "/var/lib/arbitern-plugins/xsec", "settings.json"), "utf8")
-  .then(JSON.parse).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-    return {};
-  });
-const historyOrigin = new URL(process.env.ARBITERN_HISTORY_ORIGIN || settings.historyOrigin || "http://history:8790");
-if (!["http:", "https:"].includes(historyOrigin.protocol) || historyOrigin.username || historyOrigin.password) {
-  throw new Error("Invalid history origin");
-}
-const history = new URL("/api/v1/markets/minute-candles", historyOrigin);
 const sharedPage = await readFile(new URL("../../web/control-ui/public/monitors/xsec.html", import.meta.url), "utf8");
 const html = sharedPage.replace("<script>\n", '<script type="module">\nimport { startPlugin } from "./bridge.mjs";\n')
   .replace("/* plugin transport */", "await startPlugin()");
@@ -81,24 +70,6 @@ async function serve(req, res) {
     if (symbols.length !== 2 || symbols[0] === symbols[1]) return send(res, 400, { error: "invalid_pair" });
     const result = await quotes(symbols);
     return result ? send(res, 200, result) : send(res, 503, { error: "pair_unavailable" });
-  }
-  if (url.pathname === "/api/minute-candles") {
-    const { symbol, from, to } = Object.fromEntries(url.searchParams);
-    if (!symbol || !/^\d{1,16}$/.test(from ?? "") || !/^\d{1,16}$/.test(to ?? "")) {
-      return send(res, 400, { error: "invalid_window" });
-    }
-    const catalog = await core.catalog();
-    if (!catalog.has(symbol)) return send(res, 404, { error: "unknown_symbol" });
-    const target = new URL(history);
-    target.search = new URLSearchParams({ symbol, from, to, interval: "5m" });
-    try {
-      const response = await fetch(target, { redirect: "error", signal: AbortSignal.timeout(20_000) });
-      if (response.ok) return send(res, 200, await response.json());
-      await response.body?.cancel();
-      return send(res, response.status, { error: "history_unavailable" });
-    } catch {
-      return send(res, 503, { error: "history_unavailable" });
-    }
   }
   return send(res, 404, { error: "not_found" });
 }

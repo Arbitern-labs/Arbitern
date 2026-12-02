@@ -26,18 +26,12 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8791:8791"
-    volumes:
-      - xsec-settings:/var/lib/arbitern-plugins/xsec
     secrets:
       - xsec_bearer
     environment:
       ARBITERN_CORE_ORIGIN: http://arbitern:8787
-      ARBITERN_HISTORY_ORIGIN: ${ARBITERN_HISTORY_ORIGIN:-}
       XSEC_BEARER_FILE: /run/secrets/xsec_bearer
       PORT: 8791
-
-volumes:
-  xsec-settings:
 
 secrets:
   xsec_bearer:

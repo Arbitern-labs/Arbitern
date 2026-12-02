@@ -616,9 +616,12 @@
   }
   async function candles(m, from, to) {
     requestsMade++;
+    if (plugin) {
+      try { return await plugin.candles(m.id, from, to); }
+      catch { throw new Error(tr('history_unavailable')); }
+    }
     const q = new URLSearchParams({ market: m.market, pair: m.instrument, from: String(from), to: String(to), interval: '5m' });
-    const r = plugin ? await plugin.data('minute-candles', new URLSearchParams({ symbol: m.id, from, to })) : await fetch(`${API}/markets/minute-candles?${q}`, { cache: 'no-store', credentials: 'same-origin' });
-    if (plugin && !r.ok) throw new Error(tr('history_unavailable'));
+    const r = await fetch(`${API}/markets/minute-candles?${q}`, { cache: 'no-store', credentials: 'same-origin' });
     if (!r.ok) { let msg = 'HTTP ' + r.status; try { const j = await r.json(); msg = (j.error && j.error.message) || msg; } catch (e) { /* not json */ } throw new Error(`${m.base}: ${msg}`); }
     return r.json();
   }
@@ -1233,7 +1236,7 @@
     }).join('');
     const kv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
     el('health').innerHTML = kv(tr('kv_src'), tr('srcVal')) + kv(tr('kv_hist'), tr('histVal', { d: lookDays, n: requestsMade }));
-    el('feedSrc').textContent = plugin ? '/api/minute-candles' : '/api/v1/markets/minute-candles';
+    el('feedSrc').textContent = '/api/v1/markets/minute-candles';
     const newest = Math.min(...NAMES.map(lastMin)), age = (tNow - newest - MIN) / MIN, pill = el('pill');
     if (!G) { pill.className = 'pill'; el('pillText').textContent = tr('loading'); }
     else if (!isFinite(newest)) { pill.className = 'pill off'; el('pillText').innerHTML = tr('pill_off'); }

@@ -54,22 +54,6 @@ async function run() {
   const upstreamErrors = [];
   const leases = [];
   const quoteCalls = [];
-  let historyRequests = 0;
-  const history = await listen((req, res) => {
-    void (async () => {
-      assert.equal(req.headers.authorization, undefined);
-      assert.equal(req.headers.cookie, undefined);
-      const url = new URL(req.url, "http://fixture");
-      assert.equal(url.pathname, "/api/v1/markets/minute-candles");
-      const market = members.find((m) => symbol(m) === url.searchParams.get("symbol"));
-      assert(market);
-      assert.equal(url.searchParams.get("interval"), "5m");
-      historyRequests++;
-      const query = { ...Object.fromEntries(url.searchParams), market: "binance-futures", pair: market.instrument };
-      delete query.symbol;
-      json(res, await assertResponse(url.pathname, new URLSearchParams(query), state));
-    })().catch((error) => { upstreamErrors.push(error); json(res, {}, 500); });
-  });
   const core = await listen((req, res) => {
     void (async () => {
       assert.equal(req.headers.authorization, "Bearer " + bearer);
@@ -103,7 +87,7 @@ async function run() {
   await writeFile(bearerFile, bearer, { mode: 0o600 });
   const child = spawn(process.execPath, ["plugins/xsec/server.mjs"], {
     env: { ...process.env, PORT: String(port), XSEC_BEARER_FILE: bearerFile,
-      ARBITERN_CORE_ORIGIN: core.origin, ARBITERN_HISTORY_ORIGIN: history.origin },
+      ARBITERN_CORE_ORIGIN: core.origin },
     stdio: "inherit",
   });
   let browser;
@@ -163,6 +147,7 @@ async function run() {
     const builtInAnchor = writes()[0].body.regression_ratio;
     assert(Number(builtInAnchor) > 0);
     const baseline = await readouts(builtIn);
+    const builtInMinuteReads = state.minuteRequests.length;
 
     const pluginTab = page.getByRole("tab", { name: registry.title });
     await pluginTab.click();
@@ -170,9 +155,11 @@ async function run() {
     await panel.locator(".ghead").filter({ hasText: group.name }).click();
     await panel.locator('button[data-act="open"]').waitFor();
     const pluginReadouts = await readouts(panel);
+    assert(state.minuteRequests.length > builtInMinuteReads, "plugin candles were read from the same Core fixture");
     assert.deepEqual(pluginReadouts, baseline);
     assert.match(await panel.locator(".prow.sel .intag").innerText(), /[%]/);
-    assert(quoteCalls.length >= 1 && historyRequests > 0);
+    assert(quoteCalls.length >= 1);
+    assert(state.minuteRequests.some((r) => r.interval === "5m"));
     assert.equal(leases.length, 0);
 
     await page.getByRole("button", { name: "切换深浅主题" }).click();
@@ -212,7 +199,7 @@ async function run() {
     await panel.locator("#groupSel option").filter({ hasText: "Isolated group" }).waitFor({ state: "attached" });
     assert.match(await page.evaluate(() => localStorage.getItem("arbitern.wb.xsec-groups")), /Parity group/);
 
-    await new Promise((resolve) => { history.server.close(resolve); history.server.closeAllConnections(); });
+    state.xsecHistoryUnavailable = true;
     state.uiLanguage = "en";
     await page.reload();
     await page.getByRole("button", { name: "Set up later" }).click();
@@ -235,7 +222,6 @@ async function run() {
     await exited;
     staticUi.server.close();
     core.server.close();
-    history.server.close();
     await rm(temp, { recursive: true, force: true });
   }
 }

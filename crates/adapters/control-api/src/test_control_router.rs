@@ -614,7 +614,7 @@ pub fn command_fingerprint(
 }
 
 /// Mounts the production Core history handlers with deterministic public ports.
-#[cfg(feature = "test-support")]
+#[cfg(test)]
 pub fn history_router(
     pair_catalog: Arc<PairCatalogStore>,
     market_queries: Arc<dyn ControlMarketQuery>,

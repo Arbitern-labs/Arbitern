@@ -8,7 +8,7 @@
 //! 已结算费率阶梯线；打开详情以后收到的实时值（溢价、预测费率）按当前周期取每根最后一个值画实线圆点接在后面，关闭详情即丢弃。
 //! 某所没有公开历史或读取失败时只保留实时累积，并在勾选栏标出「该所无历史」。
 //! 鼠标悬停时十字线吸附到曲线，并在光标旁浮层显示该时刻的价差与已勾选指标两腿的值；坐标轴右侧标签仍是最新值。
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ColorType, CrosshairMode, LineSeries, LineStyle, LineType, TickMarkType, createChart, createSeriesMarkers,
   type AutoscaleInfo, type IChartApi, type MouseEventParams, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type ISeriesPrimitive, type LineData, type SeriesAttachedParameter, type SeriesType, type SeriesMarker, type Time, type UTCTimestamp,
@@ -17,9 +17,8 @@ import { getSpreadHistory } from "../api/control-api";
 import type { SpreadHistoryPeriod, SpreadHistoryResponse, SpreadHistorySource } from "../api/contracts";
 import { spreadSeries } from "../charts/SpreadLineChart";
 import { isAbort } from "../hedgingModel";
-import { fillGaps, minuteCandleSource, type ChartPoint, type LegRef } from "./historyFill";
+import { fillGaps, type ChartPoint, type LegRef } from "./historyFill";
 import { countdownText, fundingDiff, signedText, type LegView } from "./cardModel";
-import { HistoryPluginEntry } from "./PluginHost";
 import { fundingSteps, loadRateHistory, premiumBuckets, type RateHistory, type RateHistoryStatus } from "./rateHistory";
 import { t } from "../i18n";
 
@@ -242,7 +241,6 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
   const seriesRef = useRef<ChartPoint[]>([]);
   /** 当前入场 / 出场线：纵轴自动范围据此把两线放在 1/4 与 3/4。 */
   const linesRef = useRef<{ entry: number | null; exit: number | null; steps: number[] }>({ entry: null, exit: null, steps: [] });
-  const historyPlugin = useContext(HistoryPluginEntry);
   const [history, setHistory] = useState<SpreadHistoryResponse | null>(null);
   const [points, setPoints] = useState<ChartPoint[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -367,13 +365,13 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
         if (controller.signal.aborted) return;
         setPoints(local); setHistory(h);
         // 本地为主；缺口估算失败（交易所不支持、超时）时只保留本地点，不影响图表。
-        const filled = legs ? await fillGaps(local, win, stepMs, legs, controller.signal, minuteCandleSource(historyPlugin)).catch(() => local) : local;
+        const filled = legs ? await fillGaps(local, win, stepMs, legs, controller.signal).catch(() => local) : local;
         if (controller.signal.aborted) return;
         setPoints(filled); setHistory(h);
       })
       .catch((reason: unknown) => { if (!isAbort(reason)) setError(t("价差历史读取失败")); });
     return () => controller.abort();
-  }, [source, id, period, range, legKey, historyPlugin]);
+  }, [source, id, period, range, legKey]);
 
   /* 整段数据：只在历史或口径变化时 setData；实时点由下一个 effect 增量更新 */
   useEffect(() => {
@@ -468,7 +466,7 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
       if (!shown[k]) continue;
       legs.forEach((leg, i) => {
         if (!indicators[i].fundingApplicable) return;
-        loadRateHistory(leg, k, win.from, win.to, controller.signal, historyPlugin).then((h) => {
+        loadRateHistory(leg, k, win.from, win.to, controller.signal).then((h) => {
           if (controller.signal.aborted) return;
           histRef.current[k][i] = h;
           setHistStatus((prev) => { const next = { ...prev, [k]: [...prev[k]] as [RateHistoryStatus | null, RateHistoryStatus | null] }; next[k][i] = h.status; return next; });
@@ -478,7 +476,7 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
     }
     syncIndicators();
     return () => controller.abort();
-  }, [legKey, period, range, shown.premium, shown.funding, applicable, historyPlugin]);
+  }, [legKey, period, range, shown.premium, shown.funding, applicable]);
   const indValues: Record<Indicator, [number | null, number | null]> = {
     premium: [indicators?.[0].premiumIndex ?? null, indicators?.[1].premiumIndex ?? null],
     funding: [indicators?.[0].fundingRate ?? null, indicators?.[1].fundingRate ?? null],

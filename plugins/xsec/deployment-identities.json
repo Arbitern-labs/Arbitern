@@ -1,13 +1,5 @@
 [
   {
-    "name": "history",
-    "secretFile": "/run/secrets/history_bearer",
-    "grants": {},
-    "scopes": [
-      "read:catalog"
-    ]
-  },
-  {
     "name": "xsec",
     "secretFile": "/run/secrets/xsec_bearer",
     "grants": {},
