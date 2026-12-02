@@ -4420,6 +4420,7 @@ pub mod paper_bench;
 #[cfg(test)]
 mod tests {
     use super::{paper_bench::*, *};
+    mod fakes;
     mod opening_funds;
     mod workflow;
     use crate::MarketIngestor;
@@ -4430,6 +4431,7 @@ mod tests {
     };
     use arb_ports::{OrderExecutionError, OrderExecutionPort, OrderPreparationPort};
     use async_trait::async_trait;
+    use fakes::TestState;
 
     #[test]
     fn transient_idle_gates_do_not_defeat_observation_dedup() {
@@ -4464,14 +4466,8 @@ mod tests {
         }
     }
 
-    use std::{
-        collections::HashSet,
-        sync::atomic::{AtomicU64, Ordering},
-        time::Duration,
-    };
+    use std::{collections::HashSet, time::Duration};
     use tokio::sync::mpsc;
-
-    static NEXT_DATABASE: AtomicU64 = AtomicU64::new(1);
 
     #[test]
     fn tick_observation_rate_limit_key_ignores_changing_measurements() {
@@ -4489,19 +4485,11 @@ mod tests {
         assert_ne!(first.kind(), HedgingTickObservation::PendingIntent.kind());
     }
 
-    fn test_state() -> Arc<adapter_sqlite::SqlitePersistenceAdapter> {
-        let path = std::env::temp_dir().join(format!(
-            "arbitern-hedging-runtime-{}-{}.sqlite3",
-            std::process::id(),
-            NEXT_DATABASE.fetch_add(1, Ordering::Relaxed)
-        ));
-        Arc::new(adapter_sqlite::SqlitePersistenceAdapter::open(path).unwrap())
+    fn test_state() -> Arc<TestState> {
+        TestState::new()
     }
 
-    async fn test_runtime_state(
-        state: &adapter_sqlite::SqlitePersistenceAdapter,
-        id: &str,
-    ) -> SharedRuntimeHedging {
+    async fn test_runtime_state(state: &TestState, id: &str) -> SharedRuntimeHedging {
         paper_runtime_state(state.load_hedging(id).await.unwrap().unwrap())
     }
 
@@ -4817,10 +4805,7 @@ mod tests {
         }
     }
 
-    async fn persisted_paper_sample(
-        state: &adapter_sqlite::SqlitePersistenceAdapter,
-        sample: usize,
-    ) -> (Duration, Duration) {
+    async fn persisted_paper_sample(state: &TestState, sample: usize) -> (Duration, Duration) {
         let durations = run_tick_to_trade_paper_sample(
             |record| async move {
                 let id = record.state.hedging.id.clone();
@@ -4906,7 +4891,7 @@ mod tests {
     ) -> (
         HedgingStrategyWorker,
         Arc<RuntimeHedgingState>,
-        Arc<adapter_sqlite::SqlitePersistenceAdapter>,
+        Arc<TestState>,
         HedgingLeg,
         HedgingLeg,
     ) {

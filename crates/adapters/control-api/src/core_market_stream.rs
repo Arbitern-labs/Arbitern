@@ -146,15 +146,11 @@ struct StreamState {
 
 impl StreamState {
     async fn can_stream(&self, id: &str) -> Result<bool, ApiError> {
-        let tokens = self
-            .reads
+        self.reads
             .tokens
-            .list()
+            .has_active_scope(id, AccessTokenScope::ReadMarkets)
             .await
-            .map_err(super::map_access_token_service_error)?;
-        Ok(tokens
-            .iter()
-            .any(|token| token.id == id && token.scopes.contains(&AccessTokenScope::ReadMarkets)))
+            .map_err(super::map_access_token_service_error)
     }
 }
 

@@ -132,6 +132,23 @@ impl AccessTokenService {
             .collect())
     }
 
+    /// Checks the current scope of one identity independently of token enumeration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when token state cannot be read.
+    pub async fn has_active_scope(
+        &self,
+        id: &str,
+        scope: AccessTokenScope,
+    ) -> Result<bool, AccessTokenServiceError> {
+        Ok(self
+            .state
+            .find_access_token_by_id(id)
+            .await?
+            .is_some_and(|record| record.scopes.contains(&scope)))
+    }
+
     /// Renames a saved token.
     ///
     /// # Errors
@@ -216,6 +233,19 @@ mod tests {
                 .cloned())
         }
 
+        async fn find_access_token_by_id(
+            &self,
+            id: &str,
+        ) -> Result<Option<AccessTokenRecord>, OperatorStateError> {
+            Ok(self
+                .records
+                .read()
+                .await
+                .iter()
+                .find(|record| record.id == id)
+                .cloned())
+        }
+
         async fn rename_access_token(
             &self,
             id: &str,
@@ -255,6 +285,30 @@ mod tests {
             self.records.write().await.retain(|record| record.id != id);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn eligibility_requires_current_identity_and_scope() {
+        let service = AccessTokenService::new(Arc::new(State::default()));
+        let issued = service
+            .issue("agent".into(), [AccessTokenScope::ReadMarkets].into(), 1)
+            .await
+            .unwrap();
+        let id = &issued.item.id;
+        let scope = AccessTokenScope::ReadMarkets;
+
+        assert!(service.has_active_scope(id, scope).await.unwrap());
+        assert!(
+            !service
+                .has_active_scope(id, AccessTokenScope::ReadCatalog)
+                .await
+                .unwrap()
+        );
+        assert!(!service.has_active_scope("missing", scope).await.unwrap());
+        let mut revocations = service.subscribe_revocations();
+        service.revoke(id).await.unwrap();
+        assert_eq!(revocations.try_recv().unwrap(), *id);
+        assert!(!service.has_active_scope(id, scope).await.unwrap());
     }
 
     #[tokio::test]

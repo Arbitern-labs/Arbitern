@@ -175,4 +175,94 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn crossex_spot_execution_factory_provides_namespaced_cash_assets() {
+        use arb_domain::AccountWalletProfile;
+        use arb_ports::venue_module::{
+            AccountFactoryContext, ExecutionContext, ExecutionPurpose, VenueCredentials,
+        };
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ports = product_module(Venue::GateCrossEx, MarketType::Spot)
+            .unwrap()
+            .execution(
+                &VenueCredentials::new([
+                    ("api_key", "fixture-key".into()),
+                    ("api_secret", "fixture-secret".into()),
+                ]),
+                ExecutionContext {
+                    account: AccountFactoryContext {
+                        account_id: "cross-fixture",
+                        wallet_profile: AccountWalletProfile::Standard,
+                        metadata: &[],
+                    },
+                    instruments: &[],
+                    purpose: ExecutionPurpose::Trading,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ports
+                .prepare
+                .cash_balance_asset("BINANCE_SPOT_BTC_USDT", "USDT")
+                .as_deref(),
+            Some("BINANCE:USDT")
+        );
+    }
+
+    #[test]
+    fn okx_invalid_timestamp_is_not_reported_as_a_permission_problem() {
+        let error = arb_engine_core::account_discovery::account_error_message(
+            venue_module,
+            Venue::Okx,
+            arb_ports::AccountDataError::Rejected {
+                status: 401,
+                code: "50112".into(),
+                message: "Invalid OK-ACCESS-TIMESTAMP".into(),
+            },
+        );
+        assert_eq!(error.code, "exchange_timestamp_invalid");
+        assert!(error.message.contains("UTC 毫秒格式"));
+        assert!(!error.message.contains("白名单"));
+    }
+
+    #[test]
+    fn hyperliquid_discovery_errors_identify_the_actual_wallet_problem() {
+        let mismatch = arb_engine_core::account_discovery::account_error_message(
+            venue_module,
+            Venue::Hyperliquid,
+            arb_ports::AccountDataError::Rejected {
+                status: 200,
+                code: "hyperliquid_account_mismatch".into(),
+                message: "requested address is not a sub-account".into(),
+            },
+        );
+        assert_eq!(mismatch.code, "hyperliquid_wallet_relationship_invalid");
+        assert!(mismatch.message.contains("不要填写 API Wallet 地址"));
+
+        let expired = arb_engine_core::account_discovery::account_error_message(
+            venue_module,
+            Venue::Hyperliquid,
+            arb_ports::AccountDataError::Rejected {
+                status: 200,
+                code: "hyperliquid_agent_expired".into(),
+                message: "authorization expired".into(),
+            },
+        );
+        assert!(expired.message.contains("重新生成并授权"));
+
+        let unapproved = arb_engine_core::account_discovery::account_error_message(
+            venue_module,
+            Venue::Hyperliquid,
+            arb_ports::AccountDataError::Rejected {
+                status: 200,
+                code: "hyperliquid_unapproved_key".into(),
+                message: "no supported balance".into(),
+            },
+        );
+        assert!(unapproved.message.contains("不是有效的已授权 API Wallet"));
+    }
 }

@@ -33,7 +33,7 @@ const scaleAmount = (text: string, factor: 2 | 0.5) => {
 /** 新规则的默认回归比例：自选里保存的回归比例优先（加入自选时的比值），否则用当前比值。 */
 const suggestedRegression = (view: CardView) => view.ratioBase || regressionFromMidBps(view.midBps);
 
-export function StrategyWindow({ theme, record: live, isNew = false, basis: newBasis = "spread", history, view, period, range = null, onPeriod, onRange, onClose, onSaved, onToggle, onCloseAll, onRemove }: {
+export function StrategyWindow({ theme, record: live, isNew = false, basis: newBasis = "spread", history, view, period, range = null, onPeriod, onRange, onClose, onSaved, cardBusy = false, beginSave, onToggle, onCloseAll, onRemove }: {
   theme: "dark" | "light";
   /** 编辑时为策略记录；新建时为 blankRecord 生成的起点（两腿与默认参数）。 */
   record: HedgingRecord;
@@ -51,6 +51,8 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
   onRange: (r: ChartRange | null) => void;
   onClose: () => void;
   onSaved: (text: string) => void | Promise<void>;
+  cardBusy?: boolean;
+  beginSave?: () => (() => void) | undefined;
   onToggle: () => void;
   onCloseAll: () => void;
   /** 从自选移除：由工作台确认后执行（编辑时删除策略，新建时删除只看行情的组合）。 */
@@ -127,8 +129,12 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
     return () => window.removeEventListener("keydown", onKey, true);
   });
 
+  const closing = isManualClose(live);
+  const mutationBlocked = busy || cardBusy || closing;
   const save = async () => {
-    if (busy || nErr || !dirty) return;
+    if (mutationBlocked || nErr || !dirty) return;
+    const finish = beginSave?.();
+    if (beginSave && !finish) return;
     setBusy(true); setError(null);
     try {
       if (isNew) await createHedging(createRequestFromDraft(live, draft, ctx, unit));
@@ -138,7 +144,7 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
       onClose();
     } catch (reason: unknown) {
       setError(message(reason, t("策略保存失败")));
-    } finally { setBusy(false); }
+    } finally { finish?.(); setBusy(false); }
   };
 
   /* ---------- 控件：与原型同一套类名（.sf / .field / .inp / .seg / .check） ---------- */
@@ -264,7 +270,6 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
   const hidden = (t: Tab) => tab !== t;
   const lad = draft.trig === "ladder";
   const transferOK = aContract && bContract && !ratio;
-  const closing = isManualClose(live);
   const status = closing ? "disabled" : live.hedging.status;
   const on = status !== "disabled";
 
@@ -316,7 +321,7 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
                 <div className="rbar">
                   <div className="rb-lead">
                     {isNew ? <span className="pill info" style={{ margin: 0 }}>{t("新规则")}</span>
-                      : <button type="button" className={`tgl ${on ? "on" : ""}`} role="switch" aria-checked={on} disabled={closing} title={closing ? t("正在平掉全部仓位，完成后保持暂停") : on ? t("暂停后不再按信号建仓或平仓\n风险强减仍然生效") : t("启用后按规则自动交易")} onClick={onToggle}>
+                      : <button type="button" className={`tgl ${on ? "on" : ""}`} role="switch" aria-checked={on} disabled={mutationBlocked} title={closing ? t("正在平掉全部仓位，完成后保持暂停") : on ? t("暂停后不再按信号建仓或平仓\n风险强减仍然生效") : t("启用后按规则自动交易")} onClick={onToggle}>
                       <i /><span>{on ? (status === "reduce-only" ? t("只减仓") : t("运行中")) : t("已暂停")}</span></button>}
                   </div>
                   <div className="sf" title={basisTip}><label>{t("开平依据")}</label>
@@ -395,7 +400,7 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
             <span className={`rstate ${error || nErr ? "bad" : dirty ? "dirty" : ""}`}>{error ?? (nErr ? t("{0} 项需要修正", [nErr]) : isNew ? t("新规则，创建后默认暂停") : dirty ? t("有未保存的修改") : t("已保存"))}</span>
             {isNew ? <button type="button" className="btn ghost sm" disabled={busy} onClick={onClose}>{t("取消")}</button>
               : <button type="button" className="btn ghost sm" disabled={!diff.length || busy} onClick={revert}>{t("撤销")}</button>}
-            <button type="button" className="btn primary sm" disabled={!dirty || nErr > 0 || busy} onClick={() => void save()}>{busy ? t("正在保存…") : isNew ? t("创建规则") : t("保存")}</button>
+            <button type="button" className="btn primary sm" disabled={!dirty || nErr > 0 || mutationBlocked} onClick={() => void save()}>{busy ? t("正在保存…") : isNew ? t("创建规则") : t("保存")}</button>
           </div>
         </div>
       </div>

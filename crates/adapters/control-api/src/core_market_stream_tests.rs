@@ -6,7 +6,7 @@ use crate::core_market_stream::{self, StreamRuntime};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use tokio::{
@@ -21,8 +21,6 @@ use tokio_tungstenite::{
 use tokio_util::sync::CancellationToken;
 
 const LIMIT: Duration = Duration::from_secs(5);
-static NEXT_DB: AtomicU64 = AtomicU64::new(1);
-
 struct Listener(mpsc::Receiver<DuplexStream>);
 
 impl axum::serve::Listener for Listener {
@@ -55,14 +53,7 @@ struct Fixture {
 
 impl Fixture {
     async fn start(ticks: Arc<TickStore>, changes: Arc<MarketChangeHub>, count: usize) -> Self {
-        let db = std::env::temp_dir().join(format!(
-            "arbitern-ws-{}-{}.sqlite3",
-            std::process::id(),
-            NEXT_DB.fetch_add(1, Ordering::Relaxed)
-        ));
-        let tokens = Arc::new(AccessTokenService::new(Arc::new(
-            SqlitePersistenceAdapter::open(db).unwrap(),
-        )));
+        let tokens = crate::test_support::access_token_service();
         let catalog = Arc::new(PairCatalogStore::new());
         let market_store = Arc::new(MarketStore::new());
         let pipelines = Arc::new(StreamPipelines::default());

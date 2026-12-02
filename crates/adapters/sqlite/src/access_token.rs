@@ -1,4 +1,4 @@
-//! 负责访问令牌记录的持久化生命周期和哈希查询；输入是令牌端口请求，输出是不含明文令牌的记录；不负责认证策略、令牌生成或 HTTP 路由。
+//! 负责访问令牌记录的持久化生命周期及按哈希或身份查询；输入是令牌端口请求，输出是不含明文令牌的记录；不负责认证策略、令牌生成或 HTTP 路由。
 
 use super::{
     AccessTokenRecord, AccessTokenStatePort, OperatorStateError, SqlitePersistenceAdapter,
@@ -69,21 +69,15 @@ impl AccessTokenStatePort for SqlitePersistenceAdapter {
         token_hash: &str,
     ) -> Result<Option<AccessTokenRecord>, OperatorStateError> {
         validate_token_hash(token_hash)?;
-        let token_hash = token_hash.to_owned();
-        self.with_operator_connection(move |connection| {
-            connection
-                .query_row(
-                    "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json
-                     FROM access_tokens WHERE token_hash = ?1 LIMIT 1",
-                    params![token_hash],
-                    decode_access_token_row,
-                )
-                .optional()
-                .map_err(operator_storage_error)?
-                .map(validate_persisted_access_token)
-                .transpose()
-        })
-        .await
+        self.find_access_token("token_hash", token_hash).await
+    }
+
+    async fn find_access_token_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<AccessTokenRecord>, OperatorStateError> {
+        validate_operator_identity(id, "access token")?;
+        self.find_access_token("id", id).await
     }
 
     async fn rename_access_token(&self, id: &str, alias: &str) -> Result<(), OperatorStateError> {
@@ -137,6 +131,32 @@ impl AccessTokenStatePort for SqlitePersistenceAdapter {
                 .execute("DELETE FROM access_tokens WHERE id = ?1", params![id])
                 .map(|_| ())
                 .map_err(operator_storage_error)
+        })
+        .await
+    }
+}
+
+impl SqlitePersistenceAdapter {
+    async fn find_access_token(
+        &self,
+        column: &'static str,
+        value: &str,
+    ) -> Result<Option<AccessTokenRecord>, OperatorStateError> {
+        let value = value.to_owned();
+        self.with_operator_connection(move |connection| {
+            connection
+                .query_row(
+                    &format!(
+                        "SELECT id, alias, token_hash, created_at_ns, last_used_at_ns, scopes_json
+                              FROM access_tokens WHERE {column} = ?1"
+                    ),
+                    params![value],
+                    decode_access_token_row,
+                )
+                .optional()
+                .map_err(operator_storage_error)?
+                .map(validate_persisted_access_token)
+                .transpose()
         })
         .await
     }

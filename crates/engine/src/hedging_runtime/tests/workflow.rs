@@ -1,8 +1,9 @@
-//! 离线串联卡片策略 Watch、账户事实队列与 `SQLite` 账本。
+//! 离线串联卡片策略 Watch、账户事实队列与账本 Port fake。
 //!
 //! 输入是可控 BBO、模拟 prepare/place 回执和独立到达的账户事实；输出断言订单、Intent、
 //! 独立准备、部分成交后等待新信号、AB 顺序与止损行为。测试显式取消并 join 后台任务，不装配交易所连接、
-//! 凭据发现、HTTP 服务或真实历史端点；mock ACK 不能替代权威仓位回报。
+//! 凭据发现、HTTP 服务或真实历史端点；mock ACK 不能替代权威仓位回报。账本和 Episode 通过
+//! `TestState` 实现的 Ports 接收事实，不依赖具体存储 Adapter。
 
 use super::*;
 use crate::AccountRuntimeSystem;
@@ -16,7 +17,7 @@ use arb_domain::{
 use arb_ports::{AccountDataError, AccountEventSink, ExecutionHistoryPort};
 use std::{
     future::Future,
-    sync::atomic::{AtomicBool, AtomicI64},
+    sync::atomic::{AtomicBool, AtomicI64, AtomicU64},
 };
 
 const ID: &str = "offline-workflow";
@@ -226,12 +227,7 @@ impl Workflow {
         execution: HedgingExecutionSettings,
         base_assets: [&str; 2],
     ) -> Self {
-        let database = std::env::temp_dir().join(format!(
-            "arbitern-workflow-{}-{}.sqlite3",
-            std::process::id(),
-            NEXT_DATABASE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let state = Arc::new(adapter_sqlite::SqlitePersistenceAdapter::open(&database).unwrap());
+        let state = TestState::new();
         let record = HedgingRecord {
             state: StoredHedging {
                 hedging: arb_domain::Hedging {

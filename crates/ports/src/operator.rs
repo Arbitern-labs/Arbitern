@@ -41,6 +41,11 @@ pub trait AccessTokenStatePort: Send + Sync {
         token_hash: &str,
     ) -> Result<Option<AccessTokenRecord>, OperatorStateError>;
 
+    async fn find_access_token_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<AccessTokenRecord>, OperatorStateError>;
+
     async fn rename_access_token(&self, id: &str, alias: &str) -> Result<(), OperatorStateError>;
 
     async fn touch_access_token(
