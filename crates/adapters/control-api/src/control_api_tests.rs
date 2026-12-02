@@ -99,10 +99,14 @@ impl ControlMarketQuery for HistoryMarketFixture {
     }
 }
 
-async fn history_json(router: &Router, path: &str) -> (StatusCode, Value) {
+async fn history_json(router: &Router, path: &str, bearer: Option<&str>) -> (StatusCode, Value) {
+    let mut request = Request::get(path);
+    if let Some(token) = bearer {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
     let response = router
         .clone()
-        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .oneshot(request.body(Body::empty()).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -114,8 +118,21 @@ async fn history_json(router: &Router, path: &str) -> (StatusCode, Value) {
 async fn core_history_http_contract_covers_candles_rates_and_unsupported_markets() {
     let pair_catalog = Arc::new(PairCatalogStore::new());
     pair_catalog.seed(history_listing()).await;
-    let router =
-        crate::test_control_router::history_router(pair_catalog, Arc::new(HistoryMarketFixture));
+    let tokens = crate::test_support::access_token_service();
+    let issue = async |scope| {
+        tokens
+            .issue("history fixture".into(), [scope].into(), 1)
+            .await
+            .unwrap()
+            .token
+    };
+    let market = issue(arb_domain::AccessTokenScope::ReadMarkets).await;
+    let catalog = issue(arb_domain::AccessTokenScope::ReadCatalog).await;
+    let router = crate::test_control_router::history_router(
+        pair_catalog,
+        Arc::new(HistoryMarketFixture),
+        tokens,
+    );
     let to = HISTORY_BASE + 12 * HISTORY_MINUTE;
 
     for (endpoint, variant, key, expected) in [
@@ -132,8 +149,29 @@ async fn core_history_http_contract_covers_candles_rates_and_unsupported_markets
         let path = format!(
             "/api/v1/markets/{endpoint}?from={HISTORY_BASE}&to={to}&{variant}&market=okx-futures&pair=BTC-USDT-SWAP"
         );
-        let (status, data) = history_json(&router, &path).await;
+        let (status, data) = history_json(&router, &path, None).await;
         assert_eq!(status, StatusCode::OK);
+        let core_endpoint = if endpoint == "minute-candles" {
+            "candles"
+        } else {
+            "rates"
+        };
+        let core_path = path.replace(
+            &format!("/api/v1/markets/{endpoint}"),
+            &format!("/api/core/v1/markets/{core_endpoint}"),
+        );
+        assert_eq!(
+            history_json(&router, &core_path, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            history_json(&router, &core_path, Some(&catalog)).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            history_json(&router, &core_path, Some(&market)).await,
+            (status, data.clone())
+        );
         let timestamps = data[key]
             .as_array()
             .unwrap()
@@ -169,7 +207,7 @@ async fn core_history_http_contract_covers_candles_rates_and_unsupported_markets
         let path = format!(
             "/api/v1/markets/{endpoint}?from={HISTORY_BASE}&to={to}&{variant}&market=okx-futures&pair=ETH-USDT-SWAP"
         );
-        assert_eq!(history_json(&router, &path).await.0, expected_status);
+        assert_eq!(history_json(&router, &path, None).await.0, expected_status);
     }
 }
 

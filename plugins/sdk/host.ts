@@ -2,8 +2,8 @@
 //!
 //! The generated launcher imports this module and a plugin's `main.ts`, then calls `run(plugin)`.
 //! This module owns the newline-delimited stdin/stdout protocol, process lifecycle, bounded
-//! relative storage, and construction of the SDK context. It deliberately does not expose an HTTP
-//! server or a general-purpose RPC surface; panel operations are the only host-to-plugin calls.
+//! relative storage, database requests, and construction of the SDK context. Core executes SQL
+//! and serves market history; this module only handles the plugin side of those interfaces.
 
 import {
   CoreClient,
@@ -11,6 +11,7 @@ import {
   type JsonValue,
   type Plugin,
   type PluginContext,
+  type PluginDatabase,
   type PluginLogger,
   type PluginOperation,
   type PluginSettings,
@@ -18,7 +19,7 @@ import {
 } from "./plugin.ts";
 
 export const MAX_FRAME_BYTES = 65_536;
-export const MAX_STORAGE_BYTES = 16 * 1024;
+export const MAX_STORAGE_BYTES = 1024 * 1024;
 const MAX_LOG_EVENT_CHARS = 256;
 const MAX_PATH_CHARS = 240;
 const MAX_PENDING_CONSOLE_LOGS = 32;
@@ -82,11 +83,33 @@ export async function run(plugin: Plugin): Promise<void> {
   const start = first.value;
   const settings = freezeSettings(start.settings ?? {});
   const storage = new BoundedStorage(Deno.cwd());
+  const database = new DatabasePipe(output);
+  let readingCommands = true;
+  const commands = new ReadableStream<unknown>({
+    start(controller) {
+      void (async () => {
+        try {
+          for await (const frame of frames) {
+            if (database.receive(frame)) continue;
+            if ((controller.desiredSize ?? 0) < -1) throw new Error("too many supervisor commands");
+            if (readingCommands) controller.enqueue(frame);
+          }
+          if (readingCommands) controller.close();
+        } catch (error) {
+          if (readingCommands) controller.error(error);
+        } finally {
+          database.close();
+        }
+      })();
+    },
+    cancel() { readingCommands = false; },
+  });
   const logger = new RuntimeLogger(output);
   const context: PluginContext = Object.freeze({
     core: new CoreClient(start.baseUrl, start.bearer),
     settings,
     storage,
+    db: database.client,
     log: logger,
   });
 
@@ -96,6 +119,7 @@ export async function run(plugin: Plugin): Promise<void> {
   } catch {
     await output.log("error", "plugin_start_failed");
     await output.flush();
+    Deno.stdin.close();
     Deno.exitCode = 1;
     return;
   }
@@ -104,7 +128,7 @@ export async function run(plugin: Plugin): Promise<void> {
     ? consumeEvents(plugin, context, output)
     : undefined;
 
-  for await (const frame of frames) {
+  for await (const frame of commands) {
     if (!isObject(frame) || typeof frame.type !== "string") {
       await output.log("warn", "invalid_frame");
       continue;
@@ -125,6 +149,7 @@ export async function run(plugin: Plugin): Promise<void> {
         await output.log("warn", "plugin_stop_failed");
       }
       await output.flush();
+      Deno.stdin.close();
       return;
     }
     await output.log("warn", "unknown_frame");
@@ -244,6 +269,58 @@ class RuntimeLogger implements PluginLogger {
   info(event: string): void { void this.#output.log("info", event); }
   warn(event: string): void { void this.#output.log("warn", event); }
   error(event: string): void { void this.#output.log("error", event); }
+}
+
+class DatabasePipe {
+  #output: OutputWriter;
+  #nextId = 0;
+  #closed = false;
+  #pending = new Map<number, { resolve(value: JsonValue): void; reject(error: Error): void }>();
+
+  constructor(output: OutputWriter) { this.#output = output; }
+
+  readonly client: PluginDatabase = {
+    query: (sql, params) => this.request({ method: "query", statement: { sql, params: [...params] } }),
+    execute: (sql, params) => this.request({ method: "execute", statement: { sql, params: [...params] } }),
+    transaction: (statements) => this.request({
+      method: "transaction",
+      statements: statements.map(({ sql, params }) => ({ sql, params: [...params] })),
+    }),
+  };
+
+  private async request<T>(request: JsonObject): Promise<T> {
+    if (this.#closed || this.#pending.size >= 8) throw new Error("plugin database pipe unavailable");
+    if (!isJsonValue(request)) throw new TypeError("invalid database request");
+    const id = ++this.#nextId;
+    const frame = { type: "db", id, request };
+    if (!this.#output.fits(frame)) throw new Error("plugin database request too large");
+    const result = await new Promise<JsonValue>((resolve, reject) => {
+      this.#pending.set(id, { resolve, reject });
+      void this.#output.frame(frame).catch((error) => {
+        this.#pending.delete(id);
+        reject(error);
+      });
+    });
+    return result as T;
+  }
+
+  receive(frame: unknown): boolean {
+    if (!isObject(frame) || frame.type !== "db_result") return false;
+    if (typeof frame.id === "number") {
+      const pending = this.#pending.get(frame.id);
+      this.#pending.delete(frame.id);
+      if (typeof frame.error === "string") pending?.reject(new Error(frame.error));
+      else if (isJsonValue(frame.result)) pending?.resolve(frame.result);
+      else pending?.reject(new Error("invalid plugin database response"));
+    }
+    return true;
+  }
+
+  close(): void {
+    this.#closed = true;
+    for (const pending of this.#pending.values()) pending.reject(new Error("plugin database pipe closed"));
+    this.#pending.clear();
+  }
 }
 
 class OutputWriter {
@@ -386,11 +463,13 @@ class BoundedStorage implements PluginStorage {
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
     if (bytes.byteLength > MAX_STORAGE_BYTES) throw new StorageLimitError();
     const target = this.resolve(relative);
-    await Deno.mkdir(dirname(target), { recursive: true });
-    const previous = await fileSize(target);
-    const total = await directorySize(this.#root);
-    if (total - previous + bytes.byteLength > MAX_STORAGE_BYTES) throw new StorageLimitError();
-    await Deno.writeFile(target, bytes, { create: true });
+    await this.mutate(async () => {
+      await Deno.mkdir(dirname(target), { recursive: true });
+      const previous = await fileSize(target);
+      const total = await directorySize(this.#root);
+      if (total - previous + bytes.byteLength > MAX_STORAGE_BYTES) throw new StorageLimitError();
+      await Deno.writeFile(target, bytes, { create: true });
+    });
   }
 
   async get(path: string): Promise<string | null> {

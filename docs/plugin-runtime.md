@@ -1,6 +1,6 @@
 # 插件運行時
 
-工作臺的「系統設定 → 插件」管理套件、設定與授權。ZIP 及內置套件安裝後初始停用。啓用時需確認批准的網絡地址、Core scope 與授權。設定或授權變更只重啓該插件。停用、刪除及重裝先停止接收面板操作，撤銷實例身份，再回收子進程。重裝內置套件生成新身份、還原預設設定並保留資料。刪除移除快照與資料。持久標記確保首次預裝只執行一次。正式鏡像預裝機會與進階機會。測試套件只供驗證。
+工作臺的「系統設定 → 插件」管理套件、設定與授權。首次啓動預裝並啓用機會與進階機會，批准兩者宣告的 `read:catalog` 與 `read:markets`。ZIP 與手動重裝的套件初始停用，啓用時由操作者確認授權。設定或授權變更只重啓該插件。停用、刪除及重裝先停止接收面板操作，撤銷實例身份，再回收子進程。重裝內置套件生成新身份、還原預設設定和空資料庫，保留相對路徑儲存。刪除移除快照與資料。持久標記確保首次預裝只執行一次。正式鏡像預裝機會與進階機會。測試套件只供驗證。
 
 ## 套件
 
@@ -14,15 +14,17 @@ ZIP 根目錄包含 `plugin.json`、`main.ts` 及可選的 `panel/`。清單字�
 
 HTTP 串流到暫存檔，壓縮上限 10 MiB，解壓上限 50 MiB，最多 1,000 項。路徑只接受常規檔案、目錄及受限 ASCII 名稱，拒絕連結、重名和逃逸。安裝器語法解析面板目錄以外的所有 TypeScript 檔案。靜態匯入只支援套件內相對 `.ts` 路徑與 `arbitern:plugin`。動態匯入、網絡與套件 specifier、TypeScript 外部載入指令都會被拒絕。原始碼每檔最多 512 KiB，合計 4 MiB。
 
-SQLite `plugins` 表保存身份、版本、來源、安裝時間、啓用、設定與批准值。控制資料目錄的 `plugins/<id>/<token_id>/package/` 保存已校驗快照，`plugins/<id>/data/` 保存插件可寫檔案。啓動按表行清理孤兒快照、暫存檔和實例快取。
+SQLite `plugins` 表保存身份、版本、來源、安裝時間、啓用、設定與批准值。控制資料目錄的 `plugins/<id>/<token_id>/package/` 保存已校驗快照，`plugins/<id>/data/storage/` 保存插件可寫檔案。啓動按表行清理孤兒快照、暫存檔和實例快取。
 
 ## 實例與 SDK
 
 子進程經 stdin 接收啓動訊框。實例 Bearer 的摘要在 Core 內存中保存，租期 30 秒並隨健康探測續期。退出、停用和配置變更會撤銷 Bearer 與相關串流。插件專用 loopback listener 只掛 `/api/core/v1` 並只接受實例 Bearer。普通令牌管理與公開 Core v1 繼續服務操作者和過渡部署身份。
 
-Supervisor 最多啓用 8 個插件，每 5 秒探測健康，管道每訊框最多 64 KiB。啓動逾時、退出或失去響應時按 1 至 60 秒退避重啓。關閉時限時執行 `onStop`，之後強制回收。Deno 環境清空，網絡授權限於批准地址及 Core loopback，讀寫限於插件自己的資料目錄。V8 old-space 暫定 128 MiB。應只安裝操作者信任的程式。網絡權限涵蓋連入與連出，域名可解析至私網。CPU、RSS、磁碟硬配額與敵對程式所需的 OS 隔離待確認。
+Supervisor 最多啓用 8 個插件，每 5 秒探測健康，管道每訊框最多 64 KiB。啓動逾時、退出或失去響應時按 1 至 60 秒退避重啓。關閉時限時執行 `onStop`，之後強制回收。Deno 環境清空，網絡授權限於批准地址及 Core loopback，讀寫限於插件自己的 `data/storage/`。V8 old-space 暫定 128 MiB。應只安裝操作者信任的程式。網絡權限涵蓋連入與連出，域名可解析至私網。CPU、RSS、磁碟硬配額與敵對程式所需的 OS 隔離待確認。
 
-`main.ts` 預設匯出 `Plugin`，可實作 `onStart(ctx)`、`onEvent(event, ctx)`、`onStop(ctx)` 及具名 `routes`。`events` 指定要按序交給 `onEvent` 的 Core 事件過濾條件。從 `arbitern:plugin` 匯入 SDK 類型。`ctx.core` 提供目錄、行情、BBO 租約、事件 WS 及帶 ETag 和冪等鍵的卡片命令，Core 按批准授權決定結果。`ctx.settings` 提供實例設定，`ctx.storage` 提供最多 16 KiB 的相對路徑儲存，`ctx.log` 提供有界分級日誌。Core 記錄插件 ID 和級別，子進程提供的任意文字不寫入持久日誌。
+`main.ts` 預設匯出 `Plugin`，可實作 `onStart(ctx)`、`onEvent(event, ctx)`、`onStop(ctx)` 及具名 `routes`。`events` 指定要按序交給 `onEvent` 的 Core 事件過濾條件。從 `arbitern:plugin` 匯入 SDK 類型。`ctx.core` 提供目錄、行情、`history.candles/rates`、BBO 租約、事件 WS 及帶 ETag 和冪等鍵的卡片命令，Core 按批准授權決定結果。`ctx.settings` 提供實例設定，`ctx.storage` 提供總計最多 1 MiB 的相對路徑儲存，`ctx.log` 提供有界分級日誌。Core 記錄插件 ID 和級別，子進程提供的任意文字不寫入持久日誌。
+
+`ctx.db.query(sql, params)` 回傳依欄位順序排列的 JSON 標量列，`execute(sql, params)` 回傳變更筆數，`transaction([{sql, params}])` 原子執行最多 8 條寫入語句。SQL 與參數分開傳遞，每項只接受一條語句。Core 經 Supervisor 管道執行，首次呼叫建立 `plugins/<id>/data/plugin.sqlite3`。每條語句限時 100 ms，結果最多 512 列和 48 KiB，資料庫上限 16 MiB。SQLite 授權器只放行指定唯讀 PRAGMA，並阻止附加其他資料庫及載入擴展。刪除插件一併移除檔案，重新安裝會從空資料庫開始。插件只保存自身資料，行情歷史透過 Core 取得。
 
 ## 工作臺介面
 
@@ -42,7 +44,7 @@ Supervisor 最多啓用 8 個插件，每 5 秒探測健康，管道每訊框最
 
 ## 內置套件操作
 
-在「系統設定 → 插件」編輯並啓用機會或進階機會，批准 `read:catalog` 與 `read:markets`。啓用後工作臺顯示表註冊入口。機會的 `sourceUrl` 預設留空，面板顯示 `source not configured`。填寫不含憑據的雙榜端點 URL，將設定頁列出的精確 `host:port` 填入網絡批准欄後保存。外部請求禁止 HTTP 重新導向。
+首次啓動後工作臺顯示機會和進階機會入口。操作者可以在「系統設定 → 插件」停用、刪除或重新安裝。機會的 `sourceUrl` 預設留空，面板顯示 `source not configured`。填寫不含憑據的雙榜端點 URL，將設定頁列出的精確 `host:port` 填入網絡批准欄後保存。外部請求禁止 HTTP 重新導向。
 
 機會從價差榜和資金費榜各取前 100 行，用 Core 目錄和規格確認候選。上游比較價按 USDT／標的顯示，資金費差按各腿週期折算爲每 8 小時。面板經有界分頁讀榜，兩腿詳情分別列出 Core 原生報價、規格和資金費。資金費榜失敗時繼續展示價差榜。
 

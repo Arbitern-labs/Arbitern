@@ -617,6 +617,38 @@ async fn plugin_runtime_deno_lifecycle() {
             "saved"
         );
     }
+    let plugin_db = directory
+        .0
+        .join("plugins")
+        .join(ID)
+        .join("data/plugin.sqlite3");
+    let core_db = directory.0.join("plugins.sqlite3");
+    let core_bytes = fs::read(&core_db).unwrap();
+    let literal = "quoted ' value";
+    assert_eq!(
+        server
+            .result("db.read", json!({"path":"","value":literal}))
+            .await,
+        json!([[literal]])
+    );
+    assert_eq!(server.result("db.file.denied", Value::Null).await, true);
+    assert!(plugin_db.is_file());
+    assert_eq!(fs::read(core_db).unwrap(), core_bytes);
+
+    assert_eq!(
+        server
+            .change(
+                "bundled-probe",
+                json!({"enabled":true,"approval":approval(&[], &[])})
+            )
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    server.wait_status("bundled-probe", "ready").await;
+    let bundled_db = directory
+        .0
+        .join("plugins/bundled-probe/data/plugin.sqlite3");
+    assert!(bundled_db.is_file());
     let old_bundled = db
         .load_plugins()
         .await
@@ -667,6 +699,7 @@ async fn plugin_runtime_deno_lifecycle() {
         .unwrap();
     assert_ne!(reinstalled.token_id, old_bundled);
     assert!(!reinstalled.enabled);
+    assert!(!bundled_db.exists());
     assert_eq!(
         server.change(ID, json!({"enabled":false})).await,
         StatusCode::NO_CONTENT
@@ -685,6 +718,7 @@ async fn plugin_runtime_deno_lifecycle() {
             .status(),
         StatusCode::NO_CONTENT
     );
+    assert!(!plugin_db.exists());
     assert!(!directory.0.join("plugins").join(ID).exists());
     server.stop().await;
 }
@@ -694,13 +728,23 @@ async fn plugin_runtime_deno_lifecycle() {
 #[allow(clippy::too_many_lines)] // One installed process lifecycle covers denial, approval and revocation.
 async fn bundled_opportunities_requires_exact_source_approval() {
     let directory = Directory::new();
-    let bundled = directory.0.join("bundled/opportunities");
-    fs::create_dir_all(bundled.join("panel")).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/opportunities");
-    for file in ["plugin.json", "main.ts", "boards.ts"] {
-        fs::copy(source.join(file), bundled.join(file)).unwrap();
+    for (id, files) in [
+        (
+            "opportunities",
+            &["plugin.json", "main.ts", "boards.ts"][..],
+        ),
+        ("xsec", &["plugin.json", "main.ts"][..]),
+    ] {
+        let bundled = directory.0.join("bundled").join(id);
+        fs::create_dir_all(bundled.join("panel")).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(id);
+        for file in files {
+            fs::copy(source.join(file), bundled.join(file)).unwrap();
+        }
+        fs::write(bundled.join("panel/index.html"), PANEL).unwrap();
     }
-    fs::write(bundled.join("panel/index.html"), PANEL).unwrap();
 
     let db = Arc::new(SqlitePersistenceAdapter::open(directory.0.join("plugins.sqlite3")).unwrap());
     let server = Server::start(
@@ -732,10 +776,8 @@ async fn bundled_opportunities_requires_exact_source_approval() {
     );
     let mut approved = approval(&["read:catalog", "read:markets"], &[]);
     let id = "opportunities";
-    server.wait_status(id, "disabled").await;
-    let change = json!({"enabled":true, "approval":approved});
-    assert_eq!(server.change(id, change).await, StatusCode::NO_CONTENT);
     server.wait_status(id, "ready").await;
+    server.wait_status("xsec", "ready").await;
     let status = async || {
         server
             .panel(id, "boards", json!({}))
@@ -814,4 +856,67 @@ async fn bundled_opportunities_requires_exact_source_approval() {
     assert_eq!(status().await["status"], "unconfigured");
     server.stop().await;
     source_task.await.unwrap();
+}
+
+#[test]
+fn plugin_database_enforces_isolation_and_limits() {
+    use adapter_sqlite::plugin_database::{FILE_NAME, Request};
+
+    let directory = Directory::new();
+    let data = directory.0.join("plugin");
+    let other = directory.0.join("other");
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&other).unwrap();
+    let call = |data: &Path, request: Value| {
+        serde_json::from_value::<Request>(request)
+            .unwrap()
+            .run(data)
+            .map_err(|error| error.to_string())
+    };
+    let sql = |method: &str, sql: &str, params: Value| {
+        call(
+            &data,
+            json!({"method":method,"statement":{"sql":sql,"params":params}}),
+        )
+    };
+    let control = directory.0.join("control.sqlite3");
+    drop(SqlitePersistenceAdapter::open(&control).unwrap());
+    let original = fs::read(&control).unwrap();
+
+    for path in [&control, &other.join(FILE_NAME)] {
+        assert!(sql("execute", "ATTACH DATABASE ? AS foreign_db", json!([path])).is_err());
+    }
+    assert!(sql("execute", "DETACH DATABASE main", json!([])).is_err());
+    assert!(sql("query", "SELECT load_extension(?)", json!(["extension"])).is_err());
+    assert!(sql("query", "PRAGMA page_size", json!([])).is_ok());
+    assert!(sql("execute", "PRAGMA max_page_count = 1000000", json!([])).is_err());
+    assert!(sql("execute", "CREATE TABLE t (data)", json!([])).is_ok());
+    assert!(sql("execute", "INSERT INTO t VALUES (?); SELECT 1", json!([1])).is_err());
+
+    assert!(
+        call(
+            &data,
+            json!({"method":"transaction","statements":[
+                {"sql":"INSERT INTO t VALUES (?)","params":["rolled back"]},
+                {"sql":"INSERT INTO missing VALUES (?)","params":[1]}
+            ]})
+        )
+        .is_err()
+    );
+    assert_eq!(
+        sql("query", "SELECT * FROM t", json!([])).unwrap(),
+        json!([])
+    );
+
+    assert_eq!(sql("execute", "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?) INSERT INTO t SELECT zeroblob(?) FROM seq", json!([40, 512 * 1024])).unwrap_err(), "database size quota exceeded");
+    assert_eq!(sql("query", "WITH RECURSIVE spin(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM spin) SELECT sum(n) FROM spin", json!([])).unwrap_err(), "database statement time limit exceeded");
+    assert_eq!(
+        sql("query", "SELECT printf('%0*d', ?, 0)", json!([50_000])).unwrap_err(),
+        "database result byte limit exceeded"
+    );
+    assert_eq!(sql("query", "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?) SELECT n FROM seq", json!([513])).unwrap_err(), "database row limit exceeded");
+
+    assert_eq!(fs::read(control).unwrap(), original);
+    assert!(!other.join(FILE_NAME).exists());
+    assert!(fs::metadata(data.join(FILE_NAME)).unwrap().len() <= 16 * 1024 * 1024);
 }

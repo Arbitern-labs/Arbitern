@@ -917,7 +917,11 @@ fn build_core_router(
 ) -> Router {
     let reads = core_market_reads::CoreReadState::from(state);
     let mut core = core_market_reads::router(reads.clone())
-        .merge(core_market_stream::router(reads, streams.clone()));
+        .merge(core_market_stream::router(reads, streams.clone()))
+        .merge(minute_candles_api::core_history_router(
+            axum::extract::FromRef::from_ref(state),
+            state.access_tokens.clone(),
+        ));
     if let Some(events) = &state.event_stream {
         core = core.merge(core_event_stream::router(
             events.clone(),

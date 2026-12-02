@@ -1,7 +1,9 @@
 //! 監督已啓用插件的獨立 Deno 子進程，處理有界管道、健康探測、退避和停機回收。
-//! 輸入是已驗證的套件和已批准的權限，工作臺 HTTP 與安裝持久化由相鄰邊界處理。
+//! 輸入是已驗證的套件和權限，管道轉交限定於本插件的資料庫請求。
+//! SQLite 執行、工作臺 HTTP 和安裝持久化由相鄰邊界處理。
 
 use super::Installed;
+use adapter_sqlite::plugin_database;
 use anyhow::{Context, Result, ensure};
 use arb_engine_core::AccessTokenService;
 use arb_ports::plugins::{PluginError, PluginPanelRequest};
@@ -199,11 +201,14 @@ impl Worker {
         jobs: &mut mpsc::Receiver<PanelJob>,
         cache: &std::path::Path,
     ) -> Result<()> {
-        let mut child = self.spawn_child(config, cache).await?;
+        let data = self.installed.directory(&config.root).join("data");
+        let mut child = self.spawn_child(config, cache, &data).await?;
         let mut pipe = Pipe {
             input: child.stdin.take().context("plugin stdin unavailable")?,
             output: BufReader::new(child.stdout.take().context("plugin stdout unavailable")?),
             pending: Vec::new(),
+            data,
+            database: None,
             logs: LogBudget {
                 since: Instant::now(),
                 count: 0,
@@ -240,10 +245,23 @@ impl Worker {
         if self.stop.is_cancelled() {
             let _ = time::timeout(REQUEST_LIMIT, async {
                 pipe.send(&json!({"type":"stop"})).await?;
-                child.wait().await?;
+                loop {
+                    tokio::select! {
+                        status = child.wait() => { status?; break; }
+                        frame = pipe.read() => {
+                            let Ok(frame) = frame else { break };
+                            pipe.handle_event(&row.id, &frame).await?;
+                        }
+                    }
+                }
                 Ok::<(), anyhow::Error>(())
             })
             .await;
+        }
+        // A cancelled pipe wait can leave a bounded SQL job in progress. Join it before
+        // releasing the worker so deletion or restart cannot race a database writer.
+        if let Some(job) = pipe.database.take() {
+            let _ = job.await;
         }
         drop(pipe);
         if child.try_wait()?.is_none() {
@@ -304,15 +322,20 @@ impl Worker {
                 }
                 frame = pipe.read() => {
                     let frame = frame?;
-                    ensure!(pipe.log(plugin, &frame), "unexpected plugin protocol frame");
+                    ensure!(pipe.handle_event(plugin, &frame).await?, "unexpected plugin protocol frame");
                 }
             }
         }
     }
 
-    async fn spawn_child(&self, config: &Config, cache: &std::path::Path) -> Result<Child> {
+    async fn spawn_child(
+        &self,
+        config: &Config,
+        cache: &std::path::Path,
+        data: &std::path::Path,
+    ) -> Result<Child> {
         let package = self.installed.package(&config.root);
-        let data = self.installed.directory(&config.root).join("data");
+        let data = data.join("storage");
         tokio::fs::create_dir_all(&data).await?;
         tokio::fs::create_dir_all(cache).await?;
         let import_map = cache.join("imports.json");
@@ -386,6 +409,8 @@ struct Pipe {
     output: BufReader<ChildStdout>,
     pending: Vec<u8>,
     logs: LogBudget,
+    data: PathBuf,
+    database: Option<JoinHandle<Result<Value>>>,
 }
 
 impl Pipe {
@@ -415,11 +440,44 @@ impl Pipe {
     async fn expect(&mut self, plugin: &str, expected: &str) -> Result<Value> {
         loop {
             let frame = self.read().await?;
-            if !self.log(plugin, &frame) {
+            if !self.handle_event(plugin, &frame).await? {
                 ensure!(frame["type"] == expected, "unexpected plugin response");
                 return Ok(frame);
             }
         }
+    }
+
+    async fn handle_event(&mut self, plugin: &str, frame: &Value) -> Result<bool> {
+        if frame["type"] != "db" {
+            return Ok(self.log(plugin, frame));
+        }
+        let id = frame["id"]
+            .as_u64()
+            .context("invalid database request identifier")?;
+        // Any earlier job was interrupted at the pipe boundary, not in SQLite.
+        if let Some(job) = self.database.as_mut() {
+            let _ = job.await;
+            self.database = None;
+        }
+        let result =
+            match serde_json::from_value::<plugin_database::Request>(frame["request"].clone()) {
+                Ok(request) => {
+                    let data = self.data.clone();
+                    let job = self
+                        .database
+                        .insert(tokio::task::spawn_blocking(move || request.run(&data)));
+                    let result = job.await;
+                    self.database = None;
+                    result.context("plugin database job failed")?
+                }
+                Err(_) => Err(anyhow::anyhow!("invalid database request")),
+            };
+        let reply = match result {
+            Ok(result) => json!({"type":"db_result","id":id,"result":result}),
+            Err(error) => json!({"type":"db_result","id":id,"error":error.to_string()}),
+        };
+        self.send(&reply).await?;
+        Ok(true)
     }
 
     fn log(&mut self, plugin: &str, frame: &Value) -> bool {

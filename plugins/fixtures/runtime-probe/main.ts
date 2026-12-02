@@ -9,8 +9,31 @@ import type { JsonValue, Plugin } from "arbitern:plugin";
 const OUTSIDE_PATH = "../runtime-probe-outside.txt";
 
 const plugin: Plugin = {
+  async onStart({ db }) {
+    await db.execute("CREATE TABLE IF NOT EXISTS probe (value TEXT)", []);
+  },
   operations: {
     echo: (args) => args === undefined ? null : (args as JsonValue),
+    "db.read": async (args, { db }) => {
+      const { value } = objectArgs(args);
+      await db.transaction([
+        { sql: "DELETE FROM probe", params: [] },
+        { sql: "INSERT INTO probe VALUES (?)", params: [value] },
+      ]);
+      return await db.query("SELECT value FROM probe WHERE value = ?", [value]);
+    },
+    "db.file.denied": async () => {
+      for (const options of [{ read: true }, { write: true }]) {
+        try {
+          const file = await Deno.open("../plugin.sqlite3", options);
+          file.close();
+          return false;
+        } catch (error) {
+          if (!(error instanceof Deno.errors.NotCapable)) return false;
+        }
+      }
+      return true;
+    },
     settings: (_args, ctx) => ({
       label: ctx.settings.label ?? null,
       attempts: ctx.settings.attempts ?? null,
@@ -28,11 +51,15 @@ const plugin: Plugin = {
     },
     "storage.list": async (_args, ctx) => await ctx.storage.list(),
     "storage.limit": async (_args, ctx) => {
+      const max = 1024 * 1024;
+      await ctx.storage.set("limit.bin", "x".repeat(max));
       try {
-        await ctx.storage.set("limit.bin", "x".repeat(17 * 1024));
+        await ctx.storage.set("over.bin", "x");
         return { denied: false };
       } catch {
         return { denied: true };
+      } finally {
+        await ctx.storage.remove("limit.bin");
       }
     },
     "read.denied": async (_args) => {

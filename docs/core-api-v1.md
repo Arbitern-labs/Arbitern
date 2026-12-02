@@ -4,7 +4,7 @@
 
 ## 版本政策
 
-v1 可新增可選欄位和事件類型。客戶端應忽略未知的回應欄位，跳過未知事件類型並正常推進游標。移除欄位或路由，或改變既有語義（如單位、權限、命令效果或回放行爲），須升主版本。
+v1 可新增路由、可選欄位和事件類型。客戶端應忽略未知的回應欄位，跳過未知事件類型並正常推進游標。移除欄位或路由，或改變既有語義（如單位、權限、命令效果或回放行爲），須升主版本。
 
 ## 目錄與行情 REST
 
@@ -35,6 +35,15 @@ v1 可新增可選欄位和事件類型。客戶端應忽略未知的回應欄�
 | BBO | `bid_price`、`bid_size`、`ask_price`、`ask_size` 為十進制字串，`source_at_ns`、`received_at_ns` 為整數，`source_sequence` 為整數或 `null`。 |
 
 查詢直接使用 Core 的公開目錄、參考資料和行情內存快照，訂閱集合在請求前後保持一致。未訂閱品種可出現在目錄中，其行情及規格是否可讀取決於 Store 目前是否已有資料。GET 在暫時性網絡或服務錯誤後可退避重試，重取的是當前資料。遇到 `unknown_symbol` 時先刷新目錄。
+
+### 行情歷史（v1 追加）
+
+| GET 路徑 | Scope | 資料 |
+|---|---|---|
+| `/markets/candles?market=&pair=&from=&to=&interval=` | `read:markets` | 閉合 1m K 線或 UTC 對齊的 5m K 線 |
+| `/markets/rates?market=&pair=&from=&to=&kind=` | `read:markets` | 原生溢價或已結算資金費率 |
+
+兩條路由沿用控制台的市場鍵、原生幣對、毫秒窗口校驗及返回格式。K 線與控制台共用 Core 快取。`interval` 缺省為 `1m`，也接受 `5m`。`kind` 接受 `premium` 或 `funding`。價格、成交額和費率以十進制字串返回。市場覆蓋和錯誤語義見 [控制台 API](./control-api.md)。
 
 ## 行情 WebSocket
 
