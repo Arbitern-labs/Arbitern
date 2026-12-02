@@ -331,7 +331,6 @@ dependencies = [
 name = "arb-control-api"
 version = "0.1.0"
 dependencies = [
- "adapter-sqlite",
  "aes-gcm",
  "anyhow",
  "arb-domain",

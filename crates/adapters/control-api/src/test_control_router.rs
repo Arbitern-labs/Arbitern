@@ -1,16 +1,21 @@
-//! 完整控制路由的離線夾具，使用臨時持久層與呼叫方提供的行情和認證。
+//! 完整控制路由的離線夾具，接收呼叫方提供的行情和認證，並注入記憶體控制狀態。
 //! 未被路由測試使用的外部 Port 會立即報錯，夾具不啓動交易所或交易 Worker。
 
 use super::*;
-use adapter_sqlite::{SqlitePersistenceAdapter, SqliteSpreadHistoryAdapter};
 use arb_domain::{
-    AccountInstrument, HistoricalRatePoint, InstrumentMetadata, KlinePoint, Subscription,
+    AccountInstrument, AccountScope, Episode, EpisodeEventQuery, EpisodeFill, EpisodeFillPage,
+    EpisodeFunding, EpisodeFundingPage, EpisodePage, EpisodeQuery, EpisodeStatus,
+    HistoricalRatePoint, InstrumentMetadata, KlinePoint, LedgerEvent, NewOperatorLogRecord,
+    Notification, NotificationUpdate, OperatorLogPage, OperatorLogQuery, SpreadHistory,
+    SpreadHistoryOwner, SpreadHistoryQuery, SpreadHistorySample, Subscription,
 };
 use arb_engine_core::{
     AccountRuntimeSystem, EpisodeProjector, OperatorLogEmitter, RuntimeHedgingStore, StableFxStore,
 };
 use arb_ports::{
-    AccountRuntimePorts, NotificationDeliveryPort, RateHistoryKind,
+    AccountRuntimePorts, AppendOutcome, FillAuditTrail, LedgerReplayQuery,
+    NotificationDeliveryPort, OrderAuditTrail, OwnedOrderRecord, PersistenceError, PersistencePort,
+    RateHistoryKind, RestartRecovery,
     account_repository::{RuntimeAccount, StoredRuntimeAccount},
     trading_reset::ResetStatus,
     venue_module::ExecutionPorts,
@@ -191,6 +196,250 @@ impl TradingResetControl for UnusedPorts {
     }
 }
 
+#[async_trait]
+impl PersistencePort for UnusedPorts {
+    async fn append(&self, _: LedgerEvent) -> Result<AppendOutcome, PersistenceError> {
+        unreachable!()
+    }
+
+    async fn append_batch(
+        &self,
+        _: Vec<LedgerEvent>,
+    ) -> Result<Vec<AppendOutcome>, PersistenceError> {
+        unreachable!()
+    }
+
+    async fn replay(
+        &self,
+        _: &LedgerReplayQuery,
+    ) -> Result<Vec<PersistedLedgerEvent>, PersistenceError> {
+        unreachable!()
+    }
+
+    async fn recent(&self, _: u32) -> Result<Vec<PersistedLedgerEvent>, PersistenceError> {
+        unreachable!()
+    }
+
+    async fn audit_order(
+        &self,
+        _: &AccountScope,
+        _: &str,
+    ) -> Result<OrderAuditTrail, PersistenceError> {
+        unreachable!()
+    }
+
+    async fn audit_fill(
+        &self,
+        _: &AccountScope,
+        _: &str,
+    ) -> Result<FillAuditTrail, PersistenceError> {
+        unreachable!()
+    }
+
+    async fn recover_account(&self, _: &AccountScope) -> Result<RestartRecovery, PersistenceError> {
+        unreachable!()
+    }
+
+    async fn hedging_orders(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> Result<Vec<OwnedOrderRecord>, PersistenceError> {
+        unreachable!()
+    }
+}
+
+#[async_trait]
+impl EpisodeStatePort for UnusedPorts {
+    async fn record_episode_fill(
+        &self,
+        _: Episode,
+        _: EpisodeFill,
+    ) -> Result<Option<Episode>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn record_episode_funding(
+        &self,
+        _: EpisodeFunding,
+    ) -> Result<Option<Episode>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn begin_episode_settling(
+        &self,
+        _: &str,
+        _: i64,
+    ) -> Result<Option<Episode>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn append_settling_history(
+        &self,
+        _: &str,
+        _: Vec<EpisodeFill>,
+        _: Vec<EpisodeFunding>,
+    ) -> Result<(), EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn close_episode(
+        &self,
+        _: &str,
+        _: Decimal,
+        _: Decimal,
+    ) -> Result<Option<Episode>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn finalize_episode(
+        &self,
+        _: Episode,
+        _: Vec<EpisodeFill>,
+        _: Vec<EpisodeFunding>,
+    ) -> Result<Option<Episode>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn delete_empty_episode(&self, _: &str) -> Result<bool, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn get_episode(&self, _: &str) -> Result<Option<Episode>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn latest_episode(&self, _: &str) -> Result<Option<Episode>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn count_episodes(&self, _: &str) -> Result<u64, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn list_episodes(
+        &self,
+        _: Option<&str>,
+        _: &[EpisodeStatus],
+        _: u32,
+    ) -> Result<Vec<Episode>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn list_episode_fills(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> Result<Vec<EpisodeFill>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn list_episode_fundings(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> Result<Vec<EpisodeFunding>, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn query_episodes(&self, _: EpisodeQuery) -> Result<EpisodePage, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn query_episode_fills(
+        &self,
+        _: &str,
+        _: EpisodeEventQuery,
+    ) -> Result<EpisodeFillPage, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn query_episode_fundings(
+        &self,
+        _: &str,
+        _: EpisodeEventQuery,
+    ) -> Result<EpisodeFundingPage, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn query_hedging_fills(
+        &self,
+        _: &str,
+        _: EpisodeEventQuery,
+    ) -> Result<EpisodeFillPage, EpisodeStateError> {
+        unreachable!()
+    }
+
+    async fn query_hedging_fundings(
+        &self,
+        _: &str,
+        _: EpisodeEventQuery,
+    ) -> Result<EpisodeFundingPage, EpisodeStateError> {
+        unreachable!()
+    }
+}
+
+#[async_trait]
+impl NotificationStatePort for UnusedPorts {
+    async fn insert_notification(&self, _: Notification) -> Result<(), OperatorStateError> {
+        unreachable!()
+    }
+
+    async fn update_notification(&self, _: NotificationUpdate) -> Result<(), OperatorStateError> {
+        unreachable!()
+    }
+
+    async fn delete_notification(&self, _: &str) -> Result<(), OperatorStateError> {
+        unreachable!()
+    }
+
+    async fn load_notification(&self, _: &str) -> Result<Option<Notification>, OperatorStateError> {
+        unreachable!()
+    }
+
+    async fn list_notifications(&self) -> Result<Vec<Notification>, OperatorStateError> {
+        unreachable!()
+    }
+}
+
+#[async_trait]
+impl OperatorLogStatePort for UnusedPorts {
+    async fn append_logs(&self, _: Vec<NewOperatorLogRecord>) -> Result<(), OperatorStateError> {
+        unreachable!()
+    }
+
+    async fn list_logs(&self, _: OperatorLogQuery) -> Result<OperatorLogPage, OperatorStateError> {
+        unreachable!()
+    }
+
+    async fn delete_logs_before(&self, _: i64, _: &[&str]) -> Result<(), OperatorStateError> {
+        unreachable!()
+    }
+}
+
+#[async_trait]
+impl SpreadHistoryPort for UnusedPorts {
+    async fn register_owners(&self, _: Vec<SpreadHistoryOwner>) -> Result<(), SpreadHistoryError> {
+        unreachable!()
+    }
+
+    async fn record_samples(&self, _: Vec<SpreadHistorySample>) -> Result<(), SpreadHistoryError> {
+        unreachable!()
+    }
+
+    async fn query(&self, _: SpreadHistoryQuery) -> Result<SpreadHistory, SpreadHistoryError> {
+        unreachable!()
+    }
+
+    async fn prune_before(&self, _: i64) -> Result<u64, SpreadHistoryError> {
+        unreachable!()
+    }
+
+    async fn clear(&self) -> Result<u64, SpreadHistoryError> {
+        unreachable!()
+    }
+}
+
 pub(super) fn build(
     directory: &std::path::Path,
     auth: Arc<AuthService>,
@@ -200,24 +449,20 @@ pub(super) fn build(
     subscriptions: Arc<dyn SubscriptionCoordinator>,
     access_tokens: Arc<AccessTokenService>,
 ) -> (Router, AccountRuntimeSystem) {
-    let persistence =
-        Arc::new(SqlitePersistenceAdapter::open(directory.join("ledger.sqlite")).unwrap());
-    let spread_history =
-        Arc::new(SqliteSpreadHistoryAdapter::open(directory.join("spreads.sqlite")).unwrap());
+    let control_state = crate::test_support::control_state();
     let ports = Arc::new(UnusedPorts);
     let shutdown = CancellationToken::new();
     let market_changes = Arc::new(MarketChangeHub::new());
     let runtime_hedgings = Arc::new(RuntimeHedgingStore::new());
     let exchange_events = Arc::new(ExchangeEventHub::new());
-    let ledger = LedgerService::new(persistence.clone());
-    let notification_service =
-        Arc::new(NotificationService::new(persistence.clone(), ports.clone()));
+    let ledger = LedgerService::new(ports.clone());
+    let notification_service = Arc::new(NotificationService::new(ports.clone(), ports.clone()));
     let accounts = AccountRuntimeSystem::start(
         ports.clone(),
-        persistence.clone(),
+        ports.clone(),
         Arc::new(EpisodeProjector::new(
-            persistence.clone(),
-            persistence.clone(),
+            control_state.clone(),
+            ports.clone(),
             pair_catalog.clone(),
             tick_store.clone(),
             runtime_hedgings.clone(),
@@ -237,12 +482,12 @@ pub(super) fn build(
         subscriptions.clone(),
         None,
         shutdown.child_token(),
-        persistence.clone(),
+        control_state.clone(),
         shutdown.clone(),
     ));
     let (logs, _) = mpsc::channel(1);
     let hedging_runtime = Arc::new(HedgingRuntime::new(
-        persistence.clone(),
+        control_state.clone(),
         tick_store.clone(),
         market_store.clone(),
         market_changes,
@@ -274,19 +519,19 @@ pub(super) fn build(
         opportunity_source: OpportunityFeedSource::new(""),
         minute_candles: Arc::default(),
         five_minute_candles: Arc::default(),
-        market_queries: ports,
+        market_queries: ports.clone(),
         tick_store,
         market_store,
         ledger,
-        control_state: persistence.clone(),
-        episode_state: persistence.clone(),
-        notification_state: persistence.clone(),
-        operator_logs: persistence,
+        control_state,
+        episode_state: ports.clone(),
+        notification_state: ports.clone(),
+        operator_logs: ports.clone(),
         notification_service,
         access_tokens,
         hedging_runtime,
         exchange_events,
-        spread_history,
+        spread_history: ports,
         ui_preferences: Arc::new(UiPreferences::load(directory, false).unwrap()),
     };
     let streams = core_market_stream::StreamRuntime::new(subscriptions, shutdown);
