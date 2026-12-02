@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::core_market_stream::{self, StreamRuntime};
+use arb_engine_core::core_events::{EventDispatcher, EventPublisher, EventSubject, Judgement};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
@@ -49,6 +50,8 @@ struct Fixture {
     registry: Arc<SubscriptionRegistry>,
     pipelines: Arc<StreamPipelines>,
     entries: Vec<PairCatalogEntry>,
+    event_dispatcher: EventDispatcher,
+    events: EventPublisher,
 }
 
 impl Fixture {
@@ -92,7 +95,15 @@ impl Fixture {
         };
         let shutdown = CancellationToken::new();
         let streams = StreamRuntime::new(registry.clone(), shutdown.child_token());
-        let app = router(reads.clone()).merge(core_market_stream::router(reads, streams.clone()));
+        let (event_dispatcher, events, event_stream) =
+            EventDispatcher::start(shutdown.clone()).unwrap();
+        let app = router(reads.clone())
+            .merge(core_market_stream::router(reads, streams.clone()))
+            .merge(crate::core_event_stream::router(
+                event_stream,
+                tokens.clone(),
+                streams.clone(),
+            ));
         let (incoming, connections) = mpsc::channel(2);
         let stop = shutdown.clone();
         let server = tokio::spawn(async move {
@@ -111,6 +122,8 @@ impl Fixture {
             registry,
             pipelines,
             entries,
+            event_dispatcher,
+            events,
         }
     }
 
@@ -121,10 +134,31 @@ impl Fixture {
             .unwrap()
     }
 
+    async fn issue_events(
+        &self,
+        alias: &str,
+        scopes: &[AccessTokenScope],
+        grants: arb_domain::AccessTokenGrant,
+    ) -> arb_engine_core::IssuedAccessToken {
+        self.tokens
+            .issue_with_grants(alias.into(), scopes.iter().copied().collect(), grants, 1)
+            .await
+            .unwrap()
+    }
+
     async fn connect(&self, token: &str) -> Result<WebSocketStream<DuplexStream>, Error> {
+        self.connect_path(token, "/api/core/v0/markets/stream")
+            .await
+    }
+
+    async fn connect_path(
+        &self,
+        token: &str,
+        path: &str,
+    ) -> Result<WebSocketStream<DuplexStream>, Error> {
         let (server, client) = tokio::io::duplex(512);
         self.incoming.send(server).await.unwrap();
-        let mut request = "ws://localhost/api/core/v0/markets/stream"
+        let mut request = format!("ws://localhost{path}")
             .into_client_request()
             .unwrap();
         request.headers_mut().insert(
@@ -151,6 +185,7 @@ impl Fixture {
         self.shutdown.cancel();
         self.server.await.unwrap();
         self.streams.join().await;
+        self.event_dispatcher.join().await;
     }
 }
 
@@ -199,6 +234,15 @@ async fn recv(socket: &mut WebSocketStream<DuplexStream>) -> Value {
         .unwrap()
         .unwrap();
     serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+
+async fn recv_event(socket: &mut WebSocketStream<DuplexStream>) -> Value {
+    loop {
+        let frame = recv(socket).await;
+        if frame["type"] != "checkpoint" {
+            return frame;
+        }
+    }
 }
 
 fn http_status(result: Result<WebSocketStream<DuplexStream>, Error>) -> u16 {
@@ -443,4 +487,187 @@ async fn benchmark_latency_slow_ws() {
         },
     )
     .await;
+}
+
+#[tokio::test]
+async fn events_authorize_exact_subjects_and_filter_replay_and_live() {
+    use arb_domain::{AccessTokenGrant, InstrumentTradingStatus};
+    let fixture = Fixture::start(Arc::default(), Arc::default(), 0).await;
+    let grants = AccessTokenGrant {
+        card_ids: ["card-a".to_owned()].into(),
+        symbol_keys: ["binance:spot:BTCUSDT".to_owned()].into(),
+    };
+    let token = fixture
+        .issue_events(
+            "event reader",
+            &[AccessTokenScope::ReadEvents, AccessTokenScope::ReadCards],
+            grants.clone(),
+        )
+        .await;
+    let symbols_only = fixture
+        .issue_events("symbol reader", &[AccessTokenScope::ReadEvents], grants)
+        .await;
+    let catalog = fixture.issue(AccessTokenScope::ReadCatalog).await;
+    let path = "/api/core/v1/events/stream?card_id=card-a&symbol=binance:spot:BTCUSDT";
+    assert_eq!(
+        http_status(fixture.connect_path(&catalog.token, path).await),
+        403
+    );
+    assert_eq!(
+        http_status(fixture.connect_path(&symbols_only.token, path).await),
+        403
+    );
+    for query in [
+        "card_id=card-b",
+        "symbol=binance:usdm_futures:BTCUSDT",
+        "symbol=BTCUSDT",
+    ] {
+        let unauthorized = format!("/api/core/v1/events/stream?{query}");
+        assert_eq!(
+            http_status(fixture.connect_path(&token.token, &unauthorized).await),
+            403
+        );
+    }
+
+    let mut live = fixture.connect_path(&token.token, path).await.unwrap();
+    let initial = recv(&mut live).await;
+    assert_eq!(initial["type"], "checkpoint");
+    fixture.events.card(
+        "card-b",
+        Judgement::StopTrade {
+            stopped: true,
+            reason_code: "hidden",
+        },
+    );
+    fixture.events.card(
+        "card-a",
+        Judgement::StopTrade {
+            stopped: true,
+            reason_code: "visible",
+        },
+    );
+    let card = recv_event(&mut live).await;
+    assert_eq!(card["subject"], json!({"card_id":"card-a"}));
+    fixture.events.publish(
+        EventSubject::Instrument {
+            symbol: "binance:spot:BTCUSDT".into(),
+        },
+        Judgement::Halted {
+            trading_status: InstrumentTradingStatus::Halted,
+        },
+    );
+    let symbol = recv_event(&mut live).await;
+    assert_eq!(symbol["type"], "instrument.halted");
+
+    fixture.events.publish(
+        EventSubject::Instrument {
+            symbol: "binance:usdm_futures:BTCUSDT".into(),
+        },
+        Judgement::Resumed {
+            trading_status: InstrumentTradingStatus::Trading,
+        },
+    );
+    let checkpoint = recv(&mut live).await;
+    assert_eq!(checkpoint["type"], "checkpoint");
+    assert_ne!(checkpoint["cursor"], symbol["cursor"]);
+    let resume = format!("{path}&cursor={}", initial["cursor"].as_str().unwrap());
+    let mut replay = fixture.connect_path(&token.token, &resume).await.unwrap();
+    assert_eq!(recv(&mut replay).await, initial);
+    assert_eq!(recv_event(&mut replay).await, card);
+    assert_eq!(recv_event(&mut replay).await, symbol);
+    assert_eq!(recv(&mut replay).await, checkpoint);
+    assert_eq!(
+        http_status(fixture.connect_path(&token.token, path).await),
+        429
+    );
+
+    fixture.tokens.revoke(&token.item.id).await.unwrap();
+    for socket in [&mut live, &mut replay] {
+        let end = timeout(LIMIT, socket.next()).await.unwrap();
+        assert!(!matches!(end, Some(Ok(Message::Text(_)))));
+    }
+    assert_eq!(
+        http_status(fixture.connect_path(&token.token, path).await),
+        401
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn events_send_resync_for_unknown_cursor() {
+    use arb_domain::AccessTokenGrant;
+    let fixture = Fixture::start(Arc::default(), Arc::default(), 0).await;
+    let token = fixture
+        .issue_events(
+            "event reader",
+            &[AccessTokenScope::ReadEvents],
+            AccessTokenGrant {
+                symbol_keys: ["binance:spot:BTCUSDT".to_owned()].into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let mut socket = fixture
+        .connect_path(
+            &token.token,
+            "/api/core/v1/events/stream?symbol=binance:spot:BTCUSDT&cursor=previous-process",
+        )
+        .await
+        .unwrap();
+    assert_eq!(recv(&mut socket).await, json!({"type":"resync_required"}));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn events_close_a_slow_writer_and_release_its_connection_slot() {
+    use arb_domain::AccessTokenGrant;
+
+    let fixture = Fixture::start(Arc::default(), Arc::default(), 0).await;
+    let token = fixture
+        .issue_events(
+            "slow reader",
+            &[AccessTokenScope::ReadEvents, AccessTokenScope::ReadCards],
+            AccessTokenGrant {
+                card_ids: ["card-a".to_owned()].into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let path = "/api/core/v1/events/stream?card_id=card-a";
+    let mut slow = fixture.connect_path(&token.token, path).await.unwrap();
+    let mut fast = fixture.connect_path(&token.token, path).await.unwrap();
+    assert_eq!(recv(&mut slow).await["type"], "checkpoint");
+    assert_eq!(recv(&mut fast).await["type"], "checkpoint");
+    assert_eq!(
+        http_status(fixture.connect_path(&token.token, path).await),
+        429
+    );
+    for _ in 0..8 {
+        fixture.events.card(
+            "card-a",
+            Judgement::StopTrade {
+                stopped: true,
+                reason_code: "fixture",
+            },
+        );
+        assert_eq!(recv(&mut fast).await["type"], "card.stop_trade.changed");
+    }
+
+    let mut replacement = timeout(LIMIT, async {
+        loop {
+            let attempt = fixture.connect_path(&token.token, path).await;
+            match attempt {
+                Ok(socket) => break socket,
+                Err(Error::Http(response)) if response.status().as_u16() == 429 => {
+                    sleep(Duration::from_millis(25)).await;
+                }
+                Err(error) => panic!("unexpected event upgrade failure: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(recv(&mut replacement).await["type"], "checkpoint");
+    drop((slow, fast, replacement));
+    fixture.finish().await;
 }

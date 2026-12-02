@@ -461,9 +461,37 @@ async fn futures_ratio_rounds_distinct_lots_and_requires_both_opening_preparatio
             .markets
             .apply(metadata_with_step(&fixture.short, Decimal::new(1, 1)))
             .await;
+        let (events, _queue) = crate::core_events::EventPublisher::full_for_test();
+        fixture
+            .worker
+            .runtime_hedgings
+            .install_event_publisher(events.clone());
+        if !reject_prepare {
+            let mut record = fixture.runtime.record.write().await;
+            record.execution.card_options.greater_price_alert = Some(Decimal::ONE);
+            fixture
+                .runtime
+                .card
+                .lock()
+                .await
+                .price_alert
+                .last_warning_at_ms = Some(0);
+        }
         fixture.publish_bbo(4000, 90, 0).await;
         fixture.evaluate().await;
         let orders = fixture.submissions();
+        assert!(events.dropped() > 0);
+        let lock = fixture
+            .worker
+            .locks
+            .try_acquire(
+                "after-event".to_owned(),
+                pair_leg_lock_key(&fixture.long),
+                pair_leg_lock_key(&fixture.short),
+            )
+            .await
+            .expect("the event queue must not hold the trading lock");
+        assert!(fixture.worker.locks.release(&lock).await);
         if reject_prepare {
             assert!(orders.is_empty());
             assert!(fixture.runtime.card.lock().await.stopped);
@@ -1965,6 +1993,14 @@ async fn risk_recovers_stopped_card_once_and_retains_old_order_facts() {
         false,
     )
     .await;
+    let shutdown = CancellationToken::new();
+    let (dispatcher, events, stream) =
+        crate::core_events::EventDispatcher::start(shutdown.clone()).unwrap();
+    fixture
+        .worker
+        .runtime_hedgings
+        .install_event_publisher(events);
+    let mut subscription = stream.subscribe(None).unwrap();
     fixture.publish_bbo(10, 10, 0).await;
     fixture.evaluate().await;
     assert_eq!(fixture.submissions().len(), 2);
@@ -2014,6 +2050,22 @@ async fn risk_recovers_stopped_card_once_and_retains_old_order_facts() {
         .await;
     assert_eq!(old.len(), 1);
     assert!(old[0].superseded && !old[0].resolved);
+    assert!(matches!(
+        next_test_event(&mut subscription).await.judgement,
+        Judgement::Risk {
+            force_reduce: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        next_test_event(&mut subscription).await.judgement,
+        Judgement::StopTrade {
+            stopped: false,
+            reason_code: "risk_recovery"
+        }
+    ));
+    shutdown.cancel();
+    dispatcher.join().await;
 }
 
 #[tokio::test]
@@ -3098,6 +3150,14 @@ async fn blocked_ab_back_leg_does_not_preempt_stop_loss() {
         false,
     )
     .await;
+    let shutdown = CancellationToken::new();
+    let (dispatcher, events, stream) =
+        crate::core_events::EventDispatcher::start(shutdown.clone()).unwrap();
+    fixture
+        .worker
+        .runtime_hedgings
+        .install_event_publisher(events);
+    let mut subscription = stream.subscribe(None).unwrap();
     fixture
         .set_positions(Decimal::new(242, 2), Decimal::new(121, 2))
         .await;
@@ -3130,4 +3190,11 @@ async fn blocked_ab_back_leg_does_not_preempt_stop_loss() {
             .iter()
             .all(|submission| submission.order.reduce_only)
     );
+    assert!(matches!(
+        next_test_event(&mut subscription).await.judgement,
+        Judgement::StopLoss { value, limit, unit: "bps", .. }
+            if value > limit && limit == Decimal::from(-1_000)
+    ));
+    shutdown.cancel();
+    dispatcher.join().await;
 }

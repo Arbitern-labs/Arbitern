@@ -13,17 +13,27 @@ use super::{
 };
 
 impl RepairCoordinator {
+    #[cfg(test)]
+    pub(super) async fn reduce_card_once(&self, record: &HedgingRecord) -> Result<RepairPass> {
+        self.reduce_card_with_judgements(record, &mut Vec::new())
+            .await
+    }
+
     /// The scanner is the sole liquidation owner. An old opening cannot block confirmed
     /// exposure; an unresolved closing on the same card/leg must not be submitted twice.
     /// A confirmed closing never blocks: the remainder comes from the card ledger.
     #[allow(clippy::too_many_lines)] // Keep per-leg fact checks, planning and submission in order.
-    pub(super) async fn reduce_card_once(&self, record: &HedgingRecord) -> Result<RepairPass> {
+    pub(super) async fn reduce_card_with_judgements(
+        &self,
+        record: &HedgingRecord,
+        judgements: &mut Vec<crate::core_events::Judgement>,
+    ) -> Result<RepairPass> {
         let h = &record.state.hedging;
         let manual = h.is_manual_close();
         if h.status != HedgingStatus::ReduceOnly {
             return Ok(RepairPass::Finish);
         }
-        if manual && self.finish_manual_close(record).await? {
+        if manual && self.finish_manual_close(record, judgements).await? {
             return Ok(RepairPass::Finish);
         }
         if manual {
@@ -200,7 +210,18 @@ impl RepairCoordinator {
                     execution: ports.execution.as_ref(),
                 })
                 .await;
-            crate::record_execution_errors(&self.runtime_hedgings, &h.id, &[(leg, &result)]).await;
+            let event_leg = if role == HedgingLegRole::Long {
+                arb_domain::EpisodeLeg::Long
+            } else {
+                arb_domain::EpisodeLeg::Short
+            };
+            judgements.extend(crate::execution_helpers::execution_failure(
+                event_leg, &result,
+            ));
+            judgements.extend(
+                crate::record_execution_errors(&self.runtime_hedgings, &h.id, &[(leg, &result)])
+                    .await,
+            );
             self.trade_logs
                 .emit_repair_result(&h.id, label, leg, &result);
             keep_lock = true;
@@ -247,7 +268,11 @@ impl RepairCoordinator {
     /// Called under this card's two-leg lock, after its normal worker has joined.
     /// In-memory flatness/dust only admits verification; fresh REST and live-order checks must
     /// confirm it before stale contract attribution or an old identity can be retired.
-    async fn finish_manual_close(&self, record: &HedgingRecord) -> Result<bool> {
+    async fn finish_manual_close(
+        &self,
+        record: &HedgingRecord,
+        judgements: &mut Vec<crate::core_events::Judgement>,
+    ) -> Result<bool> {
         let h = &record.state.hedging;
         let card = self.runtime_hedgings.card(&h.id).await;
         if card.lock().await.manual_close_reset_at.is_some() {
@@ -289,7 +314,13 @@ impl RepairCoordinator {
                 .await
                 .retain(|job| job.record.state.hedging.id != h.id);
             self.accounts.forced_closes.clear_card(&h.id).await;
-            *card.lock().await = crate::CardState::default();
+            let previous = std::mem::take(&mut *card.lock().await);
+            if previous.stopped {
+                judgements.push(crate::core_events::Judgement::StopTrade {
+                    stopped: false,
+                    reason_code: "manual_close_completed",
+                });
+            }
             self.runtime_hedgings.clear_closing_ratio(&h.id).await;
             return Ok(true);
         }

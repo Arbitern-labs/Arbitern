@@ -1,5 +1,7 @@
 # 控制檯 API 接入契約
 
+Core v1 只讀事件流見[事件流合同](./core-api-v1.md)。
+
 ## Core v0 只讀 REST
 
 所有端點使用 `/api/core/v0` 前綴及 `Authorization: Bearer <token>`。缺少有效令牌回傳 401，缺少端點所需 scope 回傳 403。

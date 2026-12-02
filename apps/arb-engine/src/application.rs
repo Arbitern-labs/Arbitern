@@ -102,6 +102,7 @@ struct RunningControlServices {
     stable_fx: RunningStableFx,
     diagnostic_journal: RunningDiagnosticJournal,
     instrument_status: InstrumentStatusRuntime,
+    event_dispatcher: arb_engine_core::core_events::EventDispatcher,
 }
 
 struct LoadedConfiguration {
@@ -306,6 +307,7 @@ impl Application {
         }
         self.control.reset_cleanup.join().await?;
         self.control.hedging.join().await;
+        self.control.event_dispatcher.join().await;
         self.control.spread_history.join().await;
         self.control.stable_fx.join().await;
         self.control.diagnostic_journal.join().await;
@@ -675,11 +677,18 @@ async fn start_control_services(
         }
     }
     let access_tokens = Arc::new(access_tokens);
+    // 在品種巡檢和策略恢復之前裝配事件隊列。全局取消通知分發器，控制面先停止流會話。
+    let (event_dispatcher, event_publisher, event_stream) =
+        arb_engine_core::core_events::EventDispatcher::start(state.shutdown.child_token())?;
+    state
+        .runtime_hedgings
+        .install_event_publisher(event_publisher.clone());
     // 订阅品种停止交易/恢复交易的巡检与提醒复用同一通知服务。
     let instrument_status = InstrumentStatusRuntime::start(
         Arc::clone(&state.market_store),
         Arc::clone(&state.runtime_hedgings),
         Arc::clone(&notification_service),
+        event_publisher,
         state.shutdown.clone(),
     );
 
@@ -730,6 +739,7 @@ async fn start_control_services(
         spread_history: state.spread_history.clone(),
         notification_service,
         access_tokens,
+        event_stream,
         exchange_events: Arc::clone(&state.exchange_events),
     };
     // 监控恢复先于交易 Worker；未完成 reset 只暂停交易，不恢复 Hedge/Repair。
@@ -818,6 +828,7 @@ async fn start_control_services(
         stable_fx,
         diagnostic_journal,
         instrument_status,
+        event_dispatcher,
     })
 }
 

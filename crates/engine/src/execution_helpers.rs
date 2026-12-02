@@ -54,10 +54,8 @@ pub async fn record_execution_errors(
     runtime: &RuntimeHedgingStore,
     id: &str,
     results: &[(&HedgingLeg, &LegExecutionResult)],
-) {
-    let Some(message) = format_execution_errors(results) else {
-        return;
-    };
+) -> Option<crate::core_events::Judgement> {
+    let message = format_execution_errors(results)?;
     let funds = results.iter().any(|(_, result)| {
         matches!(
             result,
@@ -65,13 +63,53 @@ pub async fn record_execution_errors(
                 | LegExecutionResult::SubmitFailed(OrderExecutionError::InsufficientFunds { .. })
         )
     });
-    if funds && runtime.pause_for_funds(id, message.clone()).await {
-        return;
+    if funds {
+        let (paused, changed) = runtime
+            .pause_for_funds_transition(id, message.clone())
+            .await;
+        if paused {
+            return changed.then_some(crate::core_events::Judgement::StopTrade {
+                stopped: true,
+                reason_code: "insufficient_funds",
+            });
+        }
     }
     let card = runtime.card(id).await;
     let mut card = card.lock().await;
     card.execution_error = Some(message);
-    card.stopped = true;
+    (!std::mem::replace(&mut card.stopped, true)).then_some(
+        crate::core_events::Judgement::StopTrade {
+            stopped: true,
+            reason_code: "execution_failed",
+        },
+    )
+}
+
+pub(crate) fn execution_failure(
+    leg: arb_domain::EpisodeLeg,
+    result: &LegExecutionResult,
+) -> Option<crate::core_events::Judgement> {
+    let (phase, error) = match result {
+        LegExecutionResult::PreparationFailed(error) => ("prepare", error),
+        LegExecutionResult::SubmitFailed(error) => ("submit", error),
+        _ => return None,
+    };
+    let reason_code = match error {
+        OrderExecutionError::InvalidOrder(_) => "invalid_order",
+        OrderExecutionError::UnsupportedMarket { .. } => "unsupported_market",
+        OrderExecutionError::Authentication(_) => "authentication",
+        OrderExecutionError::Transport(_) => "transport",
+        OrderExecutionError::Protocol(_) => "protocol",
+        OrderExecutionError::InsufficientFunds { .. } => "insufficient_funds",
+        OrderExecutionError::Rejected { .. } => "rejected",
+        OrderExecutionError::OrderNotFound { .. } => "order_not_found",
+        OrderExecutionError::Indeterminate { .. } => "indeterminate",
+    };
+    Some(crate::core_events::Judgement::ExecutionFailed {
+        leg,
+        phase,
+        reason_code,
+    })
 }
 
 fn format_execution_errors(results: &[(&HedgingLeg, &LegExecutionResult)]) -> Option<String> {

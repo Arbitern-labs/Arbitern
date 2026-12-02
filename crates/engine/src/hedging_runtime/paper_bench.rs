@@ -211,6 +211,7 @@ pub(super) async fn run_tick_to_trade_paper_sample<F>(
     sample: usize,
     instruments: (&str, &str),
     market: Option<&PaperMarket>,
+    events: Option<&crate::core_events::EventPublisher>,
 ) -> (Duration, Duration)
 where
     F: Future<Output = SharedRuntimeHedging>,
@@ -346,8 +347,12 @@ where
 
     let locks = Arc::new(PairLockRegistry::new());
     let shutdown = CancellationToken::new();
+    let runtime_hedgings = Arc::new(RuntimeHedgingStore::new());
+    if let Some(events) = events {
+        runtime_hedgings.install_event_publisher(events.clone());
+    }
     let worker = HedgingStrategyWorker {
-        runtime_hedgings: Arc::new(RuntimeHedgingStore::new()),
+        runtime_hedgings,
         id: hedging_id.clone(),
         runtime_state,
         ticks: Arc::clone(&ticks),

@@ -7,6 +7,7 @@ use super::{
     map_notification_delivery_error, map_notification_service_error, map_operator_state_error,
     random_resource_id, unix_timestamp_ns,
 };
+use arb_domain::AccessTokenGrant;
 
 pub(super) async fn list_notifications(
     State(state): State<ControlApiState>,
@@ -124,9 +125,10 @@ pub(super) async fn issue_access_token(
     let Json(request) = control_json(payload, "访问令牌")?;
     let issued = state
         .access_tokens
-        .issue(
+        .issue_with_grants(
             request.alias,
             request.scopes,
+            request.grants,
             unix_timestamp_ns().map_err(ApiError::internal)?,
         )
         .await
@@ -228,6 +230,8 @@ pub(super) enum NotificationTestTarget {
 pub(super) struct IssueAccessTokenRequest {
     alias: String,
     scopes: std::collections::BTreeSet<arb_domain::AccessTokenScope>,
+    #[serde(default)]
+    grants: AccessTokenGrant,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,11 +263,37 @@ mod tests {
             request.scopes,
             [AccessTokenScope::ReadCatalog, AccessTokenScope::ReadMarkets].into()
         );
+        assert!(request.grants.is_empty());
+        assert!(request.grants.card_ids.is_empty());
+        assert!(request.grants.symbol_keys.is_empty());
         for invalid in [
             json!({"alias": "agent"}),
             json!({"alias": "agent", "scopes": ["write:markets"]}),
         ] {
             assert!(from_value::<IssueAccessTokenRequest>(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn token_issuance_accepts_explicit_card_and_full_symbol_grants() {
+        let request = from_value::<IssueAccessTokenRequest>(json!({
+            "alias": "events-agent",
+            "scopes": ["read:events", "read:cards"],
+            "grants": {
+                "cardIds": ["card-a"],
+                "symbolKeys": ["binance:spot:BTCUSDT"]
+            }
+        }))
+        .unwrap();
+        let grants = request.grants;
+        assert_eq!(
+            grants.card_ids.iter().cloned().collect::<Vec<_>>(),
+            vec!["card-a".to_owned()]
+        );
+        assert_eq!(
+            grants.symbol_keys.iter().cloned().collect::<Vec<_>>(),
+            vec!["binance:spot:BTCUSDT".to_owned()]
+        );
+        assert!(grants.is_valid());
     }
 }

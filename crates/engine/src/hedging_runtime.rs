@@ -5,7 +5,7 @@
 //! 有限阶梯以原生平仓最小量选档，普通配对按市值换算共同数量，FR/SR 保留成本配对。
 //! 开仓最小量阻塞保留逐腿原因；控制面另按真实分账提示单腿敞口，不自动补单。
 //! AB 只保留本次第二腿，未知单按原回调数量及次数重调；Episode 审计不参与交易放行。
-//! prepare/place 全部返回后才批次提交日志，结束本轮释放组合锁；控制重建保留卡片状态。
+//! prepare/place 全部返回后才批次提交日志，释放组合锁后非阻塞发布判定事件；控制重建保留卡片状态。
 //! 退出或全账户维护先取消并 join Worker、查询/只减仓扫描器及阈值任务。
 //! 价格提醒使用原始比值及回归基准，不消费历史显示倍率。
 //! 两腿为不同 USD 稳定币时，信号、止损与提醒把 B 腿价格乘以内存汇率快照；缺汇率只阻止开仓。
@@ -27,7 +27,7 @@ use crate::{
     futures_ratio_amount_input, futures_ratio_close_batch, futures_ratio_open_batch,
     futures_ratio_quotes, hedging_account_scope, hedging_pair, hedging_pair_id, hedging_quote_fx,
     pair_leg_lock_key, plan_leg, position_batch_signal_with_close_tier, spread_order_batch,
-    threshold_notification_messages,
+    threshold_notification::threshold_judgements,
 };
 use anyhow::{Context, Result, anyhow};
 use arb_domain::{
@@ -52,7 +52,9 @@ use tokio_util::sync::CancellationToken;
 
 mod diagnostics;
 mod persistent_gate;
-use crate::record_execution_errors;
+use crate::{
+    core_events::Judgement, execution_helpers::execution_failure, record_execution_errors,
+};
 use diagnostics::funds_paused_diagnostic;
 pub use diagnostics::{
     HedgingExecutionDiagnostic, degraded_account_diagnostic, halted_instrument_diagnostic,
@@ -318,12 +320,19 @@ impl HedgingRuntime {
         let stored_status = record.state.hedging.status;
         if stored_status == HedgingStatus::Running {
             // 重新启用资金不足停用的卡片即恢复；其他 stopTrade 原因仍按卡片规则清除。
-            self.runtime_hedgings
-                .card(id)
-                .await
-                .lock()
-                .await
-                .resume_after_funds_pause();
+            let resumed = {
+                let card = self.runtime_hedgings.card(id).await;
+                let mut card = card.lock().await;
+                let was_stopped = card.stopped;
+                card.resume_after_funds_pause() && was_stopped
+            };
+            if resumed {
+                self.runtime_hedgings
+                    .publish_judgement(id, || Judgement::StopTrade {
+                        stopped: false,
+                        reason_code: "funds_resume",
+                    });
+            }
         }
         let runtime_state = Arc::new(RuntimeHedgingState {
             record: self.runtime_hedgings.install(record).await,
@@ -1517,6 +1526,12 @@ impl HedgingStrategyWorker {
         #[allow(clippy::large_futures)]
         let result = self.evaluate_locked(record.clone()).await;
         let _ = self.locks.release(&lock).await;
+        if self.runtime_hedgings.publishes_events() {
+            let judgements =
+                std::mem::take(&mut self.runtime_state.card.lock().await.tick_judgements);
+            self.runtime_hedgings
+                .publish_judgements(&self.id, judgements);
+        }
         // Return before alert evaluation when the 20ms FR calculation
         // throttle is active. Keep that outer gate around ratio alerts; all alert families also
         // share the pure helper's strict 10s warning interval.
@@ -1536,9 +1551,18 @@ impl HedgingStrategyWorker {
                 if observation.is_funds_shortage()
                     && let Some(diagnostic) = observation.diagnostic()
                 {
-                    self.runtime_hedgings
-                        .pause_for_funds(&self.id, diagnostic.message)
+                    let (_, changed) = self
+                        .runtime_hedgings
+                        .pause_for_funds_transition(&self.id, diagnostic.message)
                         .await;
+                    if changed {
+                        self.runtime_hedgings.publish_judgement(&self.id, || {
+                            Judgement::StopTrade {
+                                stopped: true,
+                                reason_code: "insufficient_funds",
+                            }
+                        });
+                    }
                 }
                 let mut current = self.runtime_state.observation.lock().await;
                 *current = Some(observation.after(*current));
@@ -1634,14 +1658,18 @@ impl HedgingStrategyWorker {
         drop(card);
         for event in evaluation.events {
             use crate::CardPriceAlertEvent;
-            let text = match event {
+            let text = match &event {
                 CardPriceAlertEvent::PriceChange {
                     open_change_percent,
                     close_change_percent,
+                    ..
                 } => format!("价格变化 A={open_change_percent:?}% B={close_change_percent:?}%"),
-                CardPriceAlertEvent::Greater { label } => format!("价格指标高于 {label}"),
-                CardPriceAlertEvent::Less { label } => format!("价格指标低于 {label}"),
+                CardPriceAlertEvent::Greater { label, .. } => format!("价格指标高于 {label}"),
+                CardPriceAlertEvent::Less { label, .. } => format!("价格指标低于 {label}"),
             };
+            self.runtime_hedgings.publish_judgement(&self.id, || {
+                crate::core_events::Judgement::PriceAlert(event)
+            });
             self.runtime_hedgings
                 .enqueue_notification(format!("{}: {text}", record.state.display_name))
                 .await;
@@ -1905,7 +1933,14 @@ impl HedgingStrategyWorker {
         use crate::{CardRebalanceInput, CardRebalancePair};
         {
             let mut card = self.runtime_state.card.lock().await;
-            card.stopped = false;
+            if std::mem::replace(&mut card.stopped, false)
+                && self.runtime_hedgings.publishes_events()
+            {
+                card.tick_judgements.push(Judgement::StopTrade {
+                    stopped: false,
+                    reason_code: "explicit_rebalance",
+                });
+            }
             card.execution_error = None;
             card.single_leg = false;
             card.ab_pending = None;
@@ -2172,7 +2207,40 @@ impl HedgingStrategyWorker {
         let spot_spot = [hedging.long.market_type, hedging.short.market_type]
             .into_iter()
             .all(|m| PairMarketKind::from_market_type(m) == PairMarketKind::Spot);
-        crate::card_risk_action(&context.record.execution, mmr, liq, spot_spot)
+        let risk = crate::card_risk_action(&context.record.execution, mmr, liq, spot_spot);
+        if self.runtime_hedgings.publishes_events() {
+            let mut card = self.runtime_state.card.lock().await;
+            if card.event_risk != risk {
+                card.event_risk = risk;
+                card.tick_judgements.push(Judgement::Risk {
+                    block_open: risk.0,
+                    force_reduce: risk.1,
+                    reason_code: if risk.1 {
+                        "force_reduce"
+                    } else if risk.0 {
+                        "block_open"
+                    } else {
+                        "risk_cleared"
+                    },
+                });
+            }
+        }
+        risk
+    }
+
+    async fn stage_execution_judgements<const N: usize>(
+        &self,
+        results: [(arb_domain::EpisodeLeg, &LegExecutionResult); N],
+        stopped: Option<Judgement>,
+    ) {
+        if self.runtime_hedgings.publishes_events() {
+            let events = results.map(|(leg, result)| execution_failure(leg, result));
+            if events.iter().any(Option::is_some) || stopped.is_some() {
+                let mut card = self.runtime_state.card.lock().await;
+                card.tick_judgements.extend(events.into_iter().flatten());
+                card.tick_judgements.extend(stopped);
+            }
+        }
     }
 
     async fn handle_card_pending(
@@ -2182,13 +2250,18 @@ impl HedgingStrategyWorker {
         use crate::CardPendingAction;
         let pending = self.accounts.active_strategy_orders(&self.id).await;
         let (_, force_reduce) = self.card_risk(context).await;
-        if self
-            .runtime_state
-            .card
-            .lock()
-            .await
-            .recover_for_risk(force_reduce)
-        {
+        let recovered = {
+            let mut card = self.runtime_state.card.lock().await;
+            let recovered = card.recover_for_risk(force_reduce);
+            if recovered && self.runtime_hedgings.publishes_events() {
+                card.tick_judgements.push(Judgement::StopTrade {
+                    stopped: false,
+                    reason_code: "risk_recovery",
+                });
+            }
+            recovered
+        };
+        if recovered {
             self.accounts.supersede_strategy_orders(&pending).await;
             return Ok(Some(HedgingTickObservation::BatchIdle {
                 reason: "card-risk-recovery",
@@ -2205,12 +2278,24 @@ impl HedgingStrategyWorker {
                 .max()
                 .unwrap_or(0);
             card.risk_reduction = force_reduce;
-            card.pending_action(
+            let was_stopped = card.stopped;
+            let action = card.pending_action(
                 pending.len(),
                 attempts,
                 if force_reduce { 12 } else { 2 },
                 context.now_ns,
-            )
+            );
+            if !was_stopped && card.stopped && self.runtime_hedgings.publishes_events() {
+                card.tick_judgements.push(Judgement::StopTrade {
+                    stopped: true,
+                    reason_code: if pending.len() >= 2 {
+                        "multiple_pending"
+                    } else {
+                        "attempts_exhausted"
+                    },
+                });
+            }
+            action
         };
         match action {
             CardPendingAction::Continue => Ok(None),
@@ -2223,7 +2308,15 @@ impl HedgingStrategyWorker {
                 if product_execution_policy(original.order.venue, original.order.market_type)
                     .unknown_submit_stops_instead_of_retry
                 {
-                    self.runtime_state.card.lock().await.stopped = true;
+                    let mut card = self.runtime_state.card.lock().await;
+                    if !std::mem::replace(&mut card.stopped, true)
+                        && self.runtime_hedgings.publishes_events()
+                    {
+                        card.tick_judgements.push(Judgement::StopTrade {
+                            stopped: true,
+                            reason_code: "unknown_submit_no_retry",
+                        });
+                    }
                     return Ok(Some(HedgingTickObservation::BatchIdle {
                         reason: "stock-unknown-no-resubmit",
                     }));
@@ -2317,7 +2410,10 @@ impl HedgingStrategyWorker {
                 &pending.token,
             )
             .await;
-        record_execution_errors(&self.runtime_hedgings, &self.id, &[(leg, &result)]).await;
+        let stopped =
+            record_execution_errors(&self.runtime_hedgings, &self.id, &[(leg, &result)]).await;
+        self.stage_execution_judgements([(owner.leg, &result)], stopped)
+            .await;
         self.trade_logs
             .emit_repair_result(&self.id, "retry", leg, &result);
         Ok(())
@@ -2649,7 +2745,16 @@ impl HedgingStrategyWorker {
                 card.disable_open = true;
                 if !flat && !card.stop_loss_closing {
                     card.stop_loss_closing = true;
-                    card.stop_loss_at_ms = Some(context.now_ns / 1_000_000);
+                    let triggered_at_ms = context.now_ns / 1_000_000;
+                    card.stop_loss_at_ms = Some(triggered_at_ms);
+                    if self.runtime_hedgings.publishes_events() {
+                        card.tick_judgements.push(Judgement::StopLoss {
+                            triggered_at_ms,
+                            value: close_metric,
+                            limit: record.execution.stop_loss.unwrap(),
+                            unit: if ratio_mode { "decimal" } else { "bps" },
+                        });
+                    }
                 }
             }
             if flat || record.execution.stop_loss.is_none() {
@@ -2778,10 +2883,33 @@ impl HedgingStrategyWorker {
         // Display-only: the card shows the close tier this Tick actually compared.
         self.runtime_state.card.lock().await.close_ladder = close_ladder;
         // 跨稳定币卡片没有可信汇率时只阻止开仓；平仓仍用最后已知汇率判断。
-        if matches!(signal, PositionBatchSignal::Open { .. }) && !context.fx.allows_opening() {
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "stable-fx-unavailable",
-            });
+        if matches!(signal, PositionBatchSignal::Open { .. }) {
+            let blocked = !context.fx.allows_opening();
+            if self.runtime_hedgings.publishes_events() {
+                let mut card = self.runtime_state.card.lock().await;
+                if std::mem::replace(&mut card.event_fx_blocked, blocked) != blocked {
+                    let base = context.short_metadata.quote_asset.clone();
+                    let quote = context.long_metadata.quote_asset.clone();
+                    card.tick_judgements.push(if blocked {
+                        Judgement::FxBlocked {
+                            base,
+                            quote,
+                            reason_code: "stable_fx_unavailable",
+                        }
+                    } else {
+                        Judgement::FxCleared {
+                            base,
+                            quote,
+                            reason_code: "stable_fx_available",
+                        }
+                    });
+                }
+            }
+            if blocked {
+                return Ok(HedgingTickObservation::BatchIdle {
+                    reason: "stable-fx-unavailable",
+                });
+            }
         }
         let signal = match signal {
             PositionBatchSignal::Open { .. }
@@ -3425,13 +3553,21 @@ impl HedgingStrategyWorker {
             )
             .await;
         let hedging = &context.record.state.hedging;
-        record_execution_errors(
+        let stopped = record_execution_errors(
             &self.runtime_hedgings,
             &hedging.id,
             &[
                 (&hedging.long, &report.first),
                 (&hedging.short, &report.second),
             ],
+        )
+        .await;
+        self.stage_execution_judgements(
+            [
+                (arb_domain::EpisodeLeg::Long, &report.first),
+                (arb_domain::EpisodeLeg::Short, &report.second),
+            ],
+            stopped,
         )
         .await;
         // FR records both limiter calls even when its value-ratio plan selects one leg.
@@ -4209,7 +4345,7 @@ impl ThresholdMonitor {
                 .await;
             let long_risk = leg_account_risk(&self.accounts, &hedging.long).await;
             let short_risk = leg_account_risk(&self.accounts, &hedging.short).await;
-            let messages = threshold_notification_messages(
+            let judgements = threshold_judgements(
                 &thresholds,
                 FormulaRuntimeInput {
                     now_ns,
@@ -4236,10 +4372,13 @@ impl ThresholdMonitor {
                         short_risk,
                     ),
                 },
-                &notification_leg_label(&hedging.long),
-                &notification_leg_label(&hedging.short),
             );
-            for message in messages {
+            let long_label = notification_leg_label(&hedging.long);
+            let short_label = notification_leg_label(&hedging.short);
+            for judgement in judgements {
+                self.runtime_hedgings
+                    .publish_judgement(&hedging.id, || judgement.event());
+                let message = judgement.message(&long_label, &short_label);
                 if let Err(error) = self.notifications.send(message).await {
                     tracing::warn!(target: "arb_engine::hedging_runtime", hedging = %hedging.id, %error, "threshold notification failed");
                 }
@@ -4805,7 +4944,11 @@ mod tests {
         }
     }
 
-    async fn persisted_paper_sample(state: &TestState, sample: usize) -> (Duration, Duration) {
+    async fn persisted_paper_sample(
+        state: &TestState,
+        sample: usize,
+        events: &crate::core_events::EventPublisher,
+    ) -> (Duration, Duration) {
         let durations = run_tick_to_trade_paper_sample(
             |record| async move {
                 let id = record.state.hedging.id.clone();
@@ -4815,6 +4958,7 @@ mod tests {
             sample,
             ("BTC-USDT-SWAP", "BTCUSDT"),
             None,
+            Some(events),
         )
         .await;
         state
@@ -4850,17 +4994,22 @@ mod tests {
         const MEASURED_SAMPLES: usize = 100;
 
         let state = test_state();
+        let shutdown = CancellationToken::new();
+        let (dispatcher, events, _stream) =
+            crate::core_events::EventDispatcher::start(shutdown.clone()).unwrap();
         for sample in 0..WARMUP_SAMPLES {
-            persisted_paper_sample(&state, sample).await;
+            persisted_paper_sample(&state, sample, &events).await;
         }
         let mut first_leg = Vec::with_capacity(MEASURED_SAMPLES);
         let mut both_legs = Vec::with_capacity(MEASURED_SAMPLES);
         for sample in WARMUP_SAMPLES..WARMUP_SAMPLES + MEASURED_SAMPLES {
-            let (first, both) = persisted_paper_sample(&state, sample).await;
+            let (first, both) = persisted_paper_sample(&state, sample, &events).await;
             first_leg.push(first.as_nanos());
             both_legs.push(both.as_nanos());
         }
 
+        shutdown.cancel();
+        dispatcher.join().await;
         let first = latency_summary(&mut first_leg);
         let both = latency_summary(&mut both_legs);
         println!(
@@ -5040,10 +5189,25 @@ mod tests {
         );
     }
 
+    async fn next_test_event(
+        subscription: &mut crate::core_events::EventSubscription,
+    ) -> Arc<crate::core_events::CoreEvent> {
+        tokio::time::timeout(Duration::from_secs(2), subscription.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn cross_stable_card_without_fx_blocks_opening() {
         let (worker, runtime_state, _state, long, short) =
             spread_cycle_fixture(Decimal::from(30_u32)).await;
+        let shutdown = CancellationToken::new();
+        let (dispatcher, events, stream) =
+            crate::core_events::EventDispatcher::start(shutdown.clone()).unwrap();
+        worker.runtime_hedgings.install_event_publisher(events);
+        let mut subscription = stream.subscribe(None).unwrap();
         register_paper_pair(&worker.execution, &long, &short).await;
         usdc_short_leg(&worker, &long, &short).await;
         Box::pin(worker.evaluate_tick(&mut None, &mut TickLogState::default()))
@@ -5055,6 +5219,30 @@ mod tests {
                 reason: "stable-fx-unavailable"
             })
         ));
+        let first = next_test_event(&mut subscription).await;
+        assert!(
+            matches!(&first.judgement, Judgement::FxBlocked { base, quote, .. } if base == "USDC" && quote == "USDT")
+        );
+        usdc_short_leg(&worker, &long, &short).await;
+        Box::pin(worker.evaluate_tick(&mut None, &mut TickLogState::default()))
+            .await
+            .unwrap();
+
+        assert!(
+            worker
+                .fx
+                .observe("USDC", &[Decimal::ONE; 2], unix_timestamp_ns().unwrap())
+                .is_some()
+        );
+        usdc_short_leg(&worker, &long, &short).await;
+        Box::pin(worker.evaluate_tick(&mut None, &mut TickLogState::default()))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&next_test_event(&mut subscription).await.judgement, Judgement::FxCleared { base, quote, .. } if base == "USDC" && quote == "USDT")
+        );
+        shutdown.cancel();
+        dispatcher.join().await;
     }
 
     #[tokio::test]

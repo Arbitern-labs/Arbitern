@@ -4,7 +4,9 @@
 //! 同一验证入口也接收启动时注入的只读部署身份，其摘要只驻留内存。持久撤销后通知流式消费者。
 //! 文件读取、HTTP 鉴权、会话和数据库实现由调用者负责。
 
-use arb_domain::{ACCESS_TOKEN_PREFIX, AccessTokenRecord, AccessTokenScope, AccessTokenView};
+use arb_domain::{
+    ACCESS_TOKEN_PREFIX, AccessTokenGrant, AccessTokenRecord, AccessTokenScope, AccessTokenView,
+};
 use arb_ports::{AccessTokenStatePort, OperatorStateError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
@@ -65,6 +67,7 @@ impl AccessTokenService {
             id: DEPLOYMENT_ID.into(),
             alias: "opportunities".into(),
             scopes: [AccessTokenScope::ReadMarkets, AccessTokenScope::ReadCatalog].into(),
+            grants: AccessTokenGrant::default(),
             token_hash: hash_token(token),
             created_at_ns: 0,
             last_used_at_ns: None,
@@ -83,6 +86,27 @@ impl AccessTokenService {
         scopes: BTreeSet<AccessTokenScope>,
         created_at_ns: i64,
     ) -> Result<IssuedAccessToken, AccessTokenServiceError> {
+        self.issue_with_grants(alias, scopes, AccessTokenGrant::default(), created_at_ns)
+            .await
+    }
+
+    /// Issues a token with explicit per-identity card and symbol grants.
+    ///
+    /// The original [`Self::issue`] entry point remains the compatibility path for callers that
+    /// only need the coarse catalog/market scopes.  Grant values are persisted with the identity,
+    /// never inferred from a global card or symbol list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid metadata, grants, an empty scope set, entropy failure or
+    /// storage conflict.
+    pub async fn issue_with_grants(
+        &self,
+        alias: String,
+        scopes: BTreeSet<AccessTokenScope>,
+        grants: AccessTokenGrant,
+        created_at_ns: i64,
+    ) -> Result<IssuedAccessToken, AccessTokenServiceError> {
         if created_at_ns < 0 || alias.is_empty() {
             return Err(AccessTokenServiceError::InvalidRequest(
                 "access token alias and timestamp are required".into(),
@@ -91,6 +115,11 @@ impl AccessTokenService {
         if scopes.is_empty() {
             return Err(AccessTokenServiceError::InvalidRequest(
                 "at least one access token scope is required".into(),
+            ));
+        }
+        if !grants.is_valid() {
+            return Err(AccessTokenServiceError::InvalidRequest(
+                "access token grants are invalid".into(),
             ));
         }
         let mut secret = [0_u8; 32];
@@ -102,6 +131,7 @@ impl AccessTokenService {
             id: URL_SAFE_NO_PAD.encode(identity),
             alias,
             scopes,
+            grants,
             token_hash: hash_token(&token),
             created_at_ns,
             last_used_at_ns: None,
@@ -338,6 +368,7 @@ mod tests {
         let identity = service.verify(&token, 1).await.unwrap().unwrap();
         let scopes = [AccessTokenScope::ReadMarkets, AccessTokenScope::ReadCatalog];
         assert_eq!(identity.scopes, scopes.into());
+        assert!(identity.grants.is_empty());
         for scope in scopes {
             assert!(service.has_active_scope(&identity.id, scope).await.unwrap());
         }
@@ -376,6 +407,30 @@ mod tests {
         service.revoke(id).await.unwrap();
         assert_eq!(revocations.try_recv().unwrap(), *id);
         assert!(!service.has_active_scope(id, scope).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn grants_are_identity_scoped_and_require_the_matching_scope() {
+        let service = AccessTokenService::new(Arc::new(State::default()));
+        let issued = service
+            .issue_with_grants(
+                "events-agent".into(),
+                [AccessTokenScope::ReadEvents, AccessTokenScope::ReadCards].into(),
+                AccessTokenGrant {
+                    card_ids: ["card-1".into()].into(),
+                    symbol_keys: ["binance:spot:BTCUSDT".into()].into(),
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        let identity = service.verify(&issued.token, 2).await.unwrap().unwrap();
+        assert!(identity.grants.allows_card("card-1"));
+        assert!(!identity.grants.allows_card("card-2"));
+        assert!(identity.grants.allows_symbol("binance:spot:BTCUSDT"));
+        assert!(!identity.grants.allows_symbol("BTCUSDT"));
+        service.revoke(&identity.id).await.unwrap();
+        assert!(service.verify(&issued.token, 3).await.unwrap().is_none());
     }
 
     #[tokio::test]

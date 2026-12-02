@@ -1,11 +1,12 @@
 //! 订阅品种的交易状态巡检、日志与通知。
 //!
 //! 后台任务每分钟读取 `MarketStore` 中当前订阅品种的规范化交易状态（由各 Adapter 从交易所原始
-//! 状态映射），只在品种新进入“已停止交易”或恢复交易时记一条日志，并经通知服务发送一条消息；
+//! 状态映射），只在品种新进入“已停止交易”或恢复交易时发布事件、记一条日志，并经通知服务发送一条消息；
 //! 以后接入的消息渠道直接复用这条路径。全局取消后退出，由 Application join。
 //! 本模块不下单、不改策略状态，也不进入行情或 Tick 热路径：信号下单拦截由 Hedging Tick 前置检查
 //! 负责，卡片提示由控制 API 直接读取 `MarketStore` 生成。
 
+use crate::core_events::{EventSubject, Judgement};
 use crate::{MarketStore, NotificationService, RuntimeHedgingStore};
 use arb_domain::{HedgingLeg, InstrumentMetadata, InstrumentTradingStatus, ReferenceData};
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -28,6 +29,7 @@ impl InstrumentStatusRuntime {
         markets: Arc<MarketStore>,
         hedgings: Arc<RuntimeHedgingStore>,
         notifications: Arc<NotificationService>,
+        events: crate::core_events::EventPublisher,
         shutdown: CancellationToken,
     ) -> Self {
         Self {
@@ -40,14 +42,19 @@ impl InstrumentStatusRuntime {
                     for (pair, metadata) in &current {
                         if !halted.contains_key(pair) {
                             let strategies = strategy_names(&records, metadata);
-                            report(&notifications, halted_message(metadata, &strategies)).await;
+                            report(
+                                &notifications,
+                                &events,
+                                halted_message(metadata, &strategies),
+                            )
+                            .await;
                         }
                     }
                     for pair in halted.keys() {
                         if let Some(metadata) = markets.instrument(pair).await
                             && !current.contains_key(pair)
                         {
-                            report(&notifications, resumed_message(&metadata)).await;
+                            report(&notifications, &events, resumed_message(&metadata)).await;
                         }
                     }
                     halted = current
@@ -148,12 +155,31 @@ fn resumed_message(metadata: &InstrumentMetadata) -> StatusReport {
     }
 }
 
-async fn report(notifications: &NotificationService, report: StatusReport) {
+async fn report(
+    notifications: &NotificationService,
+    events: &crate::core_events::EventPublisher,
+    report: StatusReport,
+) {
     let StatusReport {
         halted,
         metadata,
         lines,
     } = report;
+    let trading_status = metadata.trading_status;
+    events.publish(
+        EventSubject::Instrument {
+            symbol: arb_domain::market_pair(
+                metadata.venue,
+                metadata.market_type,
+                &metadata.instrument,
+            ),
+        },
+        if halted {
+            Judgement::Halted { trading_status }
+        } else {
+            Judgement::Resumed { trading_status }
+        },
+    );
     if halted {
         tracing::warn!(target: LOG_TARGET,
             event = "instrument.halted",
