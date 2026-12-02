@@ -35,16 +35,17 @@ API Key 加密保存在你自己的服务器上，不会离开它。
 
 ## 快速开始
 
-**1 · 运行。** 使用 Docker：
+**1 · 运行。** 在装有 Docker 的全新机器上运行已发布的镜像：
 
 ```sh
-git clone https://github.com/Arbitern-labs/Arbitern.git && cd Arbitern
-docker compose up -d --build
+mkdir arbitern && cd arbitern
+curl -fsSLO https://github.com/Arbitern-labs/Arbitern/releases/latest/download/docker-compose.yml
+docker compose up -d
 ```
 
-<sub>控制台只发布在 `127.0.0.1:8787`。生产环境请设置 `ARBITERN_CONTROL_MASTER_KEY` 和 `ARBITERN_AUTH_MASTER_KEY`（32 字节 Base64）；不设置时会在数据目录旁生成密钥文件。需要从其他机器访问时，请放在带认证的隧道或反向代理后面。详见 [Docker 部署](docs/deployment.md) 与 [安全](docs/security.md)。</sub>
+<sub>用 `ARBITERN_VERSION=1.2.0 docker compose up -d` 固定版本。若要从源码构建，克隆仓库后运行 `docker compose up -d --build`。控制台只发布在 `127.0.0.1:8888`。生产环境请设置 `ARBITERN_CONTROL_MASTER_KEY` 和 `ARBITERN_AUTH_MASTER_KEY`（32 字节 Base64）；不设置时会在数据目录旁生成密钥文件。需要从其他机器访问时，请放在带认证的隧道或反向代理后面。详见 [Docker 部署](docs/deployment.md) 与 [安全](docs/security.md)。</sub>
 
-**2 · 添加账户。** 打开 `http://127.0.0.1:8787`，进入**设置**，选择交易所并粘贴 API Key。Arbitern 会识别这个账户能交易哪些产品。
+**2 · 添加账户。** 打开 `http://127.0.0.1:8888`，进入**设置**，选择交易所并粘贴 API Key。Arbitern 会识别这个账户能交易哪些产品。
 
 **3 · 添加价差。** 按 <kbd>N</kbd>，选好两条腿，设置阈值和数量，然后启用。
 

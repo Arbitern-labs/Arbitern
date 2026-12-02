@@ -1,0 +1,13 @@
+# Runs a released image on a fresh machine. See docs/deployment.md#全新機器部署.
+services:
+  arbitern:
+    image: ghcr.io/arbitern-labs/arbitern:${ARBITERN_VERSION:-latest}
+    restart: unless-stopped
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:8888:8787"
+    volumes:
+      - arbitern-data:/data
+
+volumes:
+  arbitern-data:

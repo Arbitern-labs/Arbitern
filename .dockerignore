@@ -37,3 +37,4 @@ plugins/notifications/*
 **/*.md
 **/.claude
 **/.impeccable
+deploy

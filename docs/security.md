@@ -85,7 +85,7 @@ cargo audit
 - 依賴版本有 [Cargo.lock](/Cargo.lock)，但沒有記錄審計頻率和責任人。
 - 連接端點寫在源碼中，未來若直接替換爲私有代理地址，可能意外提交內部 URL。
 - 控制檯會輸出完整公共行情和協議錯誤；已裝配簽名支線只輸出脫敏 endpoint 錯誤。下單 Adapter 當前不主動記錄私有響應，但未來裝配時仍需集中日誌過濾與審計策略。
-- Docker 默認只通過 `127.0.0.1:8787` 提供 origin HTTP；Cloudflare Access/Tunnel 終止瀏覽器側 HTTPS 並校驗訪問身份。應用默認不再追加驗證，只有綁定 TOTP 後才校驗 HttpOnly Session 和 CSRF。不能把 origin 端口直接暴露到公網，否則會繞過唯一必需的 Cloudflare 身份准入。
+- Docker 默認只通過宿主機 `127.0.0.1:8888`（容器內 8787）提供 origin HTTP；Cloudflare Access/Tunnel 終止瀏覽器側 HTTPS 並校驗訪問身份。應用默認不再追加驗證，只有綁定 TOTP 後才校驗 HttpOnly Session 和 CSRF。不能把 origin 端口直接暴露到公網，否則會繞過唯一必需的 Cloudflare 身份准入。
 - arbitern 20 個產品級賬戶/執行/history 運行時已有確定性協議、裝配和恢復測試，但尚無覆蓋所有交易所的持續真實賬戶集成測試與統一跨產品限頻協調；脫敏 fixture 與單元簽名向量不能替代測試網和故障注入驗證。Coin-M/inverse 當前沒有生產 Adapter。
 - [Playground](/apps/playground) 能獨立發起網絡請求，當前沒有出站域名策略。
 

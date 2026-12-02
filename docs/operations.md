@@ -30,7 +30,7 @@ v0.1.94 修復清理中的 Binance Stock `REST snapshot has no positive last pri
 
 ## 當前狀態
 
-倉庫支持單鏡像、單容器的 Docker Compose 部署，默認將控制檯綁定到宿主機 `127.0.0.1:8787`；源碼開發仍可使用本機 systemd 服務。Docker 方案、可選 TOTP 綁定和數據卷邊界見 [Docker 部署說明](./deployment.md)。應用自身不提供 TLS 或校驗 Cloudflare Access JWT，生產流量必須經啓用 Access Token 校驗的 Cloudflare Tunnel 轉發，不能直接公開 origin 端口。
+倉庫支持單鏡像、單容器的 Docker Compose 部署，默認將控制檯綁定到宿主機 `127.0.0.1:8888`（容器內 8787）；源碼開發仍可使用本機 systemd 服務。Docker 方案、可選 TOTP 綁定和數據卷邊界見 [Docker 部署說明](./deployment.md)。應用自身不提供 TLS 或校驗 Cloudflare Access JWT，生產流量必須經啓用 Access Token 校驗的 Cloudflare Tunnel 轉發，不能直接公開 origin 端口。
 
 `arb-engine` 可保存純監控和 arbitern Formula Strategy/Metric/Threshold/Hedging 資源：普通/FR/SR Hedging 由兩腿行情 Watch 驅動並取得精確組合鎖，按當前信號和卡片 pending/AB 狀態規劃；每腿獨立 prepare/place。333ms 掃描器僅查詢原單或執行顯式只減倉，不補普通批次殘量。獨立 Threshold Monitor 每 5 秒評估 `notify` 並通過 Lark、Bark、Telegram 投遞。Cloudflare Access 是控制面的默認身份邊界；同進程 HTTP 層的 TOTP 可以跳過，綁定後纔要求短期 Session 和 CSRF，這些狀態不進入交易 Engine。默認控制面綁定本機 loopback，Docker 僅在認證功能開啓時監聽容器端口；`arbitern_` 訪問令牌資源仍已裝配。添加賬戶時先通過 arbitern 八個邏輯 Venue 的 `create()` 等價 Adapter 發現交易所 UID、身份模式和產品集合，再按 arbitern 錢包拓撲逐錢包執行 5 秒權益探測；單錢包失敗只讓創建響應顯示 `null`，不會阻止保存。成功後憑據進入 schema v3 本地加密庫並註冊 `AccountRuntimeManager`；20 個產品級私有 REST 快照、私有流/輪詢、prepare/place/query/cancel/history 由保存後的運行時執行，單產品失敗保留賬戶並顯示具體狀態。所有 Venue 暫不接入幣本位。每筆 AccountMirror Fill 先進入全局實時 Fill Hub，Order/Fill/Funding 再寫本地 SQLite 並投影和終局對賬 Episode。資金劃轉仍不會啓動。
 

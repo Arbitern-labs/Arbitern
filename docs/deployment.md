@@ -29,15 +29,27 @@ Rust builder 使用與倉庫工具鏈相同的 1.99.1。Rust 輸入僅複製 `Ca
 
 同長度內容修改、舊時間戳回退、源碼刪除和 target 保留的小型校驗通過；獨立 Docker 上下文實驗確認根目錄及嵌套 `node_modules/target` 均被排除。`docker build --check .` 仍對既有布爾開關 `ARBITERN_AUTH_REQUIRED=true` 報 `SecretsUsedInArgOrEnv`，未發現真實祕密；僅在驗證命令中跳過該規則後其餘檢查通過，Dockerfile 未全局禁用檢查。本次未觸發 Dokploy 部署或替換運行服務。後續緩存驗收應同時檢查重複構建的 `CACHED`、純 UI 修改跳過 Rust、重新 checkout 後僅重編譯受影響模塊，不能只比較總耗時。
 
-默認 Compose 只把容器端口綁定到宿主機 loopback：
+默認 Compose 只把容器端口綁定到宿主機 loopback（容器內仍監聽 8787）：
 
 ```text
-http://127.0.0.1:8787
+http://127.0.0.1:8888
 ```
 
 這是隻供 Cloudflare Tunnel 在本機回源的 HTTP 端口，不提供 TLS。生產域名必須先配置 Cloudflare Access 應用與 Allow Policy，並讓 Tunnel 在回源前驗證 Access Token；直接公開此端口既會傳輸明文 Session/控制請求，也會繞過 Cloudflare 身份准入。
 
-## 啓動
+## 全新機器部署
+
+每個 `v<版本>` 標籤由 GitHub Actions 構建 `linux/amd64` 鏡像並推送到 `ghcr.io/arbitern-labs/arbitern:<標籤>` 與 `:latest`，同時在 GitHub Release 附上 [deploy/docker-compose.yml](../deploy/docker-compose.yml)。全新機器只需安裝 Docker Engine 與 Compose 插件，不需要源碼或構建工具：
+
+```bash
+mkdir arbitern && cd arbitern
+curl -fsSLO https://github.com/Arbitern-labs/Arbitern/releases/latest/download/docker-compose.yml
+docker compose up -d
+```
+
+控制檯發佈在宿主機 `127.0.0.1:8888`，數據保存在卷 `arbitern-data`。用 `ARBITERN_VERSION=1.2.0 docker compose up -d` 固定版本；升級時先備份數據卷，再 `docker compose pull && docker compose up -d`。從其他機器訪問須經 SSH 隧道（`ssh -L 8888:127.0.0.1:8888 <主機>`）或帶身份校驗的隧道/反向代理，見[端口邊界](#端口邊界)。
+
+## 從源碼啓動
 
 在倉庫根目錄執行：
 
@@ -127,14 +139,14 @@ ARBITERN_AUTH_MASTER_KEY
 
 ```yaml
 ports:
-  - "127.0.0.1:8787:8787"
+  - "127.0.0.1:8888:8787"
 ```
 
 不要將其改爲局域網或公網綁定。Cloudflare Tunnel 在同一宿主機時保持：
 
 ```yaml
 ports:
-  - "127.0.0.1:8787:8787"
+  - "127.0.0.1:8888:8787"
 ```
 
 界面語言：全新部署第一次打開控制檯時選擇中文或 English，選擇保存在數據卷的 `control/ui-preferences.json`，之後 Dokploy 自動更新、重建鏡像都會沿用；也可以在部署時設置 `ARBITERN_LANGUAGE=en` 跳過選擇。已有賬戶的舊部署升級後默認保持中文，可在「設置 → 導出與關於」切換。

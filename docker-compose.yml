@@ -6,7 +6,7 @@ services:
     image: arbitern-bot:local
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8888:8787"
     volumes:
       - arbitern-data:/data
     environment:
