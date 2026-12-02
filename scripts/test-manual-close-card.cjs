@@ -23,6 +23,16 @@ async function run() {
     assert.equal(closeDisplayLeg([zero, bPosition]).base, "CL");
     assert.equal(closeDisplayLeg([{ quantity: 1, base: "XAU" }, bPosition]).base, "XAU");
 
+    const leg = (marker, base, quantity, notional) => ({
+      marker, base, quantity, notional, market: "binance-futures", pair: `${base}USDT`, short: `BN ${base}`,
+      premiumIndex: null, fundingRate: null, fundingHours: null, nextSettle: null, fundingApplicable: false, liqDistance: null,
+    });
+    const legs = [leg("A", "XAU", 0, 0), leg("B", "CL", 0.08, 8)];
+    const side = ({ market, pair, base, quantity, notional }, direction) => ({
+      leg: { market, pair },
+      pair: { base, quote: "USDT" },
+      position: { quantity, notional, direction },
+    });
     const record = {
       name: "XAU–CL",
       hedging: {
@@ -31,24 +41,23 @@ async function run() {
       },
       execution: { disable_open: false },
       latest_episode: null,
+      long: side(legs[0], "buy"),
+      short: side(legs[1], "sell"),
     };
-    const leg = (marker, base, quantity, notional) => ({
-      marker, base, quantity, notional, market: "binance-futures", pair: `${base}USDT`, short: `BN ${base}`,
-      premiumIndex: null, fundingRate: null, fundingHours: null, nextSettle: null, fundingApplicable: false, liqDistance: null,
-    });
     const view = {
       id: record.hedging.id, name: record.name, status: "disabled", closing: true, ratio: false,
       openBps: null, closeBps: null, midBps: null, entryBps: null, exitBps: null, liveExitBps: null, ratioText: null, exitNote: null,
-      hasPosition: true, quote: "USDT", legs: [leg("A", "XAU", 0, 0), leg("B", "CL", 0.08, 8)],
+      hasPosition: true, quote: "USDT", legs,
       roundProfit: null, liqDistance: null, maxNotional: null, minOrder: null, maxOrder: null,
       diagnostic: "人工清仓等待本腿可执行数量，其他腿继续处理。", stale: false,
       state: { tone: "mute", text: "已暂停 · 平仓中" }, entryHit: false, exitHit: false,
     };
-    const markup = reactServer.renderToStaticMarkup(react.createElement(StrategyCard, {
-      record, view, selected: false, dense: false, busy: false,
+    const renderCard = () => reactServer.renderToStaticMarkup(react.createElement(StrategyCard, {
+      record, view, selected: false, dense: false, busy: false, dragging: false, mark: "",
       actions: { onSelect() {}, onMenu() {}, onToggle() {}, onOneClick() {} },
-      drag: { onDragStart() {}, onDragOver() {}, onDrop() {}, onDragEnd() {}, mark: "", dragging: false },
+      dnd: { start() {}, over() {}, drop() {}, end() {} },
     }));
+    const markup = renderCard();
     assert.match(markup, /清仓<small>0\.08 CL<\/small>/);
     assert.doesNotMatch(markup, /清仓<small>0 XAU<\/small>/);
     assert.match(markup, />0 XAU<\/span>/);
@@ -57,12 +66,7 @@ async function run() {
     global.document = { cookie: "", documentElement: { lang: "" } };
     const { activateLanguage } = await server.ssrLoadModule("/src/i18n/index.ts");
     await activateLanguage("en");
-    const englishMarkup = reactServer.renderToStaticMarkup(react.createElement(StrategyCard, {
-      record, view, selected: false, dense: false, busy: false,
-      actions: { onSelect() {}, onMenu() {}, onToggle() {}, onOneClick() {} },
-      drag: { onDragStart() {}, onDragOver() {}, onDrop() {}, onDragEnd() {}, mark: "", dragging: false },
-    }));
-    assert.match(englishMarkup, /Close<small>0\.08 CL<\/small>/);
+    assert.match(renderCard(), /Close<small>0\.08 CL<\/small>/);
     await activateLanguage("zh-CN");
 
     let request;
