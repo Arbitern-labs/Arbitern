@@ -7,75 +7,183 @@
   <title>通知投遞</title>
   <style>
     :root {
-      color-scheme: light dark;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: #f4f6f8;
-      color: #16202a;
+      color-scheme: dark;
+      --bg: #101418;
+      --panel: #181e24;
+      --raised: #202830;
+      --line: rgba(255, 255, 255, .1);
+      --line-strong: rgba(255, 255, 255, .18);
+      --ink: #edf2f6;
+      --muted: #a8b4be;
+      --faint: #788692;
+      --accent: #68a9ed;
+      --accent-bg: rgba(104, 169, 237, .14);
+      --good: #50c998;
+      --good-bg: rgba(80, 201, 152, .14);
+      --warn: #f0bb57;
+      --warn-bg: rgba(240, 187, 87, .14);
+      --bad: #f2767e;
+      --bad-bg: rgba(242, 118, 126, .14);
     }
-    body { margin: 0; padding: 24px; }
-    main { width: min(920px, 100%); margin: 0 auto; }
-    header { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
-    h1 { font-size: 1.5rem; margin: 0; }
-    h2 { font-size: 1rem; margin: 0; }
-    button { border: 1px solid #8b9aa8; border-radius: 6px; background: transparent; color: inherit; padding: 6px 10px; cursor: pointer; }
-    button:disabled { cursor: wait; opacity: .55; }
-    .muted, .empty { color: #526272; }
-    .card { background: #fff; border: 1px solid #d6dee5; border-radius: 10px; padding: 18px; margin-top: 18px; }
-    .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
-    .metric { border: 1px solid #d6dee5; border-radius: 8px; padding: 12px; }
-    .metric strong { display: block; font-size: 1.4rem; margin-top: 4px; }
-    .pill { display: inline-block; border-radius: 999px; padding: 3px 9px; font-size: .85rem; background: #e8edf1; }
-    .pill.ok { background: #d8f3e8; color: #176b4c; }
-    .pill.warn { background: #fff0c9; color: #785511; }
-    .pill.error { background: #ffe0e4; color: #8d1f2b; }
-    table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #d6dee5; border-radius: 8px; overflow: hidden; }
-    th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid #d6dee5; }
-    th { background: #edf2f5; font-weight: 600; }
-    tr:last-child td { border-bottom: 0; }
-    .notice { margin: 18px 0 0; }
-    @media (max-width: 560px) {
-      body { padding: 14px; }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #eef1f4;
+      --panel: #fff;
+      --raised: #f5f7f9;
+      --line: rgba(20, 28, 36, .11);
+      --line-strong: rgba(20, 28, 36, .2);
+      --ink: #17212a;
+      --muted: #586976;
+      --faint: #81909c;
+      --accent: #2675c5;
+      --accent-bg: rgba(38, 117, 197, .1);
+      --good: #15875e;
+      --good-bg: rgba(21, 135, 94, .1);
+      --warn: #9c6c08;
+      --warn-bg: rgba(156, 108, 8, .11);
+      --bad: #c13e48;
+      --bad-bg: rgba(193, 62, 72, .1);
+    }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    button { color: inherit; font: inherit; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .app { width: min(1040px, 100%); margin: 0 auto; padding: 20px 18px 32px; }
+    .top { display: flex; align-items: flex-start; gap: 16px; }
+    .title { min-width: 0; flex: 1; }
+    h1 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: -.01em; }
+    h2 { margin: 0; font-size: 13px; font-weight: 650; }
+    .subtle { margin: 6px 0 0; color: var(--muted); }
+    .top button { flex: 0 0 auto; }
+    .btn {
+      padding: 6px 11px;
+      border: 1px solid var(--line-strong);
+      border-radius: 7px;
+      background: var(--raised);
+      cursor: pointer;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn:disabled { cursor: wait; opacity: .55; }
+    .notice { min-height: 20px; margin: 14px 0 0; color: var(--muted); }
+    .notice.error { color: var(--bad); }
+    .notice.ok { color: var(--good); }
+    .notice.warn { color: var(--warn); }
+    .configuration {
+      margin: 12px 0 0;
+      padding: 9px 11px;
+      border: 1px solid color-mix(in srgb, var(--bad) 55%, transparent);
+      border-radius: 8px;
+      background: var(--bad-bg);
+      color: var(--bad);
+    }
+    .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+    .metric, .section { border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+    .metric { padding: 12px 14px; }
+    .metric-label { display: block; color: var(--muted); font-size: 12px; }
+    .metric-value { display: block; margin-top: 2px; font-size: 21px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .section { margin-top: 12px; overflow: hidden; }
+    .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 13px 14px 9px; }
+    .section-head p { margin: 0; color: var(--muted); font-size: 12px; }
+    .empty { margin: 0; padding: 8px 14px 16px; color: var(--muted); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 690px; }
+    th, td { padding: 10px 12px; border-top: 1px solid var(--line); text-align: left; vertical-align: middle; }
+    th { background: var(--raised); color: var(--muted); font-size: 11px; font-weight: 650; white-space: nowrap; }
+    td { font-variant-numeric: tabular-nums; }
+    td:first-child { font-weight: 600; }
+    .secondary { color: var(--muted); font-size: 12px; }
+    .count { white-space: nowrap; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      max-width: 220px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--raised);
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pill.ok { background: var(--good-bg); color: var(--good); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn); }
+    .pill.error { background: var(--bad-bg); color: var(--bad); }
+    .row-action { white-space: nowrap; }
+    .test-state { display: block; max-width: 180px; margin-top: 4px; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+    .test-state.ok { color: var(--good); }
+    .test-state.error { color: var(--bad); }
+    .gap-list { margin: 0; padding: 0 14px 14px; list-style: none; }
+    .gap-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+    .gap-list li:first-child { border-top: 0; }
+    .gap-time { color: var(--warn); font-variant-numeric: tabular-nums; }
+    .gap-cursor { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
+    .help { margin: 13px 2px 0; color: var(--muted); font-size: 12px; }
+    @media (max-width: 600px) {
+      .app { padding: 16px 12px 26px; }
+      .summary { gap: 7px; }
+      .metric { padding: 10px; }
+      .metric-value { font-size: 18px; }
+      th, td { padding: 9px 8px; }
+    }
+    @media (max-width: 390px) {
       .summary { grid-template-columns: 1fr; }
-      th, td { padding: 9px 7px; font-size: .9rem; }
-    }
-    @media (prefers-color-scheme: dark) {
-      :root { background: #11161b; color: #e8eef3; }
-      .card, table { background: #1b232b; border-color: #34424f; }
-      th { background: #202b34; }
-      .muted, .empty { color: #aebbc6; }
-      .pill.ok { background: #153f31; color: #9be3c4; }
-      .pill.warn { background: #4d3b16; color: #f1cf81; }
-      .pill.error { background: #4d2026; color: #ffb3bb; }
+      .top { gap: 10px; }
+      .top .btn { padding: 5px 8px; }
     }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <div>
+  <main class="app">
+    <header class="top">
+      <div class="title">
         <h1>通知投遞</h1>
-        <p class="muted">Core 事件流與投遞器狀態</p>
+        <p class="subtle">查看已授權事件串流與渠道狀態</p>
       </div>
-      <button id="refresh" type="button">重新整理</button>
+      <button class="btn" id="refresh" type="button">重新整理</button>
     </header>
-    <p id="notice" class="notice" role="status" aria-live="polite">正在讀取…</p>
-    <section class="card" aria-labelledby="overview-title">
-      <h2 id="overview-title">總覽</h2>
-      <div class="summary">
-        <div class="metric"><span class="muted">模式</span><strong id="mode">—</strong></div>
-        <div class="metric"><span class="muted">串流</span><strong id="stream-count">—</strong></div>
-        <div class="metric"><span class="muted">缺口</span><strong id="gap-count">—</strong></div>
+
+    <p id="notice" class="notice" role="status" aria-live="polite">正在連接工作臺…</p>
+    <p id="configuration" class="configuration" role="alert" hidden>通知插件設定格式無效，請到插件設置修正。</p>
+
+    <section class="summary" aria-label="通知摘要">
+      <div class="metric"><span class="metric-label">渠道</span><strong id="channel-count" class="metric-value">—</strong></div>
+      <div class="metric"><span class="metric-label">缺口</span><strong id="gap-count" class="metric-value">—</strong></div>
+      <div class="metric"><span class="metric-label">需注意</span><strong id="attention-count" class="metric-value">—</strong></div>
+    </section>
+
+    <section class="section" aria-labelledby="channels-title">
+      <div class="section-head">
+        <h2 id="channels-title">通知渠道</h2>
+        <p id="updated">尚未更新</p>
+      </div>
+      <p id="empty" class="empty">尚未取得渠道資料</p>
+      <div id="channels-wrap" class="table-wrap" hidden>
+        <table>
+          <thead>
+            <tr><th scope="col">名稱</th><th scope="col">類型</th><th scope="col">狀態</th><th scope="col">卡片</th><th scope="col">品種</th><th scope="col">操作</th></tr>
+          </thead>
+          <tbody id="channels"></tbody>
+        </table>
       </div>
     </section>
-    <section class="card" aria-labelledby="streams-title">
-      <h2 id="streams-title">事件串流</h2>
-      <p id="empty" class="empty">尚無串流資料</p>
-      <table id="streams" hidden>
-        <thead><tr><th scope="col">授權主體數</th><th scope="col">狀態</th><th scope="col">缺口</th></tr></thead>
-        <tbody></tbody>
-      </table>
+
+    <section id="gaps-section" class="section" aria-labelledby="gaps-title" hidden>
+      <div class="section-head">
+        <h2 id="gaps-title">事件缺口</h2>
+        <p>Core 事件可能需要重新同步</p>
+      </div>
+      <ul id="gaps" class="gap-list"></ul>
     </section>
+
+    <p class="help">渠道配置請到「系統設定 → 插件 → 通知」的授權與設置中修改。面板只提供測試投遞。</p>
   </main>
-  <script defer src="/panel.js"></script>
+  <script type="module" src="./panel.js"></script>
 </body>
 </html>

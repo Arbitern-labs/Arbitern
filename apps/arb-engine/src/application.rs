@@ -6,7 +6,7 @@
 //! 2. 创建共享 Store、账户库，按交易所账户身份从 `SQLite` 恢复目录、订单归属及未决原单；仍不启动网络任务。
 //! 3. 把启动配置提交给订阅 Registry，只启动有 owner 的行情 Adapter，再启动独立币对目录刷新。
 //! 4. 启动账户 Supervisor、Episode、可选固定监控、动态配置和 watched scope 等 Engine 运行时。
-//! 5. 装配通知和访问令牌服务（含可选部署身份），启动品种巡检和监控投影，随后恢复交易 Worker、历史与诊断，最後綁定控制 API 與插件 Core loopback，才啓動已獲批准的插件子進程。
+//! 5. 装配访问令牌服务（含可选部署身份），启动品种巡检和监控投影，随后恢复交易 Worker、历史与诊断，最後綁定控制 API 與插件 Core loopback，才啓動已獲批准的插件子進程。
 //! 6. 进入长期运行，等待预热/状态更新、`Ctrl-C` 或显式清理完成；退出时按依赖反向取消并 join，日志最后停。
 //! 7. 仅显式全账户清理成功时，在全部写入者退出后清库并 exec 当前程序；普通停机不清库。
 //!
@@ -29,23 +29,20 @@ use crate::{
     trading_reset_cleanup::TradingResetCleanup,
 };
 use adapter_gate::CrossExRouteTable;
-use adapter_notification::NotificationHttpAdapter;
 use adapter_sqlite::{SqlitePersistenceAdapter, SqliteSpreadHistoryAdapter};
 use anyhow::{Context, Result};
 use arb_control_api::{
-    ControlApiDependencies, RunningControlApi, control_bind_address, restore_control_monitoring,
-    start_control_api,
+    ControlApiDependencies, RunningControlApi, restore_control_monitoring, start_control_api,
 };
 use arb_engine_core::hedging_runtime::HedgingRuntime;
 use arb_engine_core::{
     AccessTokenService, AccountMirror, AccountRuntimeManager, AccountRuntimeSystem,
     CardFundingRuntime, EpisodeProjector, EpisodeReconciler, EpisodeRuntime, EpisodeSettler,
     ExchangeEventHub, InstrumentStatusRuntime, LedgerService, MarketChangeHub, MarketIngestor,
-    MarketStore, NotificationService, PairCatalogStore, RoundStop, RunningDerivedMarketRouting,
-    RunningPairCatalog, RunningStableFx, RunningWatchedScope, RuntimeHedgingStore,
-    SpreadHistoryRuntime, StableFxStore, SubscriptionRegistry, TickStore,
-    start_derived_market_routing, start_pair_catalog_refresh, start_stable_fx_refresh,
-    start_watched_scope_reconciliation,
+    MarketStore, PairCatalogStore, RoundStop, RunningDerivedMarketRouting, RunningPairCatalog,
+    RunningStableFx, RunningWatchedScope, RuntimeHedgingStore, SpreadHistoryRuntime, StableFxStore,
+    SubscriptionRegistry, TickStore, start_derived_market_routing, start_pair_catalog_refresh,
+    start_stable_fx_refresh, start_watched_scope_reconciliation,
 };
 use arb_ports::{
     AccountRepositoryPort, account_repository::AccountView, trading_reset::ResetRestart,
@@ -61,10 +58,6 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
-use url::Url;
-
-const PUBLIC_URL_ENV: &str = "ARBITERN_PUBLIC_URL";
-
 pub(crate) struct Application {
     trading_reset: Arc<TradingReset>,
     restart: Arc<ProcessRestart>,
@@ -651,7 +644,7 @@ async fn start_domain_services(
     })
 }
 
-/// 阶段五：最后启动依赖前述状态的控制面、通知和 Episode 历史协调。
+/// 阶段五：最后启动依赖前述状态的控制面、事件和 Episode 历史协调。
 #[allow(clippy::too_many_lines)] // Keep restore, worker startup and HTTP binding in lifecycle order.
 async fn start_control_services(
     state: &BootstrapState,
@@ -659,17 +652,6 @@ async fn start_control_services(
     runtime: &mut RuntimeServices,
     config: &LoadedConfiguration,
 ) -> Result<RunningControlServices> {
-    // 通知服务属于控制面依赖，只有前述业务状态已就绪后才创建。
-    let configured_public_url = configured_public_url()?;
-    let notification_public_url = configured_public_url.clone().unwrap_or_else(|| {
-        fallback_public_url(control_bind_address().expect("validated control address"))
-    });
-    let notification_delivery =
-        Arc::new(NotificationHttpAdapter::new(Some(notification_public_url))?);
-    let notification_service = Arc::new(NotificationService::new(
-        state.persistence.clone(),
-        notification_delivery,
-    ));
     let access_tokens = Arc::new(crate::deployment_identities::load(
         AccessTokenService::new(state.persistence.clone()),
         std::env::var_os("ARBITERN_DEPLOYMENT_BEARER_FILE")
@@ -679,17 +661,16 @@ async fn start_control_services(
             .as_deref()
             .map(Path::new),
     )?);
-    // 在品種巡檢和策略恢復之前裝配事件隊列。全局取消通知分發器，控制面先停止流會話。
+    // 在品種巡檢和策略恢復之前裝配事件隊列。全局取消事件分發器，控制面先停止流會話。
     let (event_dispatcher, event_publisher, event_stream) =
         arb_engine_core::core_events::EventDispatcher::start(state.shutdown.child_token())?;
     state
         .runtime_hedgings
         .install_event_publisher(event_publisher.clone());
-    // 订阅品种停止交易/恢复交易的巡检与提醒复用同一通知服务。
+    // 订阅品种停止交易/恢复交易的巡检通过 Core 事件流提供给插件。
     let instrument_status = InstrumentStatusRuntime::start(
         Arc::clone(&state.market_store),
         Arc::clone(&state.runtime_hedgings),
-        Arc::clone(&notification_service),
         event_publisher,
         state.shutdown.clone(),
     );
@@ -733,10 +714,8 @@ async fn start_control_services(
         ledger: LedgerService::new(state.persistence.clone()),
         control_state: state.persistence.clone(),
         episode_state: state.persistence.clone(),
-        notification_state: state.persistence.clone(),
         operator_logs: state.persistence.clone(),
         spread_history: state.spread_history.clone(),
-        notification_service,
         access_tokens,
         event_stream,
         exchange_events: Arc::clone(&state.exchange_events),
@@ -776,7 +755,6 @@ async fn start_control_services(
         Arc::clone(&dependencies.subscriptions),
         Arc::clone(&runtime.account_mirror),
         Arc::clone(&dependencies.account_execution),
-        Arc::clone(&dependencies.notification_service),
         Arc::clone(&state.exchange_events),
         Arc::clone(&state.runtime_hedgings),
         fx,
@@ -963,29 +941,6 @@ fn config_paths() -> (PathBuf, PathBuf) {
         .next()
         .map_or_else(|| PathBuf::from("configs/strategy.json"), PathBuf::from);
     (market_config_path, strategy_config_path)
-}
-
-fn configured_public_url() -> Result<Option<String>> {
-    let Some(value) = env::var_os(PUBLIC_URL_ENV) else {
-        return Ok(None);
-    };
-    let value = value
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("{PUBLIC_URL_ENV} must contain valid UTF-8"))?;
-    let mut url = Url::parse(&value).with_context(|| format!("{PUBLIC_URL_ENV} is not a URL"))?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err(anyhow::anyhow!(
-            "{PUBLIC_URL_ENV} must be an absolute http(s) URL"
-        ));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(anyhow::anyhow!(
-            "{PUBLIC_URL_ENV} must not contain credentials"
-        ));
-    }
-    url.set_query(None);
-    url.set_fragment(None);
-    Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
 }
 
 fn fallback_public_url(address: SocketAddr) -> String {

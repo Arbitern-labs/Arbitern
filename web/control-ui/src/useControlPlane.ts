@@ -18,7 +18,6 @@ const EMPTY_SETTINGS: SettingsSummary = {
   strategies: 0,
   statistics: 0,
   accounts: 0,
-  notifications: 0,
   tokens: 0,
 };
 

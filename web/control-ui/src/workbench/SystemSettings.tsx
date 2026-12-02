@@ -1,20 +1,23 @@
-//! 设置页“系统”分组的各子页面（原型没有，按设置页原型的 sItem / sGrp 风格设计）：全局风控、两步验证、通知、
-//! 访问令牌、价差历史、导出与关于（含初始化）、公式资源和插件包管理。每页自己读写对应的控制接口，校验与渠道配置沿用原有的单一实现
-//! （App 的全局风控字段与校验、OperatorResources 的通知渠道配置）。不负责交易所账户（在设置页其他标签）与单个价差的规则。
+//! 设置页“系统”分组的各子页面：全局风控、两步验证、浏览器通知、访问令牌、价差历史、导出与关于（含初始化）、公式资源和插件包管理。
+//! 每页自己读写对应的控制接口；不负责交易所账户（在设置页其他标签）与单个价差的规则。
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
-  clearSpreadHistory, confirmSetup, createNotification, deleteNotification, disableTotp, getCardGlobalSettings, issueAccessToken,
-  listAccessTokens, listNotifications, loadSetupStatus, renameAccessToken, revokeAccessToken, setupConsole, testNotification,
-  saveUiLanguage, startFactoryReset, getTradingReset, updateCardGlobalSettings, updateNotification, type SetupStatus, type TotpEnrollment,
+  clearSpreadHistory, confirmSetup, disableTotp, getCardGlobalSettings, issueAccessToken,
+  listAccessTokens, loadSetupStatus, renameAccessToken, revokeAccessToken, setupConsole,
+  saveUiLanguage, startFactoryReset, getTradingReset, updateCardGlobalSettings, type SetupStatus, type TotpEnrollment,
   listRecords,
 } from "../api/control-api";
-import type { AccessTokenScope, AccessTokenView, CardGlobalRiskSettings, ControlBootstrap, NotificationChannel, NotificationView } from "../api/contracts";
+import type { AccessTokenScope, AccessTokenView, CardGlobalRiskSettings, ControlBootstrap } from "../api/contracts";
 import {
   CARD_GLOBAL_RISK_FIELDS, DEFAULT_CARD_GLOBAL_SETTINGS, exportControlSnapshot, normalizeCardGlobalSettings, validDecimalInput,
 } from "../App";
 import { FormulaResourcePanel, type FormulaResourceKind } from "../FormulaResources";
-import { BARK_LEVELS, BARK_SOUNDS, BROWSER_PERMISSION_LABELS, CHANNEL_LABELS, formatMilliseconds, notificationConfig } from "../OperatorResources";
-import { browserNotificationPermission, requestBrowserNotificationPermission } from "../buyFillNotifications";
+import { formatMilliseconds } from "../OperatorResources";
+import {
+  browserNotificationPermission,
+  requestBrowserNotificationPermission,
+  type BrowserNotificationPermissionState,
+} from "../buyFillNotifications";
 import { isAbort, message } from "../hedgingModel";
 import { ConfirmDialog, type ConfirmRequest } from "./Chrome";
 import { copyText } from "./clipboard";
@@ -24,9 +27,9 @@ import { clearHistoryCache } from "../spreadHistoryCache";
 import { AccessTokenScopeList, AccessTokenScopeSelector } from "../accessTokenScopes";
 import { PluginPackages } from "./PluginPackages";
 
-export type SystemPage = "risk" | "totp" | "notify" | "tokens" | "history" | "about" | "formula" | "plugins";
+export type SystemPage = "risk" | "totp" | "browser" | "tokens" | "history" | "about" | "formula" | "plugins";
 export const SYSTEM_PAGES: Array<[SystemPage, string]> = [
-  ["risk", t("全局风控")], ["totp", t("两步验证")], ["notify", t("通知")], ["tokens", t("访问令牌")], ["history", t("价差历史")], ["about", t("导出与关于")], ["formula", t("公式资源")], ["plugins", t("插件")],
+  ["risk", t("全局风控")], ["totp", t("两步验证")], ["browser", t("浏览器通知")], ["tokens", t("访问令牌")], ["history", t("价差历史")], ["about", t("导出与关于")], ["formula", t("公式资源")], ["plugins", t("插件")],
 ];
 
 type Ask = (r: ConfirmRequest) => void;
@@ -47,7 +50,7 @@ export function SystemSettings({ page, theme, snapshot }: { page: SystemPage; th
     <div className="sys">
       {page === "risk" ? <GlobalRisk />
         : page === "totp" ? <TwoStep ask={setConfirm} />
-        : page === "notify" ? <Notifications ask={setConfirm} />
+        : page === "browser" ? <BrowserNotifications />
         : page === "tokens" ? <Tokens ask={setConfirm} />
         : page === "history" ? <History ask={setConfirm} />
         : page === "about" ? <About snapshot={snapshot} ask={setConfirm} />
@@ -56,6 +59,67 @@ export function SystemSettings({ page, theme, snapshot }: { page: SystemPage; th
       {confirm ? <ConfirmDialog theme={theme} request={confirm} onClose={() => setConfirm(null)} /> : null}
     </div>
   );
+}
+
+/* ---------- 浏览器通知：买入成交的前台提示、效果音与后台系统通知 ---------- */
+const BROWSER_PERMISSION_LABELS: Record<BrowserNotificationPermissionState, string> = {
+  default: t("未授权"),
+  granted: t("已授权"),
+  denied: t("已拒绝"),
+  unsupported: t("不支持"),
+  insecure: t("需要安全连接"),
+};
+
+function BrowserNotifications() {
+  const [permission, setPermission] = useState<BrowserNotificationPermissionState>(browserNotificationPermission);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const refresh = () => setPermission(browserNotificationPermission());
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+
+  const requestPermission = () => {
+    setBusy(true);
+    setNotice(null);
+    void requestBrowserNotificationPermission()
+      .then((nextPermission) => {
+        setPermission(nextPermission);
+        if (nextPermission === "granted") {
+          setNotice(t("浏览器通知已开启。页面在后台时，买入成交会显示系统通知。"));
+        } else if (nextPermission === "denied") {
+          setNotice(t("浏览器已拒绝通知。请在当前网站的浏览器权限设置中重新开启。"));
+        }
+      })
+      .catch(() => {
+        setPermission(browserNotificationPermission());
+        setNotice(t("浏览器通知权限申请失败，请检查当前网站的权限设置。"));
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const buttonLabel = permission === "default"
+    ? busy ? t("正在申请…") : t("申请浏览器通知权限")
+    : permission === "granted"
+      ? t("浏览器通知已授权")
+      : permission === "denied"
+        ? t("浏览器通知已拒绝")
+        : t("当前环境无法申请通知");
+
+  return <>
+    <Head title={t("浏览器通知")} desc={t("前台页面会在右下角提示买入成交并播放效果音；授权后，页面在后台时还会显示系统通知。")} />
+    <Note s={notice ? { text: notice, bad: permission === "denied" } : null} />
+    <SGrp title={t("浏览器通知")}>
+      <SItem label={t("系统通知")} desc={t("前台页面会在右下角提示买入成交并播放效果音；授权后，页面在后台时还会显示系统通知。")}>
+        <span className={`pill ${permission === "granted" ? "ok" : permission === "denied" ? "warn" : ""}`} style={{ margin: 0 }}>
+          {BROWSER_PERMISSION_LABELS[permission]}
+        </span>
+        {permission === "default" ? <button type="button" className="btn sm" disabled={busy} onClick={requestPermission}>{buttonLabel}</button> : null}
+      </SItem>
+    </SGrp>
+  </>;
 }
 
 /* ---------- 全局风控：覆盖所有策略卡的门槛，底部撤销 / 保存 ---------- */
@@ -157,108 +221,6 @@ function TwoStep({ ask }: { ask: Ask }) {
       </SGrp></form>
     ) : null}
   </>;
-}
-
-/* ---------- 通知：浏览器通知权限 + 外部通知渠道（列表、编辑、添加、测试） ---------- */
-function Notifications({ ask }: { ask: Ask }) {
-  const [items, setItems] = useState<NotificationView[] | null>(null);
-  const [editId, setEditId] = useState<string | null>(null);
-  const [channel, setChannel] = useState<NotificationChannel>("lark");
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<Status>(null);
-  const [perm, setPerm] = useState(browserNotificationPermission);
-  useEffect(() => {
-    const controller = new AbortController();
-    void listNotifications(controller.signal).then(setItems).catch((r: unknown) => { if (!isAbort(r)) setNote({ text: message(r, t("通知渠道读取失败")), bad: true }); });
-    const refresh = () => setPerm(browserNotificationPermission());
-    window.addEventListener("focus", refresh);
-    return () => { controller.abort(); window.removeEventListener("focus", refresh); };
-  }, []);
-  const run = async (work: () => Promise<void>, ok?: string) => {
-    setBusy(true); setNote(null);
-    try { await work(); if (ok) setNote({ text: ok, bad: false }); } catch (r: unknown) { setNote({ text: message(r, t("通知操作失败")), bad: true }); } finally { setBusy(false); }
-  };
-  const reload = async () => setItems(await listNotifications());
-  const edit = items?.find((x) => x.id === editId) ?? null;
-  const submitNew = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = e.currentTarget, data = new FormData(form);
-    void run(async () => {
-      await createNotification({ alias: String(data.get("alias") ?? ""), cooldown: Number(data.get("cooldown") ?? 0) * 1000, config: notificationConfig(data, channel) });
-      await reload(); form.reset();
-    }, t("通知渠道已保存；凭据不会再显示"));
-  };
-  return <>
-    <Head title={t("通知")} desc={t("阈值消息会发到所有启用的渠道；每个渠道按“渠道 + 完整消息”各自冷却，某个渠道发送失败不影响策略。")} />
-    <Note s={note} />
-    <SGrp title={t("浏览器通知")}>
-      <SItem label={t("系统通知")} desc={t("页面在前台时右下角提示买入成交并播放提示音；授权后，页面在后台时也会弹出系统通知")}>
-        <span className={`pill ${perm === "granted" ? "ok" : perm === "denied" ? "warn" : ""}`} style={{ margin: 0 }}>{BROWSER_PERMISSION_LABELS[perm]}</span>
-        {perm === "default" ? <button type="button" className="btn sm" onClick={() => void requestBrowserNotificationPermission().then(setPerm).catch(() => setPerm(browserNotificationPermission()))}>{t("申请权限")}</button> : null}
-      </SItem>
-    </SGrp>
-    <SGrp title={t("通知渠道")} side={<small>{items?.length ?? 0}  {t("个")}</small>}>
-      {items == null ? <div className="sys-empty">{t("正在读取…")}</div> : !items.length ? <div className="sys-empty">{t("还没有通知渠道，在下面添加")}</div> : (
-        <table className="g"><thead><tr><th>{t("名称")}</th><th>{t("渠道")}</th><th className="r">{t("冷却")}</th><th>{t("状态")}</th><th className="r" /></tr></thead>
-          <tbody>{items.map((x) => (
-            <tr key={x.id} className={x.id === editId ? "selrow" : ""}>
-              <td>{x.alias}</td><td>{CHANNEL_LABELS[x.channel]}</td><td className="r num">{x.cooldown / 1000}  {t("秒")}</td>
-              <td><Tgl on={!x.disabled} onLabel={t("启用")} offLabel={t("已停用")} disabled={busy}
-                onChange={(v) => void run(async () => { await updateNotification(x.id, { alias: x.alias, cooldown: x.cooldown, disabled: !v }); await reload(); })} /></td>
-              <td className="r"><span className="sys-acts">
-                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void run(() => testNotification({ target: { kind: "saved", id: x.id } }), t("测试通知已发送，请到对应渠道确认"))}>{t("测试")}</button>
-                <button type="button" className="btn ghost sm" onClick={() => setEditId(x.id === editId ? null : x.id)}>{x.id === editId ? t("收起") : t("编辑")}</button>
-                <button type="button" className="btn ghost sm danger" disabled={busy} onClick={() => ask({
-                  title: t("删除通知渠道？"), ok: t("删除"), danger: true, body: t("删除“{0}”后不再向它发送通知。", [x.alias]),
-                  onOk: () => void run(async () => { await deleteNotification(x.id); if (editId === x.id) setEditId(null); await reload(); }),
-                })}>{t("删除")}</button></span></td>
-            </tr>))}</tbody></table>)}
-    </SGrp>
-    {edit ? <EditNotification key={edit.id} item={edit} busy={busy} onSave={(req) => void run(async () => { await updateNotification(edit.id, req); await reload(); setEditId(null); }, t("通知设置已更新"))} /> : null}
-    <form onSubmit={submitNew} autoComplete="off">
-      <SGrp title={t("添加通知渠道")} side={<small>{t("保存前可以先发一条测试")}</small>}>
-        <SItem label={t("名称")} desc={t("例如 值班群")}><div className="inp txt"><input name="alias" required spellCheck={false} /></div></SItem>
-        <SItem label={t("渠道")}><div className="seg">{(Object.keys(CHANNEL_LABELS) as NotificationChannel[]).map((c) => (
-          <button key={c} type="button" className={c === channel ? "on" : ""} onClick={() => setChannel(c)}>{CHANNEL_LABELS[c]}</button>))}</div></SItem>
-        {channel === "lark" ? <SItem label={t("Webhook 地址")} desc={t("飞书群机器人的 Webhook，https 开头")}><div className="inp txt"><input name="webhookUrl" type="url" pattern="https://.*" required spellCheck={false} /></div></SItem> : null}
-        {channel === "bark" ? <>
-          <SItem label={t("推送地址")} desc={t("Bark App 里显示的推送 URL")}><div className="inp txt"><input name="pushUrl" type="url" required spellCheck={false} /></div></SItem>
-          <SItem label={t("级别")}><select className="sys-sel" name="level" defaultValue="timeSensitive">{BARK_LEVELS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}</select></SItem>
-          <SItem label={t("声音")}><select className="sys-sel" name="sound" defaultValue="minuet">{BARK_SOUNDS.map((s) => <option key={s} value={s}>{s}</option>)}</select></SItem>
-          <SItem label={t("音量")} desc="0–10"><div className="inp"><input name="volume" type="number" min="0" max="10" step="1" defaultValue="5" required /><span className="u" /></div></SItem>
-          <SItem label={t("持续响铃")}><label className="check" style={{ margin: 0 }}><input name="call" type="checkbox" />{t("响铃直到查看")}</label></SItem>
-        </> : null}
-        {channel === "telegram" ? <>
-          <SItem label="Bot Token"><div className="inp txt"><input name="botToken" type="password" autoComplete="new-password" required spellCheck={false} /></div></SItem>
-          <SItem label="Chat ID" desc={t("-100… 或 @channel")}><div className="inp txt"><input name="chatId" required spellCheck={false} /></div></SItem>
-          <SItem label={t("静默发送")}><label className="check" style={{ margin: 0 }}><input name="disableNotification" type="checkbox" />{t("不响铃")}</label></SItem>
-        </> : null}
-        <SItem label={t("冷却时间")} desc={t("同一条消息在这段时间内只发一次")}><div className="inp"><input name="cooldown" type="number" min="0" step="1" defaultValue="60" required /><span className="u">{t("秒")}</span></div></SItem>
-        <SItem label="">
-          <button type="button" className="btn sm" disabled={busy} onClick={(e) => {
-            const form = e.currentTarget.form!;
-            if (!form.reportValidity()) return;
-            void run(() => testNotification({ target: { kind: "config", config: notificationConfig(new FormData(form), channel) } }), t("测试通知已发送，请到对应渠道确认"));
-          }}>{t("发送测试")}</button>
-          <button type="submit" className="btn primary sm" disabled={busy}>{busy ? t("正在处理…") : t("保存")}</button>
-        </SItem>
-      </SGrp>
-    </form>
-  </>;
-}
-
-/** 已保存渠道的凭据不回传，所以只能改名称、冷却与停用。 */
-function EditNotification({ item, busy, onSave }: { item: NotificationView; busy: boolean; onSave: (r: { alias: string; cooldown: number; disabled: boolean }) => void }) {
-  const [alias, setAlias] = useState(item.alias);
-  const [cooldown, setCooldown] = useState(String(item.cooldown / 1000));
-  return (
-    <SGrp title={t("编辑：{0}", [item.alias])} side={<small>{t("渠道凭据已加密保存，不会回传，这里不能修改")}</small>}>
-      <SItem label={t("名称")}><TextInp value={alias} onChange={setAlias} /></SItem>
-      <SItem label={t("冷却时间")}><div className="inp"><input type="number" min="0" step="1" value={cooldown} onChange={(e) => setCooldown(e.target.value)} /><span className="u">{t("秒")}</span></div></SItem>
-      <SItem label=""><button type="button" className="btn primary sm" disabled={busy || !alias.trim() || !(Number(cooldown) >= 0)}
-        onClick={() => onSave({ alias: alias.trim(), cooldown: Math.round(Number(cooldown) * 1000), disabled: item.disabled })}>{t("保存")}</button></SItem>
-    </SGrp>
-  );
 }
 
 /* ---------- 访问令牌：给自动化（AI Agent）用的凭据，明文只在签发时显示一次 ---------- */

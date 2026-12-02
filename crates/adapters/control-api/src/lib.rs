@@ -2,7 +2,7 @@
 //!
 //! 本模块把 JSON/Query/Path 解码成应用请求，将领域状态映射为稳定 DTO，并统一处理
 //! 错误响应、bootstrap 快照、revisioned WebSocket 增量和执行 API 网络探测。账户、监控、
-//! Hedging、币名映射、通知、日志与 Episode 操作全部通过服务或 Port 完成；这里不直接访问 `SQLite`
+//! Hedging、币名映射、日志与 Episode 操作全部通过服务或 Port 完成；这里不直接访问 `SQLite`
 //! 表、不解析交易所协议，也不向浏览器暴露内部 `watch`、Store 锁、凭据或 Adapter 私有载荷。
 
 mod auth;
@@ -17,24 +17,23 @@ use arb_domain::{
     FormulaVariable, Hedging, HedgingCursor, HedgingExecutionSettings, HedgingLeg,
     HedgingNotionalExecutionSettings, HedgingQuery as DomainHedgingQuery, HedgingRecord,
     HedgingStatus, HedgingUpdate, HistoricalRateType, LedgerFact, LedgerFactKind,
-    MAX_FORMULA_PARAMS, MarketType, MetricDefinition, MetricDimension, Notification,
-    NotificationConfig, NotificationUpdate, NotificationView, NumericFormula, OperatorLogCursor,
-    OperatorLogLevel, OperatorLogPage, OperatorLogQuery, OperatorLogRecord, PairCatalogEntry,
-    PairDefinition, PairDefinitionKind, PositionSide, ReferenceData, SPREAD_HISTORY_RETENTION_NS,
-    SPREAD_THRESHOLD_POSITION_STRATEGY_ID, SpreadBboSnapshot, SpreadDirection, SpreadHistoryLeg,
-    SpreadHistoryOrientation, SpreadHistoryQuery, SpreadHistorySource, SpreadKeyPointReason,
-    StoredHedging, StrategyDefinition, StrategyQuery as DomainStrategyQuery, StrategySource,
-    ThresholdDefinition, TickType, TradeFill, Venue, builtin_metrics, builtin_strategies,
-    builtin_thresholds,
+    MAX_FORMULA_PARAMS, MarketType, MetricDefinition, MetricDimension, NumericFormula,
+    OperatorLogCursor, OperatorLogLevel, OperatorLogPage, OperatorLogQuery, OperatorLogRecord,
+    PairCatalogEntry, PairDefinition, PairDefinitionKind, PositionSide, ReferenceData,
+    SPREAD_HISTORY_RETENTION_NS, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, SpreadBboSnapshot,
+    SpreadDirection, SpreadHistoryLeg, SpreadHistoryOrientation, SpreadHistoryQuery,
+    SpreadHistorySource, SpreadKeyPointReason, StoredHedging, StrategyDefinition,
+    StrategyQuery as DomainStrategyQuery, StrategySource, ThresholdDefinition, TickType, TradeFill,
+    Venue, builtin_metrics, builtin_strategies, builtin_thresholds,
 };
 use arb_engine_core::hedging_runtime::HedgingRuntime;
 use arb_engine_core::{
     AccessTokenService, AccessTokenServiceError, AccountExecutionRegistry, AccountMirror,
     AccountRuntimeManager, AccountRuntimeSummary, AccountRuntimeView, ExchangeEventHub,
     FormulaLegInput, FormulaMetricValue, FormulaMetrics, FormulaRuntimeInput, LedgerService,
-    MarketChangeHub, MarketKey, MarketStore, NotificationService, NotificationServiceError,
-    OpportunityFormulas, PairCatalogStore, PairStrategyState, PairTradeDirection, TickStore,
-    arbitern_evaluation_error, build_formula_context,
+    MarketChangeHub, MarketKey, MarketStore, OpportunityFormulas, PairCatalogStore,
+    PairStrategyState, PairTradeDirection, TickStore, arbitern_evaluation_error,
+    build_formula_context,
 };
 use arb_engine_core::{
     account_discovery::{SUPPORTED_ACCOUNT_ROUTES, VenueLookup, supported_account_route},
@@ -49,9 +48,8 @@ use arb_ports::venue_module::AccountWalletEquityKind;
 use arb_ports::{
     AccountDataError, AccountPipelineFactory, AccountRepositoryPort, AuthFailure, AuthPort,
     AuthenticatedSession, ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort,
-    LoginSession, NotificationDeliveryError, NotificationStatePort, OperatorLogStatePort,
-    OperatorStateError, PersistedLedgerEvent, SpreadHistoryError, SpreadHistoryPort,
-    SubscriptionCoordinator,
+    LoginSession, OperatorLogStatePort, OperatorStateError, PersistedLedgerEvent,
+    SpreadHistoryError, SpreadHistoryPort, SubscriptionCoordinator,
     account_repository::{AccountSecrets, AccountVerificationStatus, AccountView, NewAccount},
 };
 use async_trait::async_trait;
@@ -130,15 +128,13 @@ use strategy_api::{
     restore_strategy, restore_threshold, update_metric, update_strategy_resource, update_threshold,
 };
 
-#[path = "control_api_notifications.rs"]
-mod notifications_api;
+#[path = "control_api_access_tokens.rs"]
+mod access_tokens_api;
 #[cfg(test)]
-use notifications_api::*;
+use access_tokens_api::*;
 #[cfg(not(test))]
-use notifications_api::{
-    create_notification, delete_notification, issue_access_token, list_access_tokens,
-    list_notifications, rename_access_token, revoke_access_token, test_notification,
-    update_notification,
+use access_tokens_api::{
+    issue_access_token, list_access_tokens, rename_access_token, revoke_access_token,
 };
 
 #[path = "control_api_card.rs"]
@@ -256,7 +252,7 @@ use errors_api::*;
 #[cfg(not(test))]
 use errors_api::{
     ApiError, map_access_token_service_error, map_control_state_error, map_episode_state_error,
-    map_notification_delivery_error, map_notification_service_error, map_operator_state_error,
+    map_operator_state_error,
 };
 
 const CONTROL_PORT: u16 = 8_787;
@@ -324,9 +320,7 @@ struct ControlApiState {
     ledger: LedgerService,
     control_state: Arc<dyn ControlStatePort>,
     episode_state: Arc<dyn EpisodeStatePort>,
-    notification_state: Arc<dyn NotificationStatePort>,
     operator_logs: Arc<dyn OperatorLogStatePort>,
-    notification_service: Arc<NotificationService>,
     access_tokens: Arc<AccessTokenService>,
     event_stream: Option<arb_engine_core::core_events::EventStream>,
     hedging_runtime: Arc<HedgingRuntime>,
@@ -364,10 +358,8 @@ pub struct ControlApiDependencies {
     pub ledger: LedgerService,
     pub control_state: Arc<dyn ControlStatePort>,
     pub episode_state: Arc<dyn EpisodeStatePort>,
-    pub notification_state: Arc<dyn NotificationStatePort>,
     pub operator_logs: Arc<dyn OperatorLogStatePort>,
     pub spread_history: Arc<dyn SpreadHistoryPort>,
-    pub notification_service: Arc<NotificationService>,
     pub access_tokens: Arc<AccessTokenService>,
     pub event_stream: arb_engine_core::core_events::EventStream,
     pub exchange_events: Arc<ExchangeEventHub>,
@@ -421,13 +413,7 @@ pub async fn restore_control_monitoring(
         dependencies.accounts.account_count().await,
     ));
     projection
-        .set_operator_resource_counts(
-            dependencies
-                .notification_service
-                .list()
-                .await
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?
-                .len(),
+        .set_operator_token_count(
             dependencies
                 .access_tokens
                 .list()
@@ -517,10 +503,8 @@ pub async fn start_control_api(
         ledger,
         control_state,
         episode_state,
-        notification_state,
         operator_logs,
         spread_history,
-        notification_service,
         access_tokens,
         event_stream,
         exchange_events,
@@ -555,9 +539,7 @@ pub async fn start_control_api(
         ledger,
         control_state,
         episode_state,
-        notification_state,
         operator_logs,
-        notification_service,
         access_tokens,
         event_stream: Some(event_stream),
         hedging_runtime,
@@ -757,18 +739,6 @@ fn build_router(
         .route(
             "/api/v1/thresholds/{id}/restore",
             axum::routing::post(restore_threshold),
-        )
-        .route(
-            "/api/v1/notifications",
-            get(list_notifications).post(create_notification),
-        )
-        .route(
-            "/api/v1/notifications/test",
-            axum::routing::post(test_notification),
-        )
-        .route(
-            "/api/v1/notifications/{id}",
-            axum::routing::put(update_notification).delete(delete_notification),
         )
         .route(
             "/api/v1/tokens",

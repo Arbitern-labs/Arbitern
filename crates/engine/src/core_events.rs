@@ -1,4 +1,4 @@
-//! Typed judgement output and bounded, process-local event delivery.
+//! Typed judgement output and bounded, process-local Core event delivery.
 //!
 //! Producers offer observations without waiting. A background owner assigns cursors and maintains
 //! replay. HTTP authentication, subject filtering and WebSocket framing belong to the adapter.

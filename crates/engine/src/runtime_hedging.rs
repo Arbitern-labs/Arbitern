@@ -4,7 +4,7 @@
 //! 资金不足时只在内存把运行中卡片切为停用并保留错误，由后台持久化负责写库；
 //! 默认比值使用开仓成交更新的卡片比例，缺失时缓存首次平仓比例；全局风控传播至所有卡片，
 //! 总持仓以未删除卡片的两腿开仓成本汇总并缓存 8 秒。账本持有审计与分账，输出共享句柄或内存快照。
-//! 已判定的通知由本模块转发给事件分发器和后台通知队列。
+//! 已判定的事件由本模块转发给 Core v1 事件分发器。
 //! 本模块不持久化、不计算交易信号、不分配组合锁，也不提供 Episode 开仓许可或自动补仓批次。
 
 use arb_domain::{Hedging, HedgingLeg, HedgingRecord, StoredHedging};
@@ -30,8 +30,6 @@ pub struct RuntimeHedgingStore {
     pub(crate) card_persistence: Mutex<()>,
     events: std::sync::OnceLock<crate::core_events::EventPublisher>,
     pub positions: Arc<crate::StrategyPositions>,
-    notifications: Mutex<VecDeque<String>>,
-    pub notification_ready: tokio::sync::Notify,
     records: RwLock<HashMap<String, SharedRuntimeHedgingRecord>>,
     closing_ratios: RwLock<HashMap<String, ClosingRatio>>,
     cards: RwLock<HashMap<String, Arc<Mutex<crate::CardState>>>>,
@@ -169,16 +167,6 @@ impl RuntimeHedgingStore {
             .started_at_ns
             .set(crate::strategy_positions::timestamp_ns());
         store
-    }
-
-    /// Post-execution notifications are delivered by the application monitor, never by place.
-    pub async fn enqueue_notification(&self, message: String) {
-        self.notifications.lock().await.push_back(message);
-        self.notification_ready.notify_one();
-    }
-
-    pub async fn take_notifications(&self) -> Vec<String> {
-        self.notifications.lock().await.drain(..).collect()
     }
 
     /// Checking never reserves a slot: rate windows record only after the trade call returns.

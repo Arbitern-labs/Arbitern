@@ -7,7 +7,7 @@ const project = import.meta.dirname;
 const sources = resolve(project, "../../plugins");
 const output = resolve(sources, "bundled");
 
-for (const id of ["opportunities", "xsec"]) {
+for (const id of ["opportunities", "xsec", "notifications"]) {
   const source = resolve(sources, id);
   const target = resolve(output, id);
   const panel = resolve(target, "panel");
@@ -35,7 +35,7 @@ for (const id of ["opportunities", "xsec"]) {
   } else {
     await cp(resolve(source, "panel"), panel, { recursive: true });
     await copyFile(resolve(sources, "sdk/panel.mjs"), resolve(panel, "host.mjs"));
-    await copyFile(
+    if (id === "xsec") await copyFile(
       resolve(project, "node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js"),
       resolve(panel, "chart.js"),
     );

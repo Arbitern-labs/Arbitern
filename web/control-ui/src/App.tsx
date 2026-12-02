@@ -1,6 +1,5 @@
 import { TradingReset } from "./TradingReset";
 import { ArrowLeft } from "@phosphor-icons/react/dist/csr/ArrowLeft";
-import { BellSimple } from "@phosphor-icons/react/dist/csr/BellSimple";
 import { Bug } from "@phosphor-icons/react/dist/csr/Bug";
 import { ChartBar } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { ChartLineUp } from "@phosphor-icons/react/dist/csr/ChartLineUp";
@@ -97,7 +96,7 @@ import {
   type HedgingComposerPrefill,
 } from "./ArbiternPanels";
 import { FormulaResourcePanel } from "./FormulaResources";
-import { AccessTokensPanel, NotificationsPanel } from "./OperatorResources";
+import { AccessTokensPanel } from "./OperatorResources";
 import { SecuritySettings } from "./SecuritySettings";
 import { LogPanel } from "./LogPanel";
 import { DebugStorePanel } from "./DebugStorePanel";
@@ -128,7 +127,6 @@ export type SettingId =
   | "strategies"
   | "statistics"
   | "accounts"
-  | "notifications"
   | "security"
   | "tokens"
   | "diagnostics"
@@ -174,7 +172,6 @@ const SECONDARY_SETTINGS: Array<{ title: string; items: SettingItem[] }> = [
       { id: "security", label: t("TOTP 验证器"), icon: ShieldCheck, hint: t("可选的第二道验证") },
     ],
   },
-  { title: t("通知"), items: [{ id: "notifications", label: t("添加通知"), icon: BellSimple, countKey: "notifications" }] },
   {
     title: t("自动化"),
     items: [{ id: "tokens", label: t("AI Agent 访问令牌"), icon: Key, hint: t("保留的自动化凭据资源"), countKey: "tokens" }],
@@ -3261,14 +3258,6 @@ function SettingDetailPanel({
 
   if (item.id === "spread-history") {
     return <SpreadHistorySettingsPanel item={item} onBack={onBack} />;
-  }
-
-  if (item.id === "notifications") {
-    return (
-      <SettingDetailShell item={item} onBack={onBack}>
-        <NotificationsPanel />
-      </SettingDetailShell>
-    );
   }
 
   if (item.id === "security") {

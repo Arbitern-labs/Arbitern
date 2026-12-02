@@ -47,9 +47,7 @@ import type {
   AccessTokenView,
   AccessTokenScope,
   AccessTokenGrant,
-  CreateNotificationRequest,
   IssuedAccessTokenView,
-  NotificationView,
   OperatorLogCursor,
   OperatorLogLevel,
   OperatorLogPage,
@@ -57,8 +55,6 @@ import type {
   SpreadHistoryPeriod,
   SpreadHistoryResponse,
   SpreadHistorySource,
-  TestNotificationRequest,
-  UpdateNotificationRequest,
   CardGlobalRiskResponse,
   CardGlobalRiskSettings,
   PluginPackageUpdateRequest,
@@ -900,31 +896,6 @@ export async function deleteThreshold(id: string): Promise<void> {
 
 export async function restoreThreshold(id: string): Promise<ThresholdDefinition> {
   return writeJson(`${API_BASE}/thresholds/${encodeURIComponent(id)}/restore`, "POST", {});
-}
-
-export async function listNotifications(signal?: AbortSignal): Promise<NotificationView[]> {
-  return (await getJson<{ items: NotificationView[] }>(`${API_BASE}/notifications`, signal)).items;
-}
-
-export async function createNotification(
-  request: CreateNotificationRequest,
-): Promise<void> {
-  return writeVoid(`${API_BASE}/notifications`, "POST", request);
-}
-
-export async function updateNotification(
-  id: string,
-  request: UpdateNotificationRequest,
-): Promise<void> {
-  return writeVoid(`${API_BASE}/notifications/${encodeURIComponent(id)}`, "PUT", request);
-}
-
-export async function deleteNotification(id: string): Promise<void> {
-  return deleteResource(`${API_BASE}/notifications/${encodeURIComponent(id)}`);
-}
-
-export async function testNotification(request: TestNotificationRequest): Promise<void> {
-  return writeVoid(`${API_BASE}/notifications/test`, "POST", request);
 }
 
 export async function listPluginPackages(signal?: AbortSignal): Promise<PluginPackageView[]> {

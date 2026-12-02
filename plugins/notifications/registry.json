@@ -1,9 +1,0 @@
-[
-  {
-    "id": "notifications",
-    "version": "0.1.0",
-    "entry": "http://localhost:8789/",
-    "title": "通知投遞",
-    "capabilities": []
-  }
-]

@@ -299,6 +299,11 @@ async function run() {
     await panel.locator("#valBody").getByText(/某条腿没有最新报价/).waitFor();
     assert.match(await panel.locator("#valBody").innerText(), /手续费 0\.20%/);
     assert.equal(await panel.locator("#valBody").getByText(/资金费（卖腿收/).count(), 0);
+    // The fallback panel can render while the selected pair's quote request is still pending.
+    const leaseDeadline = Date.now() + 5_000;
+    while (!leases.length && Date.now() < leaseDeadline) {
+      await page.waitForTimeout(25);
+    }
     assert(leases.some((lease) => lease.auth === `Bearer ${bearer}` && lease.path === "/api/core/v1/markets/stream"));
     await panel.locator('button[data-act="add"]').click();
     const secondConfirm = page.getByRole("alertdialog");

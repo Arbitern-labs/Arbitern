@@ -38,6 +38,8 @@ COPY plugins/opportunities/plugin.json plugins/opportunities/*.ts /src/plugins/o
 COPY plugins/opportunities/panel/ /src/plugins/opportunities/panel/
 COPY plugins/xsec/plugin.json plugins/xsec/*.ts /src/plugins/xsec/
 COPY plugins/xsec/panel/ /src/plugins/xsec/panel/
+COPY plugins/notifications/plugin.json plugins/notifications/*.ts /src/plugins/notifications/
+COPY plugins/notifications/panel/ /src/plugins/notifications/panel/
 RUN node build-plugins.mjs
 
 FROM rust:1.99.1-bookworm AS engine-builder

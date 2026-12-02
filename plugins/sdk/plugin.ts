@@ -471,6 +471,8 @@ export interface PluginDatabase {
 export interface PluginContext {
   readonly core: CoreClient;
   readonly settings: PluginSettings;
+  /** Operator-approved network origins and Core grants for this process. */
+  readonly approval: PluginSettings;
   readonly storage: PluginStorage;
   readonly db: PluginDatabase;
   readonly log: PluginLogger;

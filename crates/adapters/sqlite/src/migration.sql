@@ -236,14 +236,6 @@ CREATE TABLE IF NOT EXISTS hedging_forced_reductions (
 CREATE INDEX IF NOT EXISTS hedging_forced_reductions_hedging_timestamp
     ON hedging_forced_reductions (hedging, timestamp_ns DESC, event_id DESC);
 
-CREATE TABLE IF NOT EXISTS notifications (
-    id             TEXT PRIMARY KEY,
-    alias          TEXT NOT NULL UNIQUE,
-    config_json    TEXT NOT NULL,
-    cooldown_ms    INTEGER NOT NULL CHECK (cooldown_ms >= 0),
-    disabled       INTEGER NOT NULL CHECK (disabled IN (0, 1))
-);
-
 CREATE TABLE IF NOT EXISTS access_tokens (
     id               TEXT PRIMARY KEY,
     alias            TEXT NOT NULL UNIQUE,

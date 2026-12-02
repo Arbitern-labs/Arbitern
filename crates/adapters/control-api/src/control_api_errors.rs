@@ -4,8 +4,7 @@
 
 use super::{
     AccessTokenServiceError, Body, ControlStateError, EpisodeStateError, IntoResponse,
-    NotificationDeliveryError, NotificationServiceError, OperatorStateError, Response, StatusCode,
-    header, json,
+    OperatorStateError, Response, StatusCode, header, json,
 };
 
 pub(super) fn map_control_state_error(error: ControlStateError) -> ApiError {
@@ -68,33 +67,6 @@ pub(super) fn map_operator_state_error(error: OperatorStateError) -> ApiError {
         OperatorStateError::Storage(message) | OperatorStateError::CorruptData(message) => {
             ApiError::internal(anyhow::anyhow!(message))
         }
-    }
-}
-
-pub(super) fn map_notification_service_error(error: NotificationServiceError) -> ApiError {
-    match error {
-        NotificationServiceError::InvalidRequest(message) => {
-            ApiError::bad_request("invalid_notification", message)
-        }
-        NotificationServiceError::State(error) => map_operator_state_error(error),
-        NotificationServiceError::Clock => ApiError::internal(anyhow::anyhow!(
-            "system clock is outside the supported range"
-        )),
-    }
-}
-
-pub(super) fn map_notification_delivery_error(error: NotificationDeliveryError) -> ApiError {
-    // 通知投递失败是外部网关问题（502），不是通知配置持久化失败；调用方可重试测试，
-    // 但不会因为一次测试失败而自动禁用已保存渠道。
-    match error {
-        NotificationDeliveryError::InvalidRequest(message) => {
-            ApiError::bad_request("invalid_notification", message)
-        }
-        NotificationDeliveryError::Delivery(message) => ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "notification_delivery_failed",
-            message,
-        ),
     }
 }
 

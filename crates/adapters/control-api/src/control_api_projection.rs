@@ -72,7 +72,6 @@ pub(super) struct SettingsSummary {
     strategies: usize,
     statistics: usize,
     pub(super) accounts: usize,
-    notifications: usize,
     tokens: usize,
 }
 
@@ -84,7 +83,6 @@ impl SettingsSummary {
             strategies: 0,
             statistics: 0,
             accounts: account_count,
-            notifications: 0,
             tokens: 0,
         }
     }
@@ -316,12 +314,11 @@ impl ControlProjection {
         );
     }
 
-    pub(super) async fn set_operator_resource_counts(&self, notifications: usize, tokens: usize) {
+    pub(super) async fn set_operator_token_count(&self, tokens: usize) {
         let mut inner = self.inner.write().await;
-        if inner.settings.notifications == notifications && inner.settings.tokens == tokens {
+        if inner.settings.tokens == tokens {
             return;
         }
-        inner.settings.notifications = notifications;
         inner.settings.tokens = tokens;
         inner.revision = inner.revision.saturating_add(1);
         let _ = self.events.send(

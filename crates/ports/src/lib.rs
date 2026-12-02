@@ -42,10 +42,7 @@ pub use market_data::{
 pub use market_routing::{
     DerivedMarketRouter, MarketPipelineControl, MarketRoute, SubscriptionCoordinator,
 };
-pub use operator::{
-    AccessTokenStatePort, NotificationDeliveryError, NotificationDeliveryPort,
-    NotificationStatePort, OperatorLogStatePort, OperatorStateError,
-};
+pub use operator::{AccessTokenStatePort, OperatorLogStatePort, OperatorStateError};
 pub use order_execution::{
     OrderExecutionError, OrderExecutionPort, OrderPreparationPort, OrderRecoveryPort,
 };

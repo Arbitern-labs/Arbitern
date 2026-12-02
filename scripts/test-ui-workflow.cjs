@@ -426,7 +426,6 @@ function bootstrap(state) {
       strategies: state.hedgings.length,
       statistics: 0,
       accounts: state.accounts.length,
-      notifications: 0,
       tokens: 0,
     },
   };

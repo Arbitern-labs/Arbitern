@@ -142,15 +142,14 @@ null
 | `ARBITERN_AUTH_REQUIRED` | `false`（源碼運行）/ `true`（Docker） | 是否允許應用內可選 TOTP 並允許非 loopback 監聽；未綁定 TOTP 時僅依賴上游 Cloudflare Access，綁定後才啓用 Session/CSRF Gate |
 | `ARBITERN_AUTH_MASTER_KEY` | 自動生成並保存到控制目錄 | 可選的 32 字節 Base64 主密鑰，用於加密 TOTP secret；生產環境建議由部署平臺注入 |
 | `ARBITERN_LANGUAGE` | 未設置 | 可選的控制檯界面語言預設：`zh-CN` 或 `en`（也接受 `zh`/`english` 等別名）。只在數據目錄還沒有 `ui-preferences.json` 時生效；未設置時全新部署首次打開控制檯會要求選擇語言，已有賬戶的舊部署升級後默認中文 |
-| `ARBITERN_PUBLIC_URL` | 自動選擇局域網 IPv4，失敗時使用 loopback | 必須是無內嵌憑據的絕對 `http`/`https` URL；只用於 Bark 的圖標/深鏈，不改變控制面綁定 |
 | `ARBITERN_CONTROL_UI_DIR` | `web/control-ui/dist` | 覆蓋同源靜態 PWA 目錄 |
 | `ARBITERN_DEPLOYMENT_BEARER_FILE` | 未設定 | 可選部署祕密文件路徑。單行 `arbitern_` 加 32 字節的無填充 Base64URL；只在啓動時載入。權限固定爲 `read:catalog` 和 `read:markets`，文件缺席時沒有部署身份。 |
 | `ARBITERN_CONTROL_DATA_DIR` | `$XDG_DATA_HOME/arbitern` 或 `$HOME/.local/share/arbitern` | 數據基目錄；程序會追加 `control`，不要把 `control` 本身作爲變量值 |
 | `ARBITERN_CONTROL_MASTER_KEY` | 首次運行生成本地 `master.key` | 32 字節 Base64 主密鑰；生產環境由祕密存儲注入 |
 
-機會源地址在工作臺的機會插件設定中配置。見[內置套件操作](plugin-runtime.md#內置套件操作)。
+機會源地址在工作臺的機會插件設定中配置。見[內置套件操作](plugin-runtime.md#內置套件操作)。渠道及其批准權限見[通知設定](plugin-runtime.md#通知設定)。
 
-控制服務端口固定爲 `8787`，Vite 開發/預覽 PWA 端口固定爲 `5173`，兩者在端口被佔用時都會直接啓動失敗。默認控制服務只允許 loopback；Docker 通過 `ARBITERN_AUTH_REQUIRED=true` 配合 `ARBITERN_CONTROL_HOST=0.0.0.0` 監聽容器端口。`ARBITERN_PUBLIC_URL` 隻影響通知深鏈，不改變控制面綁定。生產訪問必須先通過 Cloudflare Access；TOTP 可以跳過並在設置頁按需綁定或移除，綁定後纔要求 6 位動態碼。應用不再創建本地賬號或密碼。
+控制服務端口固定爲 `8787`，Vite 開發/預覽 PWA 端口固定爲 `5173`，兩者在端口被佔用時都會直接啓動失敗。默認控制服務只允許 loopback；Docker 通過 `ARBITERN_AUTH_REQUIRED=true` 配合 `ARBITERN_CONTROL_HOST=0.0.0.0` 監聽容器端口。生產訪問必須先通過 Cloudflare Access；TOTP 可以跳過並在設置頁按需綁定或移除，綁定後纔要求 6 位動態碼。應用不再創建本地賬號或密碼。
 
 ## 每秒動態讀取與管線生命週期
 

@@ -33,6 +33,7 @@ pub(super) struct Manifest {
     pub defaults: Map<String, Value>,
     pub panel: Option<Panel>,
     pub network_url_setting: Option<String>,
+    pub channel_permissions_setting: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -163,6 +164,15 @@ pub(super) fn read_manifest(root: &Path) -> Result<Manifest> {
             "network URL setting must be a declared string"
         );
     }
+    if let Some(name) = &manifest.channel_permissions_setting {
+        ensure!(
+            manifest
+                .settings_schema
+                .get(name)
+                .is_some_and(Setting::secret),
+            "channel permissions setting must be a declared secret string"
+        );
+    }
     manifest.validate_settings(&manifest.defaults)?;
     manifest.requested_permissions(&manifest.defaults)?;
     ensure!(
@@ -204,20 +214,29 @@ impl Manifest {
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
         {
-            let url = url::Url::parse(value).context("invalid network URL setting")?;
+            requested.net.insert(network_address(value)?);
+        }
+        if let Some(value) = self
+            .channel_permissions_setting
+            .as_ref()
+            .and_then(|key| settings.get(key))
+            .and_then(Value::as_str)
+        {
+            let channels: Vec<ChannelPermissions> = serde_json::from_str(value)
+                .map_err(|_| anyhow::anyhow!("invalid channel settings"))?;
+            ensure!(channels.len() <= 16, "too many notification channels");
+            for channel in channels {
+                requested.net.insert(network_address(&channel.url)?);
+                requested.core.grants.card_ids.extend(channel.cards);
+                requested.core.grants.symbol_keys.extend(channel.symbols);
+            }
+            let grants = &requested.core.grants;
             ensure!(
-                matches!(url.scheme(), "http" | "https")
-                    && url.username().is_empty()
-                    && url.password().is_none(),
-                "network URL setting requires HTTP(S) without credentials"
+                requested.net.len() <= 32
+                    && grants.is_valid()
+                    && grants.card_ids.len() + grants.symbol_keys.len() <= 128,
+                "channel permissions exceed quota"
             );
-            let host = url.host().context("missing network URL host")?;
-            let port = url
-                .port_or_known_default()
-                .context("missing network URL port")?;
-            let address = format!("{host}:{port}");
-            ensure!(valid_network(&address), "invalid network URL address");
-            requested.net.insert(address);
         }
         Ok(requested)
     }
@@ -250,6 +269,30 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+struct ChannelPermissions {
+    url: String,
+    cards: BTreeSet<String>,
+    symbols: BTreeSet<String>,
+}
+
+fn network_address(value: &str) -> Result<String> {
+    let url = url::Url::parse(value).map_err(|_| anyhow::anyhow!("invalid network URL setting"))?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "network URL setting requires HTTP(S) without credentials"
+    );
+    let host = url.host().context("missing network URL host")?;
+    let port = url
+        .port_or_known_default()
+        .context("missing network URL port")?;
+    let address = format!("{host}:{port}");
+    ensure!(valid_network(&address), "invalid network URL address");
+    Ok(address)
 }
 
 pub(super) enum Source {

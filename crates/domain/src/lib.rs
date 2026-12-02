@@ -56,10 +56,8 @@ pub use market::{
 };
 pub use operator::{
     ACCESS_TOKEN_PREFIX, ALL_OPERATOR_LOG_LEVELS, AccessTokenGrant, AccessTokenRecord,
-    AccessTokenScope, AccessTokenView, BARK_SOUNDS, BarkLevel, HEDGING_DIAGNOSTIC_LOG_EVENT,
-    NewOperatorLogRecord, Notification, NotificationChannel, NotificationConfig,
-    NotificationUpdate, NotificationView, OperatorLogCursor, OperatorLogLevel, OperatorLogPage,
-    OperatorLogQuery, OperatorLogRecord,
+    AccessTokenScope, AccessTokenView, HEDGING_DIAGNOSTIC_LOG_EVENT, NewOperatorLogRecord,
+    OperatorLogCursor, OperatorLogLevel, OperatorLogPage, OperatorLogQuery, OperatorLogRecord,
 };
 pub use order::{
     ClientOrderId, ClientOrderIdError, ExecutionQuote, LeverageLimits, OrderAcknowledgement,

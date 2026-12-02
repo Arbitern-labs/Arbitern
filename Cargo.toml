@@ -5,10 +5,8 @@ members = [
     "crates/domain",
     "crates/ports",
     "crates/engine",
-    "crates/notification-service",
     "crates/history-service",
     "crates/venue-registry",
-    "apps/notifications",
     "crates/adapters/binance",
     "crates/adapters/okx",
     "crates/adapters/polling",
@@ -20,7 +18,6 @@ members = [
     "crates/adapters/testkit",
     "crates/adapters/kraken",
     "crates/adapters/sqlite",
-    "crates/adapters/notification",
     "crates/adapters/control-api",
     "apps/playground",
 ]
@@ -42,7 +39,6 @@ arb-domain = { path = "crates/domain" }
 arb-control-api = { path = "crates/adapters/control-api" }
 arb-engine-core = { path = "crates/engine" }
 arb-ports = { path = "crates/ports" }
-arb-notification-service = { path = "crates/notification-service" }
 arb-history-service = { path = "crates/history-service" }
 arb-venue-registry = { path = "crates/venue-registry" }
 adapter-binance = { path = "crates/adapters/binance" }
@@ -56,7 +52,6 @@ adapter-aster = { path = "crates/adapters/aster" }
 arb-adapter-testkit = { path = "crates/adapters/testkit" }
 adapter-kraken = { path = "crates/adapters/kraken" }
 adapter-sqlite = { path = "crates/adapters/sqlite" }
-adapter-notification = { path = "crates/adapters/notification" }
 fastrand = "2.5.0"
 futures-util = "0.3.33"
 getrandom = "0.3.4"

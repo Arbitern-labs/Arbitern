@@ -1,4 +1,4 @@
-//! `arbitern` Threshold 命中判定與既有四行通知的格式化。
+//! `arbitern` Threshold 命中判定與四行事件文案的格式化。
 //!
 //! 输入是 Threshold 定义、公式上下文、Hedging 名称及两腿标识，輸出類型化命中，由調用方另行格式化通知；周期
 //! 调度、冷却、渠道选择、外部投递、状态持久化和策略目标计算不属于本模块。
@@ -39,7 +39,7 @@ pub(crate) fn threshold_judgements<'a>(
     })
 }
 
-/// Formats matching judgements for the existing notification consumer.
+/// Formats matching judgements for the Core event consumer.
 #[must_use]
 pub fn threshold_notification_messages(
     thresholds: &[ThresholdDefinition],

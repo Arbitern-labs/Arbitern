@@ -116,7 +116,7 @@ OKX 私有 REST 時間戳（2026-09-21）：賬戶發現、賬戶同步、歷史
 
 獨立 Threshold Monitor 每 5 秒讀取所有 Hedging，併爲每個帶 `param` 和 `notify` 的 Threshold 以 `#0 = notify` 評估 BooleanFormula。命中時生成 四行消息（閾值名、long 腿、short 腿、參數值）。逐 tick + 版本組合去重只用於 Hedging Strategist；通知保持 5 秒週期，不參與純監控毛價差、Strategy 目標或固定 5 tick IOC 計算。
 
-`NotificationService` 從 SQLite 讀取未禁用渠道，以“通知 ID + 完整換行消息”爲冷卻鍵，過濾 cooldown 後併發投遞。單個渠道失敗只計數並記錄告警，不阻塞 Hedging target；HTTP client 的統一超時爲 10 秒。保存的渠道列表只返回公開元數據，具體 webhook/push URL/bot token 不通過 API 回讀；但配置以明文 JSON 存在 SQLite，保護要求見[安全邊界](./security.md)。
+閾值、價格及逐品種停復牌事件經 Core v1 發布。通知插件使用精確批准的 `host:port` 投遞 Lark、Bark、Telegram，本地保存回放進度與每渠道去重結果。設定及失敗語義見[通知設定](plugin-runtime.md#通知設定)。
 
 用戶在 [市場配置](/configs/markets.json) 中獨立聲明每個需要採集的 Venue、market_type、原生 instrument 和頻道。`market_type` 是行情 API 路由，不是交易腿：`okx/swap`、`okx/spot`、`okx/cross_margin`、`binance/spot`、`binance/cross_margin` 和 `binance/usdm_futures` 分別路由到獨立 Adapter。Binance 和 OKX 的 Spot/Cross Margin 公共價格均使用各自 Spot API 家族，但每條產品線維護獨立市場身份、訂閱、實時 MPSC 與 Consumer；最終按不同 PairId 匯入共享 Store。
 

@@ -19,8 +19,8 @@ use crate::{
     AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, ExchangeEventHub, ExecutionLeg,
     ExecutionQuote, FormulaLegInput, FormulaRuntimeInput, FreshPairBboSnapshot,
     FuturesRatioBatchInput, HedgingLegRole, LegExecutionResult, LegPlanDecision, LegPlanningInput,
-    MarketChangeHub, MarketSnapshot, MarketStore, NotificationService, OpeningBalancePolicy,
-    PairBboSnapshotError, PairLockRegistry, PairNotionalBbo, PlanBlockReason, PositionBatchSignal,
+    MarketChangeHub, MarketSnapshot, MarketStore, OpeningBalancePolicy, PairBboSnapshotError,
+    PairLockRegistry, PairNotionalBbo, PlanBlockReason, PositionBatchSignal,
     PositionBatchSignalInput, PositionConvergenceExecutor, QuoteFx, RatioQuantityRange,
     RuntimeHedgingStore, SharedRuntimeHedgingRecord, SpreadBatchInput, SpreadThresholdCyclePhase,
     StableFxStore, StrategistMarketInput, TickStore, amount_order_size, common_lot_step,
@@ -95,7 +95,6 @@ pub struct HedgingRuntime {
     subscriptions: Arc<dyn SubscriptionCoordinator>,
     accounts: Arc<AccountMirror>,
     execution: Arc<AccountExecutionRegistry>,
-    notifications: Arc<NotificationService>,
     exchange_events: Arc<ExchangeEventHub>,
     locks: Arc<PairLockRegistry>,
     repairs: Arc<RepairCoordinator>,
@@ -120,7 +119,6 @@ impl HedgingRuntime {
         subscriptions: Arc<dyn SubscriptionCoordinator>,
         accounts: Arc<AccountMirror>,
         execution: Arc<AccountExecutionRegistry>,
-        notifications: Arc<NotificationService>,
         exchange_events: Arc<ExchangeEventHub>,
         runtime_hedgings: Arc<RuntimeHedgingStore>,
         fx: Arc<StableFxStore>,
@@ -150,7 +148,6 @@ impl HedgingRuntime {
             subscriptions,
             accounts,
             execution,
-            notifications,
             exchange_events,
             locks,
             repairs,
@@ -466,7 +463,6 @@ impl HedgingRuntime {
             ticks: Arc::clone(&self.ticks),
             markets: Arc::clone(&self.markets),
             accounts: Arc::clone(&self.accounts),
-            notifications: Arc::clone(&self.notifications),
             fx: Arc::clone(&self.fx),
         };
         let task_cancel = cancel.clone();
@@ -1637,7 +1633,6 @@ impl HedgingStrategyWorker {
                 || crate::core_events::Judgement::PriceAlert(event),
                 std::slice::from_ref(&message),
             );
-            self.runtime_hedgings.enqueue_notification(message).await;
         }
     }
 
@@ -4227,14 +4222,12 @@ struct ThresholdMonitor {
     ticks: Arc<TickStore>,
     markets: Arc<MarketStore>,
     accounts: Arc<AccountMirror>,
-    notifications: Arc<NotificationService>,
     fx: Arc<StableFxStore>,
 }
 
 impl ThresholdMonitor {
     async fn run(&self, shutdown: CancellationToken) {
         let mut backoff = WorkerBackoff::default();
-        let mut last_price_notification: Option<std::time::Instant> = None;
         loop {
             let delay = match self.evaluate().await {
                 Ok(()) => {
@@ -4249,26 +4242,9 @@ impl ThresholdMonitor {
             };
             let wait = tokio::time::sleep(delay);
             tokio::pin!(wait);
-            loop {
-                tokio::select! {
-                    () = shutdown.cancelled() => return,
-                    () = &mut wait => break,
-                    () = self.runtime_hedgings.notification_ready.notified() => {
-                        // Batch later warnings through a 954ms timeout when the last
-                        // actual send is at most 888ms old. Trading never waits for this timer.
-                        if last_price_notification.is_some_and(|last| last.elapsed() <= std::time::Duration::from_millis(888))
-                            && !wait_or_cancel(&shutdown, std::time::Duration::from_millis(954)).await { return; }
-                        let messages = self.runtime_hedgings.take_notifications().await;
-                        if !messages.is_empty() {
-                            last_price_notification = Some(std::time::Instant::now());
-                            let result = tokio::select! {
-                                () = shutdown.cancelled() => return,
-                                result = self.notifications.send(messages) => result,
-                            };
-                            if let Err(error) = result { tracing::warn!(target: "arb_engine::hedging_runtime", %error, "card price notification failed"); }
-                        }
-                    }
-                }
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = &mut wait => {}
             }
         }
     }
@@ -4347,9 +4323,6 @@ impl ThresholdMonitor {
                     || judgement.event(),
                     &message,
                 );
-                if let Err(error) = self.notifications.send(message).await {
-                    tracing::warn!(target: "arb_engine::hedging_runtime", hedging = %hedging.id, %error, "threshold notification failed");
-                }
             }
         }
         Ok(())
