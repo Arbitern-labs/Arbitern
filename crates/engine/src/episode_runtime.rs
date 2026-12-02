@@ -110,6 +110,7 @@ impl RoundStop {
         let Some(episode) = self.episodes.get_episode(episode).await? else {
             return Ok(None);
         };
+        let _settings = self.runtime_hedgings.card_persistence.lock().await;
         let Some(record) = self.control.load_hedging(&episode.hedging).await? else {
             return Ok(None);
         };
@@ -126,7 +127,9 @@ impl RoundStop {
 
 /// 打开了单回合且仍未停用的卡片，在本回合持平后需要停用。
 fn stops_after_round(record: &arb_domain::HedgingRecord) -> bool {
-    record.execution.stop_after_round && record.state.hedging.status != HedgingStatus::Disabled
+    record.execution.stop_after_round
+        && record.state.hedging.status != HedgingStatus::Disabled
+        && !record.state.hedging.is_manual_close()
 }
 
 fn start_settler_loop(
@@ -328,7 +331,7 @@ mod tests {
                     long: leg("BTCUSDT"),
                     short: leg("BTCUSDT"),
                     scale: rust_decimal::Decimal::ONE,
-                    quantity: rust_decimal::Decimal::ZERO,
+                    quantity: rust_decimal::Decimal::ONE,
                     status,
                     strategy: "spread-threshold-position".into(),
                     params: Vec::new(),
@@ -350,6 +353,9 @@ mod tests {
     fn single_round_stops_only_enabled_cards_that_opted_in() {
         assert!(stops_after_round(&record(HedgingStatus::Running, true)));
         assert!(stops_after_round(&record(HedgingStatus::ReduceOnly, true)));
+        let mut closing = record(HedgingStatus::ReduceOnly, true);
+        closing.state.hedging.quantity = rust_decimal::Decimal::ZERO;
+        assert!(!stops_after_round(&closing));
         assert!(!stops_after_round(&record(HedgingStatus::Disabled, true)));
         assert!(!stops_after_round(&record(HedgingStatus::Running, false)));
     }

@@ -1,4 +1,4 @@
-//! 负责访问令牌记录的持久化生命周期及按哈希或身份查询；输入是令牌端口请求，输出是不含明文令牌的记录；不负责认证策略、令牌生成或 HTTP 路由。
+//! 负责访问令牌记录及其按身份分离的读取/命令授权文档的持久化生命周期，并按哈希或身份查询；输入是令牌端口请求，输出是不含明文令牌的记录；不负责认证策略、令牌生成或 HTTP 路由。
 
 use super::{
     AccessTokenRecord, AccessTokenStatePort, OperatorStateError, SqlitePersistenceAdapter,

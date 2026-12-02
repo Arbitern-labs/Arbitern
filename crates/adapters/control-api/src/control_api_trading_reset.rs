@@ -40,6 +40,10 @@ pub(super) async fn factory_reset(
         })
 }
 
+pub(super) async fn blocks_card_write(state: &ControlApiState) -> bool {
+    state.reset_cleanup.active().await || state.reset_cleanup.incomplete().await
+}
+
 /// Serialize mutations with reset admission so an already-running enable/save cannot escape pause.
 pub(super) async fn mutation_guard(
     State(state): State<ControlApiState>,
@@ -54,10 +58,13 @@ pub(super) async fn mutation_guard(
     }
     let _write = state.reset_cleanup.lock_mutations().await;
     let path = request.uri().path();
-    let blocks_write = state.reset_cleanup.active().await
-        || state.reset_cleanup.incomplete().await
-            && (path.starts_with("/api/v1/hedgings")
-                || *request.method() == axum::http::Method::DELETE);
+    let blocks_write = if path.starts_with("/api/v1/hedgings")
+        || *request.method() == axum::http::Method::DELETE
+    {
+        blocks_card_write(&state).await
+    } else {
+        state.reset_cleanup.active().await
+    };
     if blocks_write
         && path != "/api/v1/trading-reset"
         && path != "/api/v1/factory-reset"

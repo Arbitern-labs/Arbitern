@@ -216,6 +216,7 @@ use accounts_api::{
 #[path = "control_api_auth.rs"]
 mod auth_api;
 pub mod core_bearer;
+mod core_card_commands;
 mod core_event_stream;
 mod core_market_stream;
 mod core_v0;
@@ -853,6 +854,7 @@ fn build_router(
             streams,
         ));
     }
+    let core = core.merge(core_card_commands::router(state.clone()));
     api.layer(middleware::from_fn_with_state(
         state.clone(),
         trading_reset_api::mutation_guard,

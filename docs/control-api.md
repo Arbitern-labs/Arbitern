@@ -1,6 +1,6 @@
 # 控制檯 API 接入契約
 
-Core v1 只讀事件流見[事件流合同](./core-api-v1.md)。
+Core v1 的事件流、卡片狀態和卡片命令見 [Core API v1](./core-api-v1.md)。
 
 ## Core v0 只讀 REST
 

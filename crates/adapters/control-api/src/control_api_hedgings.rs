@@ -1153,9 +1153,9 @@ pub(super) async fn update_hedging(
     // 稳定 ID/created_at 不变：先校验完整候选，交易面变化时停止旧运行时并检查新旧两组空仓，
     // 再一次持久化并同步新运行时；持久化前失败恢复旧运行时，不让草稿分两次请求部分生效。
     let Json(request) = control_json(payload, "对冲")?;
-    let current = state
+    let (current, revision) = state
         .control_state
-        .load_hedging(&id)
+        .load_card_version(&id)
         .await
         .map_err(map_control_state_error)?
         .ok_or_else(|| {
@@ -1232,6 +1232,13 @@ pub(super) async fn update_hedging(
         || current_ratio.map(|config| config.position_value_ratio)
             != ratio.map(|config| config.position_value_ratio);
     let swap_legs = request.swap_legs;
+    if current.state.hedging.is_manual_close()
+        && (rebind_required
+            || request.status != HedgingStatus::ReduceOnly
+            || !request.quantity.is_zero())
+    {
+        return Err(map_control_state_error(ControlStateError::CardClosing));
+    }
     let runtime_configuration_changed = legs_changed
         || request.scale != current.state.hedging.scale
         || request.quantity != current.state.hedging.quantity
@@ -1274,11 +1281,12 @@ pub(super) async fn update_hedging(
     let long_wire = ArbiternLegWire::try_from(next.long.clone())?;
     let short_wire = ArbiternLegWire::try_from(next.short.clone())?;
     let keyword = hedging_keyword(&next, &display_name);
+    if runtime_configuration_changed && !legs_supplied {
+        // Preserve legacy updates' catalog/quote validation for the stored pair.
+        validate_amount_pair_assets(&state, &next.long, &next.short).await?;
+    }
+    let _settings = state.hedging_runtime.lock_card_settings().await;
     let stored = if runtime_configuration_changed {
-        if !legs_supplied {
-            // Preserve legacy updates' catalog/quote validation for the stored pair.
-            validate_amount_pair_assets(&state, &next.long, &next.short).await?;
-        }
         let update = HedgingUpdate {
             id: id.clone(),
             display_name,
@@ -1303,7 +1311,9 @@ pub(super) async fn update_hedging(
                 return Err(error);
             }
         }
-        match persist_hedging_update(&state, update, keyword, &long_wire, &short_wire).await {
+        match persist_hedging_update(&state, update, keyword, revision, &long_wire, &short_wire)
+            .await
+        {
             Ok(stored) => stored,
             Err(error) => {
                 if rebind_required {
@@ -1345,19 +1355,23 @@ pub(super) async fn swap_hedging_legs(
     Path(id): Path<String>,
     actor: Option<Extension<AuthenticatedSession>>,
 ) -> Result<StatusCode, ApiError> {
-    let current = state
+    let _settings = state.hedging_runtime.lock_card_settings().await;
+    let (current, revision) = state
         .control_state
-        .load_hedging(&id)
+        .load_card_version(&id)
         .await
         .map_err(map_control_state_error)?
         .ok_or_else(|| {
             ApiError::not_found("hedging_not_found", "对冲不存在。").with_details(json!({"id": id}))
         })?;
 
+    if current.state.hedging.is_manual_close() {
+        return Err(map_control_state_error(ControlStateError::CardClosing));
+    }
     // 先停止并 join 旧 Worker，确保不会在换腿检查与持久化之间继续产生旧方向订单。
     // stop 同时从共享运行快照移除本策略，因此独立补仓器也不会接手这段控制面变更窗口。
     state.hedging_runtime.stop(&id).await;
-    let swap_result = swap_stopped_hedging(&state, current).await;
+    let swap_result = swap_stopped_hedging(&state, current, revision).await;
     let stored = match swap_result {
         Ok(stored) => stored,
         Err(error) => {
@@ -1397,6 +1411,7 @@ pub(super) async fn swap_hedging_legs(
 async fn swap_stopped_hedging(
     state: &ControlApiState,
     current: HedgingRecord,
+    revision: i64,
 ) -> Result<StoredHedging, ApiError> {
     let hedging = &current.state.hedging;
     ensure_hedging_pair_can_swap(state, hedging).await?;
@@ -1427,7 +1442,7 @@ async fn swap_stopped_hedging(
     std::mem::swap(&mut execution.long_leverage, &mut execution.short_leverage);
     state
         .control_state
-        .update_hedging(
+        .update_card_settings(
             HedgingUpdate {
                 id: next.id.clone(),
                 display_name,
@@ -1442,6 +1457,7 @@ async fn swap_stopped_hedging(
                 execution,
             },
             keyword,
+            Some(revision),
         )
         .await
         .map_err(|error| match error {
@@ -1527,12 +1543,13 @@ async fn persist_hedging_update(
     state: &ControlApiState,
     update: HedgingUpdate,
     keyword: String,
+    revision: i64,
     long_wire: &ArbiternLegWire,
     short_wire: &ArbiternLegWire,
 ) -> Result<StoredHedging, ApiError> {
     state
         .control_state
-        .update_hedging(update, keyword)
+        .update_card_settings(update, keyword, Some(revision))
         .await
         .map_err(|error| match error {
             ControlStateError::Conflict(message) => {
@@ -1836,7 +1853,7 @@ async fn sync_changed_hedging(
     if changed {
         state
             .hedging_runtime
-            .sync(id, "control-update")
+            .sync_card_settings(id)
             .await
             .map_err(ApiError::internal)?;
     }

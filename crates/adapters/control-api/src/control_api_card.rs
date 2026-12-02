@@ -48,16 +48,16 @@ pub(super) async fn close_hedging(
     State(state): State<ControlApiState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    state
-        .control_state
-        .close_hedging(&id)
-        .await
-        .map_err(map_control_state_error)?;
+    use arb_engine_core::hedging_runtime::card_commands::CardCommandError;
+
     state
         .hedging_runtime
-        .sync(&id, "control-update")
+        .close_card(&id)
         .await
-        .map_err(ApiError::internal)?;
+        .map_err(|error| match error {
+            CardCommandError::Storage(error) => map_control_state_error(error),
+            error => ApiError::internal(error.into()),
+        })?;
     Ok(StatusCode::ACCEPTED)
 }
 

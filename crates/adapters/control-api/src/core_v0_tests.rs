@@ -351,7 +351,7 @@ async fn control_pair_quotes_require_a_session_and_reject_bearer() {
         ticks,
         markets,
         subscriptions,
-        tokens,
+        (tokens, crate::test_support::control_state()),
     );
     let uri = format!("/api/v1/markets/pair-quotes?symbol={CONTRACT}&symbol={SPOT}");
     let cookie = format!("arbitern_session={}", session.session_token);

@@ -23,9 +23,9 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 - [SQLite 賬本](/crates/adapters/sqlite/src/lib.rs)：由事實/控制/Operator 狀態 Port 注入，默認路徑爲控制目錄下 `ledger.sqlite3`；會話和訪問令牌只存 SHA-256 摘要，但通知 `config_json` 包含 webhook、Bark push URL 或 Telegram bot token/chat id 的明文 JSON，因此數據庫、WAL、SHM 與備份必須作爲同一高敏感數據集保護。
 - [通知 HTTP Adapter](/crates/adapters/notification/src/lib.rs)：只接收通過領域校驗的 Lark/Bark/Telegram 配置，統一使用 TLS 與 10 秒客戶端超時；錯誤不回顯請求憑據，但服務商拒絕時會記錄最多 200 字符的響應預覽，因此日誌仍按敏感數據保護。
 
-## 只讀訪問令牌
+## 訪問令牌
 
-控制台透過 `/api/v1/tokens` 管理令牌。簽發請求包含 `alias` 及至少一項 `scopes`，支援 `read:catalog`、`read:markets`、`read:events` 和 `read:cards`。事件授權由可選的 `grants.cardIds` 和 `grants.symbolKeys` 明確列出。既有令牌的授權清單為空。列表與簽發回傳的元資料包含權限和非空授權清單，明文只在簽發回應中顯示一次。修改權限需另行簽發並撤銷舊令牌。
+控制台透過 `/api/v1/tokens` 管理令牌。簽發請求包含 `alias` 及至少一項 `scopes`，支援 `read:catalog`、`read:markets`、`read:events`、`read:cards` 和 `cmd:cards`。卡片讀取與事件可見性由 `grants.cardIds` 授權，品種事件由 `grants.symbolKeys` 授權。卡片命令另需 `cmd:cards` 和 `grants.commandCardIds`。新權限預設沒有任何卡片授權。列表與簽發回傳的元資料包含權限和非空授權清單，明文只在簽發回應中顯示一次。修改權限需另行簽發並撤銷舊令牌。見 [Core v1 卡片狀態與命令](./core-api-v1.md#卡片狀態與命令)。
 
 `/api/v1` 拒絕 Bearer，包含 TOTP 尚未綁定或應用認證關閉時。控制台沿用既有上游准入，以及 TOTP 綁定後的 Cookie 和寫請求 CSRF。`/api/core/v0` 的只讀 REST 和行情 WebSocket 使用獨立的 Bearer 鑑權。缺少、無效或已撤銷的令牌回傳 401，缺少所需 scope 回傳 403。兩個 scope 的品種授權集合均為當前公開目錄。行情流以令牌 ID 限制連線及品種，撤銷後即取消已有流。見 [Core v0 行情 WebSocket](./control-api.md#core-v0-行情-websocket)。
 

@@ -20,7 +20,7 @@ Domain 保存統一行情、訂單、賬戶、卡片和賬本事實，不依賴�
 
 ## 控制面入站
 
-`arb-control-api` 提供 HTTP 路由、靜態 PWA、認證、WebSocket 和頁面投影。Apps 注入目前的 BBO 配置、固定的機會榜來源和重置服務，並沿用共享取消信號啓停。預覽、分鐘線和費率歷史通過 `ControlMarketQuery` 使用既有產品路由。Engine 的 `OpportunityRuntime` 通過現有控制狀態與訂閱端口恢復、建立和刪除動態監控，經 `OpportunityObserver` 提供 Worker 狀態。控制面在邊界將 Engine 的錯誤和監控定義映射爲 HTTP 回應。
+`arb-control-api` 提供 HTTP 路由、靜態 PWA、認證、WebSocket 和頁面投影。Apps 注入目前的 BBO 配置、固定的機會榜來源和重置服務，並沿用共享取消信號啓停。預覽、分鐘線和費率歷史通過 `ControlMarketQuery` 使用既有產品路由。Engine 的 `OpportunityRuntime` 通過現有控制狀態與訂閱端口恢復、建立和刪除動態監控，經 `OpportunityObserver` 提供 Worker 狀態。控制面在邊界將 Engine 的錯誤和監控定義映射爲 HTTP 回應。 Core v1 在 HTTP 邊界檢查卡片讀取與命令授權，與控制台共用 reset 准入。卡片命令在 Engine 檢查目前狀態，再經 `ControlStatePort` 受理。SQLite 同一事務提交設定版本、回執及審計，背景設定寫入經同一版本條件。再平衡的單次內存請求由既有行情 Worker 消費，顯式平倉則由獨立修復器執行。
 
 ## Venue 與產品構造
 

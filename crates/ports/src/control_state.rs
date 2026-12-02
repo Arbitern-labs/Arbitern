@@ -2,6 +2,7 @@
 //! 输入是领域写模型和分页查询，输出是持久化记录、页面、幂等结果或冲突/存储错误；状态由实现跨进程生命周期保存。
 //! 控制 API 的请求编排、策略计算、数据库表结构和运行时监控装配不属于本模块。
 
+use crate::card_commands::{CardCommandReceipt, CardCommandRequest};
 use arb_domain::{
     Adjustment, AdjustmentPage, AdjustmentQuery, CoinNameMapping, ForcedHedgingReduction,
     HedgingPage, HedgingQuery, HedgingRecord, HedgingTargetUpdate, HedgingUpdate, MetricDefinition,
@@ -74,6 +75,50 @@ pub trait ControlStatePort: Send + Sync {
         update: HedgingUpdate,
         keyword: String,
     ) -> Result<StoredHedging, ControlStateError>;
+
+    /// Reads card settings and their revision from one storage snapshot.
+    async fn load_card_version(
+        &self,
+        id: &str,
+    ) -> Result<Option<(HedgingRecord, i64)>, ControlStateError> {
+        Ok(self.load_hedging(id).await?.map(|record| (record, 0)))
+    }
+
+    async fn update_card_settings(
+        &self,
+        update: HedgingUpdate,
+        keyword: String,
+        _expected_revision: Option<i64>,
+    ) -> Result<StoredHedging, ControlStateError> {
+        self.update_hedging(update, keyword).await
+    }
+
+    async fn card_command_receipt(
+        &self,
+        _token_id: &str,
+        _key: &str,
+        _now_ms: i64,
+    ) -> Result<Option<CardCommandReceipt>, ControlStateError> {
+        Err(ControlStateError::Storage(
+            "card receipts are unavailable".into(),
+        ))
+    }
+
+    /// Atomically checks the version, records acceptance, and applies any settings mutation.
+    async fn accept_card_command(
+        &self,
+        _request: CardCommandRequest,
+    ) -> Result<CardCommandReceipt, ControlStateError> {
+        Err(ControlStateError::Storage(
+            "card commands are unavailable".into(),
+        ))
+    }
+
+    async fn finish_card_command(&self, _command_id: &str) -> Result<(), ControlStateError> {
+        Err(ControlStateError::Storage(
+            "card receipts are unavailable".into(),
+        ))
+    }
 
     /// Explicit close command: atomically zero the target and select `ReduceOnly`, preserving
     /// the stored configuration. Opening validation and active strategy conflicts do not apply.
@@ -222,6 +267,12 @@ pub trait ControlStatePort: Send + Sync {
 
 #[derive(Debug, Error)]
 pub enum ControlStateError {
+    #[error("card settings revision is stale")]
+    StaleCardSettings,
+    #[error("card is explicitly closing")]
+    CardClosing,
+    #[error("card command key already exists")]
+    CardCommandKeyExists,
     #[error("invalid control-state request: {0}")]
     InvalidRequest(String),
     #[error("control-state conflict: {0}")]

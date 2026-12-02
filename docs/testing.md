@@ -41,6 +41,8 @@ scripts/check.sh
 
 `scripts/check.sh` 包含執行合同、格式、workspace 測試和嚴格 Clippy，不運行 Archify。架構 JSON/HTML 的渲染和檢查由用戶手動執行。
 
+Core v1 卡片命令的離線迴歸使用 `cargo test -p arb-control-api -p adapter-sqlite card_command`。使用真實 HTTP 路由與臨時 SQLite 覆蓋獨立讀寫授權、ETag、同鍵並發及重放、重啓後的未知再平衡回執、24 小時過期和控制台競寫。交易執行鏈路仍由既有顯式平倉、單次再平衡與 stopTrade 測試覆蓋。
+
 ## Adapter 與賬戶夾具
 
 Adapter 單測只使用脫敏協議夾具，覆蓋認證、分頁、時間、數量單位、乘數、錯誤映射、訂單身份和 WS 重連。賬戶測試覆蓋精確 snapshot coverage、私有事實版本、Order/Fill/Funding 冪等、OneWay/Long/Short 方向、原單 pending 和遲到成交。跨賬號限流按 Venue/產品共享 key 驗證：Spot 與 Futures 10/1000ms，Binance Stock 2/1000ms，Gate CrossEx 共用 key。

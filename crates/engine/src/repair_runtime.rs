@@ -113,7 +113,6 @@ pub(crate) struct RepairCoordinator {
     trade_logs: Arc<TradeTraceLog>,
     control_state: Option<Arc<dyn arb_ports::ControlStatePort>>,
     saved_cards: Mutex<HashMap<String, arb_domain::CardCheckpoint>>,
-    card_persistence: Mutex<()>,
     jobs: Mutex<HashMap<String, PairRepairJob>>,
     forced_jobs: Mutex<VecDeque<crate::CardForcedClose>>,
     shutdown: CancellationToken,
@@ -143,7 +142,6 @@ impl RepairCoordinator {
             trade_logs,
             control_state: None,
             saved_cards: Mutex::new(HashMap::new()),
-            card_persistence: Mutex::new(()),
             jobs: Mutex::new(HashMap::new()),
             forced_jobs: Mutex::new(VecDeque::new()),
             shutdown,
@@ -165,7 +163,7 @@ impl RepairCoordinator {
     /// # Errors
     /// Returns the first persistence error.
     pub(crate) async fn persist_card_state(&self) -> Result<()> {
-        let _persistence = self.card_persistence.lock().await;
+        let _persistence = self.runtime_hedgings.card_persistence.lock().await;
         let Some(state) = &self.control_state else {
             return Ok(());
         };
@@ -2975,7 +2973,7 @@ mod tests {
         initial_card_pair(&coordinator, &record).await;
         tokio::time::advance(CARD_ORDER_CHECK_DELAY).await;
         // Simulate a blocked storage write: original-order queries must remain independent.
-        let persistence = coordinator.card_persistence.lock().await;
+        let persistence = coordinator.runtime_hedgings.card_persistence.lock().await;
         tokio::time::timeout(Duration::from_millis(100), coordinator.scan_once())
             .await
             .expect("slow persistence must not delay queries")
