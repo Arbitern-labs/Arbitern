@@ -295,7 +295,17 @@ async function run() {
     state.xsecStale = true;
     await panel.locator('button[data-act="open"]').waitFor();
     const beforeSwitch = quoteCalls.at(-1);
+    // Changing pairs clears the displayed books immediately. Wait for the actual
+    // quote response, which follows the Deno lease attempt, before checking it.
+    const switchedQuotes = page.waitForResponse((response) => {
+      const request = response.request();
+      if (new URL(request.url()).pathname !== "/api/v1/plugin-packages/xsec/panel" || request.method() !== "POST") return false;
+      const { op, args } = request.postDataJSON();
+      return op === "pair-quotes" && JSON.stringify(args.symbols) !== JSON.stringify(beforeSwitch);
+    });
     await panel.locator(".prow:not(.sel)").first().click();
+    const staleQuotes = await (await switchedQuotes).json();
+    assert(staleQuotes.bbo.some((row) => row.status === "stale"));
     await panel.locator("#valBody").getByText(/某条腿没有最新报价/).waitFor();
     assert.match(await panel.locator("#valBody").innerText(), /手续费 0\.20%/);
     assert.equal(await panel.locator("#valBody").getByText(/资金费（卖腿收/).count(), 0);

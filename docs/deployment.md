@@ -234,25 +234,15 @@ Swarm 沿原配置單副本 stop-first 更新完成；服務健康，6 個賬戶
 
 ## 工作臺插件面板
 
-SQLite 管理的插件及同源面板見 [插件運行時](plugin-runtime.md)。以下是過渡期的獨立插件部署。
-
-控制台在啟動時讀同源固定路徑 `/plugins/registry.json`。預設靜態檔為空陣列。部署可由反向代理提供該路徑，或將唯讀清單掛到 UI 靜態目錄的 `plugins/registry.json`。每筆使用 `{id, version, entry, title, capabilities}`，`version` 為版本字串，`entry` 為獨立主機上的絕對 HTTP(S) 網址。正式部署使用 HTTPS 和專用面板主機，控制台與面板主機之間不得共用 Cookie。面板入口應直接提供該版本的文件。移除清單項目後，工作臺下次載入會隱藏分頁。已配置面板無法建立通道時顯示暫不可用。
-
-`web/control-ui/mock/plugins/panel.html` 是給本地驗證使用的面板，可由獨立主機提供。協議 v1 由宿主在 iframe 載入後發送 `{type:"arbitern:probe", protocol:1}`。面板向發送者回覆 `{type:"arbitern:hello", nonce}`，其中 nonce 讀自 URL fragment 的 `arbitern`。宿主驗證來源 window、沙箱 opaque origin 和 nonce 後轉交唯一的 Port，連接訊息包含 `{type:"arbitern:connect", protocol:1, id, version}`。面板在 Port 回覆 `{type:"ack", protocol:1}` 後發送 `{type:"request", id, op, args}`，響應為 `{id, ok, result}` 或 `{id, ok, error}`。面板卸載前可發送 `{type:"bye"}` 並關閉 Port。
-
-| 能力 | 參數及結果 |
-|---|---|
-| `storage.get` | `{key}`，回傳字串或 `null` |
-| `storage.set` | `{key,value}`，值為字串。每個插件 ID 的序列化資料共限 16 KiB |
-| `watch.add` | `{long,short}`，值為不同的 `venue:market_type:instrument`。宿主查目錄、展示方向並等待確認，成功回傳 `{opportunity_id}` |
+控制台從 `GET /api/v1/plugin-registry` 取得面板入口，資料來自 Core 的 SQLite `plugins` 表。可用面板由 Core 透過同源 `/plugin-panels/<id>/` 提供，無法建立通道時顯示暫不可用。套件管理和授權見 [插件運行時](plugin-runtime.md)。
 
 ### 內置機會與進階機會
 
-基礎鏡像包含兩個 Deno 套件，控制資料目錄第一次啓動時會將它們註冊爲停用的內置插件。在「系統設定 → 插件」確認 Core 讀權限後啓用。機會榜地址通過插件設定與精確主機和端口授權配置，操作見[插件運行時](plugin-runtime.md#內置套件操作)。
+基礎鏡像包含兩個 Deno 套件，控制資料目錄第一次啓動時會預裝並啓用兩者，授予其宣告的 Core 目錄及行情讀取權限。操作者可在「系統設定 → 插件」管理套件及授權。機會榜地址通過插件設定與精確主機和端口授權配置，操作見[插件運行時](plugin-runtime.md#內置套件操作)。
 
 ### 具名部署身份
 
-需要額外只讀身份時，把 JSON 清單以唯讀方式掛入 Core，並將 `ARBITERN_DEPLOYMENT_IDENTITIES_FILE` 設爲清單路徑。每項須明列 `name`、`secretFile`、`scopes` 和 `grants`。
+獨立通知服務暫時依賴具名只讀身份。把 JSON 清單以唯讀方式掛入 Core，並將 `ARBITERN_DEPLOYMENT_IDENTITIES_FILE` 設爲清單路徑。每項須明列 `name`、`secretFile`、`scopes` 和 `grants`。
 
 ```json
 [
@@ -264,17 +254,11 @@ SQLite 管理的插件及同源面板見 [插件運行時](plugin-runtime.md)。
       "cardIds": ["example-card"],
       "symbolKeys": ["binance:spot:BTCUSDT"]
     }
-  },
-  {
-    "name": "xsec",
-    "secretFile": "/run/secrets/xsec_bearer",
-    "scopes": ["read:catalog", "read:markets"],
-    "grants": {}
   }
 ]
 ```
 
-名稱使用小寫 ASCII 字母、數字、連字符及下劃線，`opportunities` 保留給原有入口。相對 `secretFile` 從清單所在目錄解析。每個身份使用獨立文件及隨機值，格式爲 `arbitern_` 加 32 字節的無填充 Base64URL。Core 讀取全部部署文件，每個插件只需掛載自己的 bearer。空的授權清單不授予任何卡片或品種事件。公開目錄和行情仍按 v1 的 `read:catalog` 及 `read:markets` 授權。部署身份只接受只讀 scope，卡片命令仍由控制台簽發的令牌授權。
+名稱使用小寫 ASCII 字母、數字、連字符及下劃線。相對 `secretFile` 從清單所在目錄解析。每個身份使用獨立文件及隨機值，格式爲 `arbitern_` 加 32 字節的無填充 Base64URL。Core 讀取全部部署文件，每個插件只需掛載自己的 bearer。空的授權清單不授予任何卡片或品種事件。公開目錄和行情仍按 v1 的 `read:catalog` 及 `read:markets` 授權。部署身份只接受只讀 scope，卡片命令仍由控制台簽發的令牌授權。
 
 未設清單環境變量時，Core 可以在沒有任何部署祕密文件的情況下啓動。顯式配置的清單或其中的祕密文件若缺失、無效，或身份名稱／bearer 重複，Core 啓動失敗。更新授權、輪換或撤銷後重啓 Core，並在輪換時同步更新對應插件的文件。
 

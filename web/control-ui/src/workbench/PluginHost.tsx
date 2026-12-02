@@ -13,8 +13,7 @@ export interface PluginManifest {
   entry: string;
   title: string;
   capabilities: string[];
-  runtime?: boolean;
-  hostOperations?: Operation[];
+  hostOperations: Operation[];
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -24,26 +23,18 @@ const operation = (value: unknown): value is Operation => OPS.some((op) => op ==
 function manifest(value: unknown): PluginManifest | null {
   if (!record(value)) return null;
   const { id, version, entry, title, capabilities, runtime } = value;
-  // Keep the legacy static manifest contract strict; generated entries are
-  // allowed to carry the runtime marker (and future server metadata).
-  if (runtime === undefined && Object.keys(value).length !== 5) return null;
   if (typeof id !== "string" || !/^[a-z0-9-]{1,48}$/.test(id)
       || typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(version)
       || typeof title !== "string" || !title.trim() || Array.from(title).length > 80
       || typeof entry !== "string" || !Array.isArray(capabilities)
       || !capabilities.every((capability) => typeof capability === "string" && capability.length > 0 && capability.length <= 80)
-      || (runtime !== undefined && runtime !== true)) return null;
+      || runtime !== true || value.active === false) return null;
   try {
     const url = new URL(entry, location.origin);
-    if (runtime === true) {
-      if (url.origin !== location.origin || url.username || url.password || url.hash
-          || !url.pathname.startsWith(`/plugin-panels/${id}/`)) return null;
-      const hostOperations = Array.isArray(value.hostOperations) ? value.hostOperations.filter(operation) : [];
-      return { id, version, entry: `${url.pathname}${url.search}`, title, capabilities, hostOperations, runtime: true };
-    }
-    if (!capabilities.every(operation) || !(url.protocol === "https:" || url.protocol === "http:") || url.hostname === location.hostname
-        || url.username || url.password || url.hash || !/^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) return null;
-    return { id, version, entry: url.href, title, capabilities };
+    if (url.origin !== location.origin || url.username || url.password || url.hash
+        || !url.pathname.startsWith(`/plugin-panels/${id}/`)) return null;
+    const hostOperations = Array.isArray(value.hostOperations) ? value.hostOperations.filter(operation) : [];
+    return { id, version, entry: `${url.pathname}${url.search}`, title, capabilities, hostOperations };
   } catch { return null; }
 }
 
@@ -64,32 +55,12 @@ export function usePluginRegistry(): PluginManifest[] {
     const controller = new AbortController();
     void (async () => {
       const configured = new Map<string, PluginManifest>();
-      const managed = new Set<string>();
-      // Both sources are read in parallel so a slow/unavailable control API
-      // does not delay legacy panels. Generated entries are inserted first and
-      // therefore take precedence over a stale static entry with the same id.
-      const generated = listPluginRegistry(controller.signal);
-      const legacy = fetch("/plugins/registry.json", { cache: "no-store", signal: controller.signal });
-      const [generatedResult, legacyResult] = await Promise.allSettled([generated, legacy]);
-      if (generatedResult.status === "fulfilled" && Array.isArray(generatedResult.value)) {
-        for (const entry of generatedResult.value) {
-          if (!record(entry) || entry.runtime !== true || typeof entry.id !== "string") continue;
-          managed.add(entry.id);
-          if ("active" in entry && entry.active === false) continue;
+      const entries = await listPluginRegistry(controller.signal).catch(() => []);
+      if (Array.isArray(entries)) {
+        for (const entry of entries) {
           const plugin = manifest(entry);
           if (plugin && !configured.has(plugin.id)) configured.set(plugin.id, plugin);
         }
-      }
-      if (legacyResult.status === "fulfilled" && legacyResult.value.ok) {
-        try {
-          const entries: unknown = await legacyResult.value.json();
-          if (Array.isArray(entries)) {
-            for (const entry of entries) {
-              const plugin = manifest(entry);
-              if (plugin && !plugin.runtime && !managed.has(plugin.id) && !configured.has(plugin.id)) configured.set(plugin.id, plugin);
-            }
-          }
-        } catch { /* Invalid legacy JSON leaves generated entries available. */ }
       }
       if (!controller.signal.aborted) setPlugins([...configured.values()]);
     })();
@@ -219,11 +190,10 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
           if (!signal.aborted) port1.postMessage({ id, ...result });
         };
         const requestedOp = typeof op === "string" && op.length <= 80 ? op : null;
-        const hostOperation = operation(requestedOp) && (!plugin.runtime || plugin.hostOperations?.includes(requestedOp));
-        if (requestedOp === null || (!plugin.capabilities.includes(requestedOp)
-            && !hostOperation) || (!plugin.runtime && !hostOperation)) {
+        const hostOperation = operation(requestedOp) && plugin.hostOperations.includes(requestedOp);
+        if (requestedOp === null || (!plugin.capabilities.includes(requestedOp) && !hostOperation)) {
           send({ ok: false, error: "operation_not_allowed" });
-        } else if (plugin.runtime && !hostOperation) {
+        } else if (!hostOperation) {
           if (busy) { send({ ok: false, error: "busy" }); return; }
           busy = true;
           try {

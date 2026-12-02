@@ -672,9 +672,6 @@ async fn start_control_services(
     ));
     let access_tokens = Arc::new(crate::deployment_identities::load(
         AccessTokenService::new(state.persistence.clone()),
-        std::env::var_os("ARBITERN_DEPLOYMENT_BEARER_FILE")
-            .as_deref()
-            .map(Path::new),
         std::env::var_os("ARBITERN_DEPLOYMENT_IDENTITIES_FILE")
             .as_deref()
             .map(Path::new),
