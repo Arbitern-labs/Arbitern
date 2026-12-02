@@ -4,6 +4,10 @@
 **/target
 **/node_modules
 web/control-ui/dist
+plugins/*
+!plugins/
+!plugins/sdk/
+!plugins/sdk/**
 docs
 scripts
 *.md

@@ -17,6 +17,8 @@
 
 鏡像構建從 `package-lock.json` 的公共 npm registry 固定地址安裝 PWA 依賴，Rust release 的 Cargo 並行數在構建時按構建節點自動確定：取 CPU 核數與“可用內存（同時參考 cgroup 內存上限）÷ 2 GiB”中較小者，至少 1；2 GB 級節點仍爲單 job，專用的 16 核 / 64 GB 編譯服務器爲 16 job。需要固定時用構建參數 `CARGO_BUILD_JOBS=N` 覆蓋；默認值 `auto` 不變，計算結果不進入緩存鍵，切換構建機不會因此使 Rust 層失效。構建日誌的 `cargo jobs:` 行記錄實際取值。Dockerfile 使用 BuildKit cache mount 跨部署複用 npm、Cargo registry/git 與 release `target`，且前端產物不進入 Rust builder；因此純界面修改不會再觸發 Rust 編譯，Rust 源碼修改也會複用未變化的依賴產物。首次構建或構建緩存被清理後仍需完整編譯。這些 cache mount 保存在執行構建的那臺機器的 BuildKit 本地緩存裏，不隨代碼或鏡像遷移：換用新的構建服務器（如 Dokploy 的 Build Server）後第一次構建一定是冷構建，之後在同一臺構建服務器上纔會複用。
 
+插件運行時由獨立的 Deno 取件階段提供：Dockerfile 固定 stable `v2.9.8`、`Linux amd64／arm64` 各自的壓縮包 SHA-256，下載後先用 `sha256sum --check --strict` 驗證，再只把 `deno` 可執行文件放入最終鏡像的 `/usr/local/bin/deno`。共用插件 SDK 僅從 `plugins/sdk/` 複製到 `/app/plugins/sdk/`；`.dockerignore` 排除其餘插件源碼、依賴和本地產物，避免它們進入 Docker 構建上下文。需要更新 Deno 時，必須同時修改版本、固定目標和 SHA-256，並用同一歸檔重新生成本地測試工具 `.claude/tools/deno/deno`；該路徑只供本地測試，不會進入鏡像。
+
 Rust 輸入僅複製 `Cargo.toml`、`Cargo.lock`、`apps/` 和 `crates/` 到 `/input`，構建時以 `rsync --checksum --no-times --delete` 同步至獨立的 `arbitern-cargo-workspace` 緩存 `/src`。內容未變的文件保留緩存中的修改時間，實際修改或回退的文件使用本次同步時間，刪除的源碼同步刪除；`/src/target/` 明確排除，繼續使用原有獨立 target 緩存。這樣遠端重新 checkout 不會僅因文件時間變化觸發所有本地 crate 重編譯。工作區與 target 掛載均使用 `sharing=locked`，同步、編譯及複製 `/out/arb-engine` 在同一個 `RUN` 中完成。`rsync` 只安裝在 Rust builder，不進入運行鏡像。
 
 冷緩存仍完整編譯；首次採用源碼緩存時需要建立源碼副本並重編譯本地 crate，但原有 Cargo registry/git 與 target 緩存 ID 不變，已編譯的第三方依賴可繼續複用。熱緩存下，修改某個 crate 仍會按 Cargo 依賴關係重編譯該 crate 及其下游，並非所有 Rust 修改都能跳過主程序編譯。此緩存優化本身不改變 Cargo 並行度（並行度見上文自動取值）、不降低 release 優化等級，也不遷移到 GitHub Actions；若以後遷移，必須另外保存並恢復 BuildKit 的源碼與 target 緩存掛載，普通 Docker 層緩存不等價於這些緩存。
@@ -231,6 +233,8 @@ Swarm 沿原配置單副本 stop-first 更新完成；服務健康，6 個賬戶
 
 
 ## 工作臺插件面板
+
+SQLite 管理的插件及同源面板見 [插件運行時](plugin-runtime.md)。以下是過渡期的獨立插件部署。
 
 控制台在啟動時讀同源固定路徑 `/plugins/registry.json`。預設靜態檔為空陣列。部署可由反向代理提供該路徑，或將唯讀清單掛到 UI 靜態目錄的 `plugins/registry.json`。每筆使用 `{id, version, entry, title, capabilities}`，`version` 為版本字串，`entry` 為獨立主機上的絕對 HTTP(S) 網址。正式部署使用 HTTPS 和專用面板主機，控制台與面板主機之間不得共用 Cookie。面板入口應直接提供該版本的文件。移除清單項目後，工作臺下次載入會隱藏分頁。已配置面板無法建立通道時顯示暫不可用。
 

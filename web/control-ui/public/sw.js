@@ -17,7 +17,9 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const requestUrl = new URL(event.request.url);
-  if (event.request.method !== "GET" || requestUrl.pathname.startsWith("/api/") || requestUrl.pathname === "/plugins/registry.json") return;
+  if (event.request.method !== "GET" || requestUrl.pathname.startsWith("/api/")
+      || requestUrl.pathname.startsWith("/plugin-panels/")
+      || requestUrl.pathname === "/plugins/registry.json") return;
 
   event.respondWith(
     fetch(event.request)

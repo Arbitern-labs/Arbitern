@@ -491,6 +491,11 @@ async function handleApi(route, state) {
   const method = request.method().toUpperCase();
   const recordMutation = (body) => state.mutations.push({ method, url: pathname, body });
 
+  // The generated plugin registry is empty in the legacy UI fixture. Static
+  // plugin tests override this response when they need installed panels.
+  if (pathname === "/api/v1/plugin-registry" && method === "GET") return responseJson(route, []);
+  if (pathname === "/api/v1/plugin-packages" && method === "GET") return responseJson(route, []);
+
   if (pathname === "/api/v1/ui-preferences" && method === "GET") {
     return responseJson(route, { language: state.uiLanguage ?? "zh-CN" });
   }

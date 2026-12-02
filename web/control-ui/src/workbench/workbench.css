@@ -395,6 +395,8 @@
 .wbp .sys-acts{display:inline-flex;gap:4px;justify-content:flex-end}
 .wbp .sys-acts .btn.danger{color:var(--down)}
 .wbp .sys-code{font-size:12px;word-break:break-all;user-select:all}
+.wbp .plugin-textarea{width:100%;min-width:220px;max-width:420px;resize:vertical;padding:6px 8px;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);color:var(--text);font:12px/1.4 var(--font-num);outline:none}
+.wbp .plugin-textarea:focus{border-color:var(--accent)}
 .wbp .sys-token{display:flex;align-items:center;gap:8px;margin-top:8px}
 .wbp .sys-token code{flex:1;min-width:0;padding:6px 8px;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);font-family:var(--font-num);font-size:12px;word-break:break-all;user-select:all}
 .wbp .access-token-scope-option{border-color:var(--line-2);background:var(--panel-2)}

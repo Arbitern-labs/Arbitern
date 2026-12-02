@@ -1,7 +1,7 @@
 //! 控制面访问令牌的签发、摘要校验、元数据变更与撤销通知。
 //!
 //! 管理请求通过 `AccessTokenStatePort` 读写状态，签发时返回一次明文，验证时返回脱敏身份。
-//! 同一验证入口也接收启动时注入的只读具名部署身份，其摘要只驻留内存。持久撤销后通知流式消费者。
+//! 公開入口接收只讀部署身份，插件專用入口驗證短期進程身份。撤銷後通知流式消費者。
 //! 文件读取、HTTP 鉴权、会话和数据库实现由调用者负责。
 
 use arb_domain::{
@@ -13,12 +13,15 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use subtle::{ConditionallySelectable, ConstantTimeEq};
 use thiserror::Error;
 use tokio::sync::{Mutex, broadcast};
 
 const DEPLOYMENT_ID_PREFIX: &str = "deployment:";
+const PLUGIN_ID_PREFIX: &str = "plugin:";
+const INSTANCE_TTL: Duration = Duration::from_secs(30);
 const OPPORTUNITIES: &str = "opportunities";
 
 pub const ACCESS_TOKEN_LAST_USED_THROTTLE_NS: i64 = 60_000_000_000;
@@ -33,8 +36,16 @@ pub struct IssuedAccessToken {
 pub struct AccessTokenService {
     state: Arc<dyn AccessTokenStatePort>,
     deployment: Arc<Vec<AccessTokenRecord>>,
+    instances: Arc<Mutex<HashMap<String, PluginInstance>>>,
+    plugin_only: bool,
     last_used_writes: Arc<Mutex<HashMap<String, i64>>>,
     revocations: broadcast::Sender<String>,
+}
+
+struct PluginInstance {
+    digest: String,
+    identity: AccessTokenView,
+    expires: Instant,
 }
 
 impl AccessTokenService {
@@ -43,8 +54,84 @@ impl AccessTokenService {
         Self {
             state,
             deployment: Arc::default(),
+            instances: Arc::default(),
+            plugin_only: false,
             last_used_writes: Arc::new(Mutex::new(HashMap::new())),
             revocations: broadcast::channel(64).0,
+        }
+    }
+
+    /// Returns an authorizer sharing only the process-local plugin instance identities.
+    #[must_use]
+    pub fn for_plugin_instances(&self) -> Self {
+        Self {
+            plugin_only: true,
+            ..self.clone()
+        }
+    }
+
+    /// Issues an instance bearer for a persistent plugin identity. The plaintext is returned once.
+    ///
+    /// # Errors
+    /// Returns an error when entropy is unavailable or an instance already owns the identity.
+    pub async fn issue_plugin_instance(
+        &self,
+        token_id: &str,
+        alias: &str,
+        scopes: BTreeSet<AccessTokenScope>,
+        grants: AccessTokenGrant,
+        created_at: i64,
+    ) -> Result<IssuedAccessToken, AccessTokenServiceError> {
+        let mut secret = [0_u8; 32];
+        getrandom::fill(&mut secret).map_err(|_| AccessTokenServiceError::Entropy)?;
+        let token = format!("{ACCESS_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(secret));
+        let digest = hash_token(&token);
+        let identity = AccessTokenView {
+            id: format!("{PLUGIN_ID_PREFIX}{token_id}:{}", &digest[..16]),
+            alias: alias.to_owned(),
+            scopes,
+            grants,
+            created_at,
+            last_used_at: None,
+        };
+        let mut instances = self.instances.lock().await;
+        if instances.contains_key(token_id) {
+            return Err(AccessTokenServiceError::InvalidRequest(
+                "plugin instance already exists".into(),
+            ));
+        }
+        instances.insert(
+            token_id.to_owned(),
+            PluginInstance {
+                digest,
+                identity: identity.clone(),
+                expires: Instant::now() + INSTANCE_TTL,
+            },
+        );
+        Ok(IssuedAccessToken {
+            item: identity,
+            token,
+        })
+    }
+
+    /// Renews the short instance lease after a successful supervisor probe.
+    pub async fn renew_plugin_instance(&self, token_id: &str) -> bool {
+        let mut instances = self.instances.lock().await;
+        let now = Instant::now();
+        if let Some(instance) = instances
+            .get_mut(token_id)
+            .filter(|entry| entry.expires > now)
+        {
+            instance.expires = now + INSTANCE_TTL;
+            return true;
+        }
+        false
+    }
+
+    /// Revokes the current instance and wakes its Core stream sessions.
+    pub async fn revoke_plugin_instance(&self, token_id: &str) {
+        if let Some(instance) = self.instances.lock().await.remove(token_id) {
+            let _ = self.revocations.send(instance.identity.id);
         }
     }
 
@@ -209,6 +296,19 @@ impl AccessTokenService {
             return Ok(None);
         }
         let hash = hash_token(token);
+        if self.plugin_only {
+            let now = Instant::now();
+            return Ok(self
+                .instances
+                .lock()
+                .await
+                .values()
+                .find(|instance| {
+                    bool::from(instance.digest.as_bytes().ct_eq(hash.as_bytes()))
+                        && instance.expires > now
+                })
+                .map(|instance| instance.identity.clone()));
+        }
         // Compare every fixed-length digest before branching on the result.
         let mut matched = u64::MAX;
         for (index, record) in (0_u64..).zip(self.deployment.iter()) {
@@ -268,6 +368,14 @@ impl AccessTokenService {
         id: &str,
         scope: AccessTokenScope,
     ) -> Result<bool, AccessTokenServiceError> {
+        if self.plugin_only {
+            let now = Instant::now();
+            return Ok(self.instances.lock().await.values().any(|instance| {
+                instance.identity.id == id
+                    && instance.expires > now
+                    && instance.identity.scopes.contains(&scope)
+            }));
+        }
         if id.starts_with(DEPLOYMENT_ID_PREFIX) {
             return Ok(self
                 .deployment

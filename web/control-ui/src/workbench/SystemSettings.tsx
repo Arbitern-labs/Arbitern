@@ -1,5 +1,5 @@
 //! 设置页“系统”分组的各子页面（原型没有，按设置页原型的 sItem / sGrp 风格设计）：全局风控、两步验证、通知、
-//! 访问令牌、价差历史、导出与关于（含初始化）、公式资源。每页自己读写对应的控制接口，校验与渠道配置沿用原有的单一实现
+//! 访问令牌、价差历史、导出与关于（含初始化）、公式资源和插件包管理。每页自己读写对应的控制接口，校验与渠道配置沿用原有的单一实现
 //! （App 的全局风控字段与校验、OperatorResources 的通知渠道配置）。不负责交易所账户（在设置页其他标签）与单个价差的规则。
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
@@ -22,10 +22,11 @@ import { SGrp, SItem, Tgl } from "./settingsKit";
 import { currentLanguage, LANGUAGES, t, type Language } from "../i18n";
 import { clearHistoryCache } from "../spreadHistoryCache";
 import { AccessTokenScopeList, AccessTokenScopeSelector } from "../accessTokenScopes";
+import { PluginPackages } from "./PluginPackages";
 
-export type SystemPage = "risk" | "totp" | "notify" | "tokens" | "history" | "about" | "formula";
+export type SystemPage = "risk" | "totp" | "notify" | "tokens" | "history" | "about" | "formula" | "plugins";
 export const SYSTEM_PAGES: Array<[SystemPage, string]> = [
-  ["risk", t("全局风控")], ["totp", t("两步验证")], ["notify", t("通知")], ["tokens", t("访问令牌")], ["history", t("价差历史")], ["about", t("导出与关于")], ["formula", t("公式资源")],
+  ["risk", t("全局风控")], ["totp", t("两步验证")], ["notify", t("通知")], ["tokens", t("访问令牌")], ["history", t("价差历史")], ["about", t("导出与关于")], ["formula", t("公式资源")], ["plugins", t("插件")],
 ];
 
 type Ask = (r: ConfirmRequest) => void;
@@ -50,7 +51,8 @@ export function SystemSettings({ page, theme, snapshot }: { page: SystemPage; th
         : page === "tokens" ? <Tokens ask={setConfirm} />
         : page === "history" ? <History ask={setConfirm} />
         : page === "about" ? <About snapshot={snapshot} ask={setConfirm} />
-        : <Formula />}
+        : page === "formula" ? <Formula />
+        : <PluginPackages ask={setConfirm} />}
       {confirm ? <ConfirmDialog theme={theme} request={confirm} onClose={() => setConfirm(null)} /> : null}
     </div>
   );

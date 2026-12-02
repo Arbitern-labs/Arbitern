@@ -267,6 +267,59 @@ export interface NotificationView {
   cooldown: number;
 }
 
+/** Installed plugin metadata exposed by the protected control API. Secrets are
+ * intentionally omitted from `settings` by the server after they are saved. */
+export type PluginSettingType = "string" | "number" | "boolean";
+
+export interface PluginSettingDefinition {
+  type: PluginSettingType;
+  secret?: boolean;
+  required?: boolean;
+}
+
+export interface PluginPermissionGrants {
+  cardIds: string[];
+  symbolKeys: string[];
+  commandCardIds: string[];
+}
+
+export interface PluginPermissions {
+  net: string[];
+  core: {
+    scopes: string[];
+    grants: PluginPermissionGrants;
+  };
+}
+
+export interface PluginPackageView {
+  id: string;
+  version: string;
+  title: string;
+  description: string;
+  source: string;
+  enabled: boolean;
+  status: string;
+  permissions: PluginPermissions;
+  effectivePermissions: PluginPermissions;
+  settingsSchema: Record<string, PluginSettingDefinition>;
+  settings: Record<string, unknown>;
+}
+
+export interface PluginPackageUpdateRequest {
+  enabled?: boolean;
+  approval?: PluginPermissions;
+  settings?: Record<string, unknown>;
+}
+
+export type PluginRegistryEntry = {
+  id: string;
+  version: string;
+  title: string;
+  entry: string;
+  capabilities: string[];
+  runtime: true;
+} | { id: string; runtime: true; active: false };
+
 export interface CreateNotificationRequest {
   alias: string;
   cooldown: number;

@@ -5,11 +5,12 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 arb-domain.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 tokio-util.workspace = true
 serde.workspace = true
 rust_decimal.workspace = true

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { arbiternMarketId } from "../ArbiternPanels";
-import { getMinuteCandles, getOpportunityFeed } from "../api/control-api";
+import { callPluginPanel, getMinuteCandles, getOpportunityFeed, listPluginRegistry } from "../api/control-api";
 import type { AccountMarketType, Venue } from "../api/contracts";
 import { currentLanguage, t } from "../i18n";
 import { ConfirmDialog, type ConfirmRequest } from "./Chrome";
@@ -14,7 +14,8 @@ export interface PluginManifest {
   version: string;
   entry: string;
   title: string;
-  capabilities: Operation[];
+  capabilities: string[];
+  runtime?: boolean;
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -22,40 +23,78 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const operation = (value: unknown): value is Operation => OPS.some((op) => op === value);
 
 function manifest(value: unknown): PluginManifest | null {
-  if (!record(value) || Object.keys(value).length !== 5) return null;
-  const { id, version, entry, title, capabilities } = value;
+  if (!record(value)) return null;
+  const { id, version, entry, title, capabilities, runtime } = value;
+  // Keep the legacy static manifest contract strict; generated entries are
+  // allowed to carry the runtime marker (and future server metadata).
+  if (runtime === undefined && Object.keys(value).length !== 5) return null;
   if (typeof id !== "string" || !/^[a-z0-9-]{1,48}$/.test(id)
       || typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(version)
-      || typeof title !== "string" || !title.trim() || title.length > 80
-      || typeof entry !== "string" || !Array.isArray(capabilities) || !capabilities.every(operation)) return null;
+      || typeof title !== "string" || !title.trim() || Array.from(title).length > 80
+      || typeof entry !== "string" || !Array.isArray(capabilities)
+      || !capabilities.every((capability) => typeof capability === "string" && capability.length > 0 && capability.length <= 80)
+      || (runtime !== undefined && runtime !== true)) return null;
   try {
-    const url = new URL(entry);
-    if (!(url.protocol === "https:" || url.protocol === "http:") || url.hostname === location.hostname
-        || url.username || url.password || url.hash) return null;
+    const url = new URL(entry, location.origin);
+    if (runtime === true) {
+      if (url.origin !== location.origin || url.username || url.password || url.hash
+          || !url.pathname.startsWith(`/plugin-panels/${id}/`)) return null;
+      return { id, version, entry: `${url.pathname}${url.search}`, title, capabilities, runtime: true };
+    }
+    if (!capabilities.every(operation) || !(url.protocol === "https:" || url.protocol === "http:") || url.hostname === location.hostname
+        || url.username || url.password || url.hash || !/^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) return null;
     return { id, version, entry: url.href, title, capabilities };
   } catch { return null; }
 }
 
+const PLUGIN_REGISTRY_REFRESH = "arbitern:plugin-registry-refresh";
+export function refreshPluginRegistry() {
+  window.dispatchEvent(new Event(PLUGIN_REGISTRY_REFRESH));
+}
+
 export function usePluginRegistry(): PluginManifest[] {
   const [plugins, setPlugins] = useState<PluginManifest[]>([]);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setRevision((value) => value + 1);
+    window.addEventListener(PLUGIN_REGISTRY_REFRESH, refresh);
+    return () => window.removeEventListener(PLUGIN_REGISTRY_REFRESH, refresh);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
-      try {
-        const response = await fetch("/plugins/registry.json", { cache: "no-store", signal: controller.signal });
-        if (!response.ok) return;
-        const entries: unknown = await response.json();
-        if (!Array.isArray(entries) || controller.signal.aborted) return;
-        const configured = new Map<string, PluginManifest>();
-        for (const entry of entries) {
+      const configured = new Map<string, PluginManifest>();
+      const managed = new Set<string>();
+      // Both sources are read in parallel so a slow/unavailable control API
+      // does not delay legacy panels. Generated entries are inserted first and
+      // therefore take precedence over a stale static entry with the same id.
+      const generated = listPluginRegistry(controller.signal);
+      const legacy = fetch("/plugins/registry.json", { cache: "no-store", signal: controller.signal });
+      const [generatedResult, legacyResult] = await Promise.allSettled([generated, legacy]);
+      if (generatedResult.status === "fulfilled" && Array.isArray(generatedResult.value)) {
+        for (const entry of generatedResult.value) {
+          if (!record(entry) || entry.runtime !== true || typeof entry.id !== "string") continue;
+          managed.add(entry.id);
+          if ("active" in entry && entry.active === false) continue;
           const plugin = manifest(entry);
           if (plugin && !configured.has(plugin.id)) configured.set(plugin.id, plugin);
         }
-        setPlugins([...configured.values()]);
-      } catch { /* Missing or invalid registry leaves the workbench available. */ }
+      }
+      if (legacyResult.status === "fulfilled" && legacyResult.value.ok) {
+        try {
+          const entries: unknown = await legacyResult.value.json();
+          if (Array.isArray(entries)) {
+            for (const entry of entries) {
+              const plugin = manifest(entry);
+              if (plugin && !plugin.runtime && !managed.has(plugin.id) && !configured.has(plugin.id)) configured.set(plugin.id, plugin);
+            }
+          }
+        } catch { /* Invalid legacy JSON leaves generated entries available. */ }
+      }
+      if (!controller.signal.aborted) setPlugins([...configured.values()]);
     })();
     return () => controller.abort();
-  }, []);
+  }, [revision]);
   return plugins;
 }
 
@@ -193,9 +232,21 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
         const send = (result: object) => {
           if (!signal.aborted) port1.postMessage({ id, ...result });
         };
-        if (!operation(op) || !plugin.capabilities.includes(op)) {
+        const requestedOp = typeof op === "string" && op.length <= 80 ? op : null;
+        if (requestedOp === null || !plugin.capabilities.includes(requestedOp)
+            || (!plugin.runtime && !operation(requestedOp))) {
           send({ ok: false, error: "operation_not_allowed" });
-        } else if (op === "xsec.candles") {
+        } else if (plugin.runtime) {
+          if (busy) { send({ ok: false, error: "busy" }); return; }
+          busy = true;
+          try {
+            send({ ok: true, result: await callPluginPanel(plugin.id, requestedOp, args, signal) });
+          } catch {
+            send({ ok: false, error: "request_failed" });
+          } finally {
+            if (!signal.aborted) busy = false;
+          }
+        } else if (requestedOp === "xsec.candles") {
           if (plugin.id !== "xsec") { send({ ok: false, error: "operation_not_allowed" }); return; }
           if (candleReads >= XSEC_CANDLE_READS) { send({ ok: false, error: "busy" }); return; }
           candleReads++;
@@ -212,8 +263,8 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
           busy = true;
           try {
             let result: unknown;
-            if (op === "opportunities.read") result = await getOpportunityFeed(signal);
-            else if (op === "watch.add") {
+            if (requestedOp === "opportunities.read") result = await getOpportunityFeed(signal);
+            else if (requestedOp === "watch.add") {
               const watch = await callbacks.current.prepareWatch(args, signal, plugin.id);
               if (signal.aborted) return;
               const accepted = await new Promise<boolean>((resolve) => {
@@ -233,23 +284,24 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
               });
               if (!accepted || signal.aborted) { send({ ok: false, error: "cancelled" }); return; }
               result = { opportunity_id: await watch.commit() };
-            } else if (op === "watch.status") {
+            } else if (requestedOp === "watch.status") {
               if (!record(args) || Object.keys(args).length !== 1 || !Array.isArray(args.pairs)
                   || args.pairs.length < 1 || args.pairs.length > 56) throw new Error("Invalid pair batch");
               result = args.pairs.map((pair) => {
                 const { id, baseline } = callbacks.current.lookupWatch(pair);
                 return { watched: id !== null, baseline };
               });
-            } else if (op === "watch.open") {
+            } else if (requestedOp === "watch.open") {
               const { id } = callbacks.current.lookupWatch(args);
               if (id === null) throw new Error("Watch unavailable");
               send({ ok: true, result: null });
               callbacks.current.openWatch(id);
               return;
-            } else if (op === "xsec.import") {
+            } else if (requestedOp === "xsec.import") {
               if (!record(args) || Object.keys(args).length !== 0) throw new Error("Invalid import request");
               result = importMonitorGroups(plugin.id);
-            } else result = storage(plugin.id, op, args);
+            } else if (requestedOp === "storage.get" || requestedOp === "storage.set") result = storage(plugin.id, requestedOp, args);
+            else throw new Error("Invalid plugin operation");
             send({ ok: true, result });
           } catch {
             send({ ok: false, error: "request_failed" });

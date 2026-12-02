@@ -1,5 +1,27 @@
 # syntax=docker/dockerfile:1
 
+FROM debian:bookworm-slim AS deno-downloader
+
+# Keep the pinned release inputs independent of both application builders.
+RUN set -eu; \
+    version=2.9.8; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) target=x86_64-unknown-linux-gnu; digest=a39762429792913fe762ef0b59c9cba41dbd38195984da99221a193b13d97b40 ;; \
+      arm64) target=aarch64-unknown-linux-gnu; digest=2664fcd6a58a37676449e5750ef2140cd46c18f2bbc08be0e03cbcb26ca4de22 ;; \
+      *) echo "Unsupported Deno architecture" >&2; exit 1 ;; \
+    esac; \
+    apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates curl unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /out \
+    && curl --fail --silent --show-error --location \
+        "https://dl.deno.land/release/v${version}/deno-${target}.zip" \
+        --output /out/deno.zip \
+    && printf '%s  %s\n' "$digest" /out/deno.zip | sha256sum --check --strict \
+    && unzip -q /out/deno.zip deno -d /out \
+    && rm /out/deno.zip \
+    && test -x /out/deno
+
 FROM node:22-bookworm AS ui-builder
 
 WORKDIR /src/web/control-ui
@@ -57,8 +79,10 @@ RUN apt-get update \
     && chown -R arbitern:arbitern /data
 
 COPY --from=engine-builder /out/arb-engine /usr/local/bin/arb-engine
+COPY --from=deno-downloader /out/deno /usr/local/bin/deno
 COPY --from=ui-builder /src/web/control-ui/dist /app/web/control-ui/dist
 COPY configs/markets.json configs/strategy.json /app/configs/
+COPY plugins/sdk/ /app/plugins/sdk/
 
 USER arbitern
 WORKDIR /app

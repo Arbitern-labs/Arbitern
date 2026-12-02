@@ -62,6 +62,9 @@ import type {
   UpdateNotificationRequest,
   CardGlobalRiskResponse,
   CardGlobalRiskSettings,
+  PluginPackageUpdateRequest,
+  PluginPackageView,
+  PluginRegistryEntry,
 } from "./contracts";
 import { t, type Language } from "../i18n";
 
@@ -933,6 +936,47 @@ export async function testNotification(request: TestNotificationRequest): Promis
   return writeVoid(`${API_BASE}/notifications/test`, "POST", request);
 }
 
+export async function listPluginPackages(signal?: AbortSignal): Promise<PluginPackageView[]> {
+  return getJson(`${API_BASE}/plugin-packages`, signal, { cache: "no-store" });
+}
+
+/** Send the ZIP directly to the package installer. */
+export async function uploadPluginPackage(file: Blob): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/plugin-packages`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/zip" },
+    body: file,
+  });
+  if (!response.ok) throw await responseError(response);
+}
+
+export async function updatePluginPackage(id: string, request: PluginPackageUpdateRequest): Promise<void> {
+  return writeVoid(`${API_BASE}/plugin-packages/${encodeURIComponent(id)}`, "PUT", request);
+}
+
+export async function deletePluginPackage(id: string): Promise<void> {
+  return deleteResource(`${API_BASE}/plugin-packages/${encodeURIComponent(id)}`);
+}
+
+export async function reinstallPluginPackage(id: string): Promise<void> {
+  return writeVoid(`${API_BASE}/plugin-packages/${encodeURIComponent(id)}/reinstall`, "POST");
+}
+
+export async function listPluginRegistry(signal?: AbortSignal): Promise<PluginRegistryEntry[]> {
+  return getJson(`${API_BASE}/plugin-registry`, signal, { cache: "no-store" });
+}
+
+export async function callPluginPanel(id: string, op: string, args: unknown, signal?: AbortSignal): Promise<unknown> {
+  const response = await apiFetch(`${API_BASE}/plugin-packages/${encodeURIComponent(id)}/panel`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ op, args: args ?? null }),
+    signal,
+  });
+  if (!response.ok) throw await responseError(response);
+  return response.json();
+}
+
 export async function listAccessTokens(signal?: AbortSignal): Promise<AccessTokenView[]> {
   return (await getJson<{ items: AccessTokenView[] }>(`${API_BASE}/tokens`, signal)).items;
 }
@@ -949,8 +993,10 @@ export async function revokeAccessToken(id: string): Promise<void> {
   return deleteResource(`${API_BASE}/tokens/${encodeURIComponent(id)}`);
 }
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await apiFetch(url, { headers: { Accept: "application/json" }, signal });
+async function getJson<T>(url: string, signal?: AbortSignal, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("Accept", "application/json");
+  const response = await apiFetch(url, { ...init, headers, signal });
   if (!response.ok) throw await responseError(response);
   return (await response.json()) as T;
 }

@@ -5,6 +5,9 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+tree-sitter = "0.25"
+tree-sitter-typescript = "0.23"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 arb-venue-registry.workspace = true
 anyhow.workspace = true
 aes-gcm.workspace = true
@@ -33,7 +36,7 @@ serde_json.workspace = true
 rust_decimal.workspace = true
 rustls.workspace = true
 sha2.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "process"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

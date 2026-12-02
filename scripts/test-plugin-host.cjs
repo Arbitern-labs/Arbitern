@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { chromium, handleApi, makeMockState, snapshotEvent, startStaticServer } = require("./test-ui-workflow.cjs");
 
 const SHORT = "okx:swap:BTC-USDT-SWAP";
@@ -120,8 +122,68 @@ async function run() {
     ] : [] }));
     await page.route(`${pluginOrigin}/panel.html**`, (route) => route.fulfill({ body: PANEL_HTML, contentType: "text/html" }));
     await page.route(`${pluginOrigin}/offline`, (route) => route.fulfill({ status: 503, body: "Unavailable" }));
+    const runtimeEntry = "/plugin-panels/runtime-probe/index.html";
+    const runtimeCalls = [];
+    const runtimePanel = fs.readFileSync(path.join(__dirname, "../plugins/fixtures/runtime-probe/panel/index.html"), "utf8");
+    const packageManifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../plugins/fixtures/runtime-probe/plugin.json"), "utf8"));
+    const emptyPermissions = { net: [], core: { scopes: [], grants: { cardIds: [], commandCardIds: [], symbolKeys: [] } } };
+    const packageCalls = [];
+    const packageView = {
+      ...packageManifest, source: "uploaded", enabled: false, status: "disabled",
+      effectivePermissions: emptyPermissions, settings: { ...packageManifest.defaults },
+    };
+    let installedPackage;
+    await page.route(`${workbench.origin}${runtimeEntry}`, (route) => route.fulfill({
+      status: 200,
+      body: runtimePanel,
+      headers: {
+        "content-type": "text/html",
+        "content-security-policy": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; frame-ancestors 'self'",
+      },
+    }));
     await page.route("**/api/v1/**", async (route) => {
-      if (route.request().method() === "POST" && new URL(route.request().url()).pathname === "/api/v1/opportunities") {
+      const target = new URL(route.request().url()).pathname;
+      if (target === "/api/v1/plugin-registry") {
+        return route.fulfill({ json: available ? [{
+          id: "runtime-probe", runtime: true, title: "Runtime probe", version: "1.0.0",
+          entry: runtimeEntry, capabilities: ["echo"],
+        }] : [] });
+      }
+      if (target.startsWith("/api/v1/plugin-packages/") && target.endsWith("/panel")) {
+        const headers = await route.request().allHeaders();
+        assert.equal(headers["x-csrf-token"], "mock-csrf");
+        assert.match(headers.cookie, /arbitern_session=mock-session/);
+        const body = route.request().postDataJSON();
+        runtimeCalls.push({ target, body });
+        return route.fulfill({ json: body.args });
+      }
+      if (target.startsWith("/api/v1/plugin-packages")) {
+        const method = route.request().method();
+        if (method === "GET") return route.fulfill({ json: installedPackage ? [installedPackage] : [] });
+        const headers = await route.request().allHeaders();
+        assert.equal(headers["x-csrf-token"], "mock-csrf");
+        if (method === "POST") {
+          assert.equal(headers["content-type"], "application/zip");
+          assert.equal(route.request().postDataBuffer().subarray(0, 2).toString(), "PK");
+          installedPackage = { ...packageView };
+          return route.fulfill({ status: 201 });
+        }
+        assert.equal(target, "/api/v1/plugin-packages/runtime-probe");
+        if (method === "DELETE") {
+          installedPackage = undefined;
+          return route.fulfill({ status: 204 });
+        }
+        const update = route.request().postDataJSON();
+        packageCalls.push(update);
+        if (typeof update.enabled === "boolean") {
+          installedPackage.enabled = update.enabled;
+          installedPackage.status = update.enabled ? "ready" : "disabled";
+        }
+        if (update.approval) installedPackage.effectivePermissions = update.approval;
+        if (update.settings) installedPackage.settings = { ...installedPackage.settings, ...update.settings };
+        return route.fulfill({ status: 204 });
+      }
+      if (route.request().method() === "POST" && target === "/api/v1/opportunities") {
         const headers = await route.request().allHeaders();
         assert.equal(headers["x-csrf-token"], "mock-csrf");
         assert.match(headers.cookie, /arbitern_session=mock-session/);
@@ -246,6 +308,55 @@ async function run() {
     await xsec.getByRole("button", { name: "Open existing watch", exact: true }).click();
     await xsecIframe.waitFor({ state: "detached" });
 
+    await page.getByRole("tab", { name: "Runtime probe" }).click();
+    const runtimeFrame = page.locator('iframe[title="Runtime probe"]');
+    assert.equal(await runtimeFrame.getAttribute("sandbox"), "allow-scripts");
+    const runtime = runtimeFrame.contentFrame();
+    const runtimeResult = runtime.locator("#result");
+    await runtime.getByText("Connected", { exact: true }).waitFor();
+    assert.equal(await runtimeResult.evaluate(() => self.origin), "null");
+    assert.equal(await runtimeResult.evaluate(async () => {
+      try {
+        await fetch("/api/v1/plugin-packages/runtime-probe/panel", {
+          method: "POST", body: JSON.stringify({ op: "echo", args: 5 }),
+        });
+        return false;
+      } catch {
+        return true;
+      }
+    }), true);
+    await runtime.getByRole("button", { name: "Echo to runtime" }).click();
+    await runtimeResult.filter({ hasText: '"probe":true' }).waitFor();
+    assert.deepEqual(runtimeCalls, [{ target: "/api/v1/plugin-packages/runtime-probe/panel",
+      body: { op: "echo", args: { probe: true } } }]);
+    await runtime.getByRole("button", { name: "Send undeclared operation" }).click();
+    await runtimeResult.filter({ hasText: "operation_not_allowed" }).waitFor();
+    assert.equal(runtimeCalls.length, 1);
+
+    await page.getByRole("tab", { name: "设置", exact: true }).click();
+    const settings = page.locator(".spage");
+    await settings.getByRole("tab", { name: "插件", exact: true }).click();
+    await settings.getByText("还没有插件").waitFor();
+    await settings.locator('input[type="file"]').setInputFiles({
+      name: "runtime-probe.zip", mimeType: "application/zip", buffer: Buffer.from("PK test archive"),
+    });
+    const pkg = settings.getByRole("row").filter({ hasText: "Runtime probe" });
+    await pkg.getByRole("button", { name: "停用", exact: true }).click();
+    await pkg.getByText("就绪", { exact: true }).waitFor();
+    assert.deepEqual(packageCalls[0], { enabled: true, approval: emptyPermissions });
+    await pkg.getByRole("button", { name: "授权与设置" }).click();
+    await settings.getByRole("textbox", { name: "Core 权限范围" }).fill("read:events");
+    await settings.getByRole("textbox", { name: "label", exact: true }).fill("updated");
+    await settings.getByRole("button", { name: "保存", exact: true }).click();
+    await settings.getByText("插件设置已保存").waitFor();
+    assert.deepEqual(packageCalls[1].approval.core.scopes, ["read:events"]);
+    assert.equal(packageCalls[1].settings.label, "updated");
+    await pkg.getByRole("button", { name: "启用", exact: true }).click();
+    await pkg.getByText("停用", { exact: true }).first().waitFor();
+    await pkg.getByRole("button", { name: "删除", exact: true }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "删除", exact: true }).click();
+    await settings.getByText("还没有插件").waitFor();
+
     await page.getByRole("tab", { name: "Offline panel" }).click();
     await page.getByText("插件暂不可用").waitFor();
     await page.getByRole("tab", { name: /^自选/ }).click();
@@ -261,7 +372,7 @@ async function run() {
     assert.equal(await page.getByRole("tab", { name: "Xsec panel" }).count(), 0);
     assert.equal(await page.getByRole("tab", { name: "Offline panel" }).count(), 0);
     assert.deepEqual(errors, [], JSON.stringify(documentRequests));
-    console.log("Plugin host passed (sandbox, handshake, capabilities, storage, stale port, watch confirmation, unavailable, empty registry)");
+    console.log("Plugin host passed (sandbox, handshake, capabilities, storage, stale port, watch confirmation, runtime RPC isolation, ZIP and package management, unavailable, empty registry)");
   } finally {
     await browser?.close();
     await Promise.all([workbench.server, plugin.server].map((server) => new Promise((resolve) => server.close(resolve))));
