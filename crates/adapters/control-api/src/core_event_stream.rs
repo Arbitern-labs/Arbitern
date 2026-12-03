@@ -125,6 +125,7 @@ impl Filters {
         match subject {
             EventSubject::Card { card_id } => self.card_ids.contains(card_id),
             EventSubject::Instrument { symbol } => self.symbols.contains(symbol),
+            EventSubject::MarketProduct => false,
         }
     }
 }
@@ -200,6 +201,7 @@ fn event_frame(event: &CoreEvent) -> EventFrame<'_> {
     let subject = match &event.subject {
         EventSubject::Card { card_id } => json!({ "card_id": card_id }),
         EventSubject::Instrument { symbol } => json!({ "symbol": symbol }),
+        EventSubject::MarketProduct => json!({}),
     };
     let (kind, data) = match &event.judgement {
         Judgement::Threshold {
@@ -210,6 +212,11 @@ fn event_frame(event: &CoreEvent) -> EventFrame<'_> {
             "card.threshold.triggered",
             json!({ "threshold_id": threshold_id, "limit": limit.to_string(), "unit": unit }),
         ),
+        Judgement::DataAnomaly { anomaly, cleared } => {
+            let mut data = json!(anomaly);
+            data["cleared"] = json!(cleared);
+            ("market.data_anomaly", data)
+        }
         Judgement::PriceAlert(alert) => ("card.price_alert.triggered", price_alert(alert)),
         Judgement::Risk {
             block_open,

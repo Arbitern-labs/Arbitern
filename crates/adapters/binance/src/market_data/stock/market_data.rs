@@ -93,12 +93,26 @@ impl PublicMarketSource for BinanceStockSource {
             fetch_text(client, EQUITY_EXCHANGE_INFO_URL),
             fetch_text(client, TOKENISED_ASSETS_URL),
         )?;
-        Ok(parse_stock_metadata(
+        parse_stock_metadata(
             &exchange_info,
             &tokenised_assets,
             &subscription.instrument,
             received,
-        )?)
+        )
+        .map_err(|error| -> SourceError {
+            use arb_domain::data_anomaly::DataParseError;
+            match error {
+                BinanceStockError::Data(error) => Box::new(error),
+                BinanceStockError::MissingField(field) => Box::new(DataParseError::missing(field)),
+                BinanceStockError::InvalidNumber(field, _) => {
+                    Box::new(DataParseError::unparseable(field))
+                }
+                BinanceStockError::MissingInstrument(_) => {
+                    Box::new(DataParseError::missing("symbol"))
+                }
+                other => Box::new(other),
+            }
+        })
     }
 }
 
@@ -132,8 +146,19 @@ fn parse_stock_metadata(
         return Err(BinanceStockError::NotTokenised(instrument.into()));
     }
     let tradability = required_text(item, "tr")?;
-    let fractionable = item["fr"].as_bool().unwrap_or(false);
-    Ok(InstrumentMetadata {
+    let trading_status = match tradability {
+        "BUY_SELL" | "OFFMARKET" => InstrumentTradingStatus::Trading,
+        "BUY" | "SELL" | "NONE" => InstrumentTradingStatus::Halted,
+        _ => return Err(arb_domain::data_anomaly::DataParseError::unparseable("tr").into()),
+    };
+    let fractionable = item["fr"].as_bool().ok_or_else(|| {
+        if item.get("fr").is_none() {
+            arb_domain::data_anomaly::DataParseError::missing("fr")
+        } else {
+            arb_domain::data_anomaly::DataParseError::unparseable("fr")
+        }
+    })?;
+    let metadata = InstrumentMetadata {
         pair: market_pair(Venue::Binance, MarketType::Stock, instrument),
         venue: Venue::Binance,
         market_type: MarketType::Stock,
@@ -150,22 +175,34 @@ fn parse_stock_metadata(
         } else {
             Decimal::ONE
         }),
-        min_quantity: optional_decimal(item, "mnq"),
-        max_market_quantity: optional_decimal(item, "mxq"),
+        // Equity rules can omit order-size bounds for products that use only step and notional.
+        min_quantity: item
+            .get("mnq")
+            .filter(|raw| !raw.is_null())
+            .map(|raw| value_decimal(Some(raw), "mnq"))
+            .transpose()?,
+        max_market_quantity: item
+            .get("mxq")
+            .filter(|raw| !raw.is_null())
+            .map(|raw| value_decimal(Some(raw), "mxq"))
+            .transpose()?,
         min_notional: Some(required_decimal(item, "mnn")?),
-        status: if tradability == "OFFMARKET" {
-            "OFFMARKET".into()
+        status: if tradability == "BUY_SELL" {
+            "TRADING"
         } else {
-            "TRADING".into()
-        },
+            tradability
+        }
+        .into(),
         // OFFMARKET is the regular closed session, not a delisting; session hours gate trading.
-        trading_status: InstrumentTradingStatus::Trading,
+        trading_status,
         maintenance_margin_tiers: None,
         risk_limit_source: RiskLimitSource::NotApplicable,
         time: received,
         timeliness: 0,
         source: "GET Binance Equity exchange-info + tokenised-assets".into(),
-    })
+    };
+    arb_domain::data_anomaly::validate_instrument(&metadata)?;
+    Ok(metadata)
 }
 
 fn required_text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, BinanceStockError> {
@@ -178,17 +215,6 @@ fn required_decimal(value: &Value, field: &'static str) -> Result<Decimal, Binan
     value_decimal(value.get(field), field)
 }
 
-fn optional_decimal(value: &Value, field: &'static str) -> Option<Decimal> {
-    value
-        .get(field)
-        .filter(|value| !value.is_null())
-        .and_then(|value| {
-            value
-                .as_str()
-                .map_or_else(|| value.to_string().parse().ok(), |raw| raw.parse().ok())
-        })
-}
-
 fn value_decimal(value: Option<&Value>, field: &'static str) -> Result<Decimal, BinanceStockError> {
     let value = value.ok_or(BinanceStockError::MissingField(field))?;
     let raw = value
@@ -199,6 +225,8 @@ fn value_decimal(value: Option<&Value>, field: &'static str) -> Result<Decimal, 
 
 #[derive(Debug, Error)]
 enum BinanceStockError {
+    #[error(transparent)]
+    Data(#[from] arb_domain::data_anomaly::DataParseError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("Binance Equity response does not contain {0}")]

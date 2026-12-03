@@ -3,7 +3,7 @@
 //! 交易所 URL、wire 编解码与单位换算由产品协议负责；本模块不读写 Store、不处理账户或订单。
 
 use crate::websocket::{IDLE_TIMEOUT, send};
-use crate::{LifecycleReporter, RetryBackoff, SourceError, unix_timestamp_ns};
+use crate::{LifecycleReporter, PublicDataError, RetryBackoff, SourceError, unix_timestamp_ns};
 use arb_domain::{MarketFrame, MarketType, Subscription, TickType, Venue, market_pair_id};
 use arb_ports::AdapterState;
 use async_trait::async_trait;
@@ -160,7 +160,20 @@ async fn session(
                     Message::Close(_) => return Err("public BBO websocket closed by peer".into()),
                     Message::Pong(_) | Message::Frame(_) => continue,
                 };
-                for (instrument, frame) in protocol.parse(&text, unix_timestamp_ns()?)? {
+                let parsed = match protocol.parse(&text, unix_timestamp_ns()?) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        if let Some(data_error) = error.downcast_ref::<PublicDataError>() {
+                            lifecycle.report(AdapterState::DataAnomaly {
+                                symbol: data_error.symbol.clone(),
+                                error: data_error.error,
+                            });
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                };
+                for (instrument, frame) in parsed {
                     // Check the live watch, not merely the last sent request: a frame already in
                     // flight must not revive a removed subscription or cross a product identity.
                     if desired_rx.borrow().iter().any(|item| item.instrument == instrument

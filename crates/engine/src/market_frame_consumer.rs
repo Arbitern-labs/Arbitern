@@ -1,8 +1,14 @@
 //! 消费单条活动行情管线的有界队列，将原生帧与派生帧依次交给统一 Ingestor。
 //! 取消时关闭接收端并排空已提交帧；产品启动、协议解析及路由规则由外部装配。
 
-use crate::MarketIngestor;
-use arb_domain::MarketFrame;
+use crate::{
+    MarketIngestor, MarketStore,
+    anomaly_tracker::{AnomalyAction, DataAnomaly},
+    runtime_support::unix_timestamp_ns,
+};
+use arb_domain::{
+    MarketFrame, MarketType, TickType, Venue, data_anomaly::validate_market_frame, market_pair_id,
+};
 use arb_ports::DerivedMarketRouter;
 use std::{sync::Arc, time::Instant};
 use tokio::sync::mpsc;
@@ -10,10 +16,40 @@ use tokio_util::sync::CancellationToken;
 
 /// 消费一条物理管线的定长实时帧，并通过统一 Ingestor 执行“先 Store、后通知”。
 pub async fn consume_ticks(
+    receiver: mpsc::Receiver<MarketFrame>,
+    ingestor: Arc<MarketIngestor>,
+    routes: Arc<dyn DerivedMarketRouter>,
+    shutdown: CancellationToken,
+) {
+    consume_ticks_inner(receiver, ingestor, routes, shutdown, None).await;
+}
+
+/// Checks live pilot frames before applying native or derived updates to the tick store.
+pub async fn consume_validated_ticks(
+    receiver: mpsc::Receiver<MarketFrame>,
+    ingestor: Arc<MarketIngestor>,
+    routes: Arc<dyn DerivedMarketRouter>,
+    shutdown: CancellationToken,
+    markets: Arc<MarketStore>,
+    venue: Venue,
+    market: MarketType,
+) {
+    consume_ticks_inner(
+        receiver,
+        ingestor,
+        routes,
+        shutdown,
+        Some((markets, venue, market)),
+    )
+    .await;
+}
+
+async fn consume_ticks_inner(
     mut receiver: mpsc::Receiver<MarketFrame>,
     ingestor: Arc<MarketIngestor>,
     routes: Arc<dyn DerivedMarketRouter>,
     shutdown: CancellationToken,
+    validation: Option<(Arc<MarketStore>, Venue, MarketType)>,
 ) {
     loop {
         tokio::select! {
@@ -21,13 +57,13 @@ pub async fn consume_ticks(
                 // 停止接纳新帧，再应用所有已经成功提交到队列的帧，保留正常退出的排空语义。
                 receiver.close();
                 while let Some(frame) = receiver.recv().await {
-                    ingest_with_routes(&ingestor, routes.as_ref(), frame).await;
+                    ingest_with_routes(&ingestor, routes.as_ref(), frame, validation.as_ref()).await;
                 }
                 break;
             },
             result = receiver.recv() => match result {
                 Some(frame) => {
-                    ingest_with_routes(&ingestor, routes.as_ref(), frame).await;
+                    ingest_with_routes(&ingestor, routes.as_ref(), frame, validation.as_ref()).await;
                 }
                 None => break,
             }
@@ -39,12 +75,80 @@ async fn ingest_with_routes(
     ingestor: &MarketIngestor,
     routes: &dyn DerivedMarketRouter,
     frame: MarketFrame,
+    validation: Option<&(Arc<MarketStore>, Venue, MarketType)>,
 ) {
+    if let Some((markets, venue, market)) = validation
+        && !validate(markets, *venue, *market, &frame).await
+    {
+        return;
+    }
     let dequeued_at = Instant::now();
     let derived = routes.route(frame);
     let _ = ingestor.handle_dequeued(frame, dequeued_at, false).await;
     for frame in derived {
         let _ = ingestor.handle_dequeued(frame, dequeued_at, true).await;
+    }
+}
+
+async fn validate(
+    markets: &MarketStore,
+    venue: Venue,
+    market: MarketType,
+    frame: &MarketFrame,
+) -> bool {
+    let Ok(now_ns) = unix_timestamp_ns() else {
+        return false;
+    };
+    let tracker = markets.anomalies();
+    if let Err(error) = validate_market_frame(frame, now_ns) {
+        let symbol = markets.instrument_name(frame.pair_id).await;
+        tracker.record(DataAnomaly {
+            venue,
+            market,
+            symbol,
+            field: error.field.into(),
+            kind: error.kind,
+            action: AnomalyAction::Dropped,
+        });
+        return false;
+    }
+
+    if tracker.has_dropped() {
+        tracker.clear_matching(|anomaly| {
+            anomaly.venue == venue
+                && anomaly.market == market
+                && anomaly.action == AnomalyAction::Dropped
+                && anomaly
+                    .symbol
+                    .as_ref()
+                    .is_some_and(|symbol| market_pair_id(venue, market, symbol) == frame.pair_id)
+                && validates_field(frame, &anomaly.field)
+        });
+    }
+    true
+}
+
+fn validates_field(frame: &MarketFrame, field: &str) -> bool {
+    let has = |kind| frame.values().iter().any(|value| value.kind == kind);
+    match field {
+        "timestamp" | "E" | "ts" => true,
+        "bid_price" | "bidPx" | "b" => has(TickType::BidPrice),
+        "ask_price" | "askPx" | "a" => has(TickType::AskPrice),
+        "bid_ask" | "bbo" => has(TickType::BidPrice) && has(TickType::AskPrice),
+        "last_price" | "last" | "price" => has(TickType::LastPrice),
+        "mark_price" | "markPx" | "markPrice" => has(TickType::MarkPrice),
+        "index_price" | "idxPx" | "indexPrice" => has(TickType::IndexPrice),
+        "funding_rate" | "fundingRate" | "lastFundingRate" => has(TickType::FundingRateNext),
+        "funding_time" | "nextFundingTime" => has(TickType::SettleTimeNext),
+        "quantity" | "B" | "A" | "bidSz" | "askSz" => {
+            has(TickType::BidSize)
+                || has(TickType::AskSize)
+                || has(TickType::BaseVolume)
+                || has(TickType::QuoteVolume)
+                || has(TickType::BaseOpenInterest)
+                || has(TickType::QuoteOpenInterest)
+        }
+        _ => false,
     }
 }
 

@@ -6,6 +6,7 @@
 //! 读回时还原本地身份。
 
 use crate::shared::broker::{BINANCE_FUTURES_BROKER_ID, BINANCE_SPOT_BROKER_ID};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountInstrument, AccountPosition, AccountSnapshotRequest, BalanceKey,
     MarketType, OrderLocator, OrderSide, OrderState, OrderStatus, OrderType, PositionKey,
@@ -162,7 +163,7 @@ async fn signed_request(
     let value: Value = response
         .json()
         .await
-        .map_err(|error| AccountDataError::Transport(format!("invalid JSON: {error}")))?;
+        .map_err(|_| AccountDataError::from(DataParseError::unparseable("response")))?;
     if !(200..300).contains(&status) || value.get("code").is_some() {
         return Err(AccountDataError::Rejected {
             status,
@@ -186,9 +187,7 @@ pub(crate) fn parse_stock_funding_assets(
 ) -> Result<(), AccountDataError> {
     const EQUITY_ASSET_PREFIX: &str = "EQ_";
     const SOURCE: &str = "POST /sapi/v1/asset/get-funding-asset";
-    let rows = value.as_array().ok_or_else(|| {
-        AccountDataError::Transport("Binance funding wallet response is not an array".into())
-    })?;
+    let rows = required_array(value, "response")?;
     for row in rows {
         let asset = text(row, "asset")?;
         let Some(base_asset) = asset.strip_prefix(EQUITY_ASSET_PREFIX) else {
@@ -232,10 +231,7 @@ pub(crate) fn parse_cash(
     positions: &mut Vec<AccountPosition>,
     balances: &mut Vec<AccountBalance>,
 ) -> Result<(), AccountDataError> {
-    let rows = value
-        .get("balances")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AccountDataError::Transport("Binance account has no balances".into()))?;
+    let rows = required_array_field(value, "balances")?;
     for row in rows {
         let asset = text(row, "asset")?;
         let free = decimal(row, "free")?;
@@ -248,7 +244,7 @@ pub(crate) fn parse_cash(
             },
             total: free + locked,
             available: free,
-            source_version: row.get("updateTime").and_then(Value::as_u64),
+            source_version: optional_u64(row, "updateTime")?,
             observed_at_ns,
             source: source.into(),
         });
@@ -272,10 +268,7 @@ pub(crate) fn parse_margin(
     balances: &mut Vec<AccountBalance>,
 ) -> Result<(), AccountDataError> {
     let source = "REST /sapi/v1/margin/account";
-    let rows = value
-        .get("userAssets")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AccountDataError::Transport("Binance margin has no userAssets".into()))?;
+    let rows = required_array_field(value, "userAssets")?;
     for row in rows {
         balances.push(AccountBalance {
             key: BalanceKey {
@@ -309,9 +302,7 @@ pub(crate) fn parse_portfolio_margin(
     balances: &mut Vec<AccountBalance>,
 ) -> Result<(), AccountDataError> {
     let source = "REST /papi/v1/balance";
-    let rows = value.as_array().ok_or_else(|| {
-        AccountDataError::Transport("Binance portfolio margin balance is not an array".into())
-    })?;
+    let rows = required_array(value, "response")?;
     for row in rows {
         let free = decimal(row, "crossMarginFree")?;
         let locked = decimal(row, "crossMarginLocked")?;
@@ -325,7 +316,7 @@ pub(crate) fn parse_portfolio_margin(
             },
             total: free + locked - borrowed - interest,
             available: free,
-            source_version: row.get("updateTime").and_then(Value::as_u64),
+            source_version: optional_u64(row, "updateTime")?,
             observed_at_ns,
             source: source.into(),
         });
@@ -358,21 +349,20 @@ pub(crate) fn parse_derivatives(
         observed_at_ns,
         positions,
     )?;
-    if let Some(rows) = value.get("assets").and_then(Value::as_array) {
-        for row in rows {
-            balances.push(AccountBalance {
-                key: BalanceKey {
-                    account: request.account.clone(),
-                    market_type,
-                    asset: text(row, "asset")?.into(),
-                },
-                total: optional_decimal(row, "walletBalance").unwrap_or(Decimal::ZERO),
-                available: optional_decimal(row, "availableBalance").unwrap_or(Decimal::ZERO),
-                source_version: value.get("updateTime").and_then(Value::as_u64),
-                observed_at_ns,
-                source: source.into(),
-            });
-        }
+    let rows = required_array_field(value, "assets")?;
+    for row in rows {
+        balances.push(AccountBalance {
+            key: BalanceKey {
+                account: request.account.clone(),
+                market_type,
+                asset: text(row, "asset")?.into(),
+            },
+            total: decimal(row, "walletBalance")?,
+            available: decimal(row, "availableBalance")?,
+            source_version: optional_u64(value, "updateTime")?,
+            observed_at_ns,
+            source: source.into(),
+        });
     }
     Ok(())
 }
@@ -389,9 +379,7 @@ pub(crate) fn parse_portfolio_margin_usdm_positions(
     positions: &mut Vec<AccountPosition>,
 ) -> Result<(), AccountDataError> {
     const SOURCE: &str = "REST /papi/v1/um/positionRisk";
-    let rows = value.as_array().ok_or_else(|| {
-        AccountDataError::Transport("Binance Portfolio Margin positionRisk is not an array".into())
-    })?;
+    let rows = required_array(value, "response")?;
     let context = DerivativePositionContext {
         request,
         market_type: MarketType::UsdmFutures,
@@ -412,17 +400,14 @@ fn parse_derivative_positions(
     observed_at_ns: i64,
     positions: &mut Vec<AccountPosition>,
 ) -> Result<(), AccountDataError> {
-    let rows = value
-        .get("positions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AccountDataError::Transport("Binance futures has no positions".into()))?;
+    let rows = required_array_field(value, "positions")?;
     let context = DerivativePositionContext {
         request,
         market_type,
         source,
         observed_at_ns,
-        hedge_mode: value.get("dualSidePosition").and_then(Value::as_bool),
-        default_source_version: value.get("updateTime").and_then(Value::as_u64),
+        hedge_mode: optional_bool(value, "dualSidePosition")?,
+        default_source_version: optional_u64(value, "updateTime")?,
     };
     parse_derivative_position_rows(rows, positions, &context)
 }
@@ -456,15 +441,10 @@ fn parse_derivative_position_rows(
             push_zero_position(positions, instrument, PositionSide::OneWay, context);
         }
         for row in matching {
-            let side = match row.get("positionSide").and_then(Value::as_str) {
-                Some("LONG") => PositionSide::Long,
-                Some("SHORT") => PositionSide::Short,
-                _ => PositionSide::OneWay,
-            };
+            let side = position_side(row)?;
             if context.hedge_mode == Some(false) && side != PositionSide::OneWay {
-                return Err(AccountDataError::Transport(format!(
-                    "Binance one-way snapshot returned {side:?} for {}",
-                    instrument.key.instrument
+                return Err(AccountDataError::from(DataParseError::implausible(
+                    "positionSide",
                 )));
             }
             positions.push(position_from_derivative_row(
@@ -485,25 +465,28 @@ fn parse_hedge_mode_position_rows(
     let mut saw_short = false;
     for row in rows {
         let side = match row.get("positionSide").and_then(Value::as_str) {
-            Some("LONG") if !saw_long => {
+            Some("LONG") => {
+                if saw_long {
+                    return Err(AccountDataError::from(DataParseError::implausible(
+                        "positionSide",
+                    )));
+                }
                 saw_long = true;
                 PositionSide::Long
             }
-            Some("SHORT") if !saw_short => {
+            Some("SHORT") => {
+                if saw_short {
+                    return Err(AccountDataError::from(DataParseError::implausible(
+                        "positionSide",
+                    )));
+                }
                 saw_short = true;
                 PositionSide::Short
             }
-            Some("LONG" | "SHORT") => {
-                return Err(AccountDataError::Transport(format!(
-                    "Binance hedge-mode snapshot duplicated a position side for {}",
-                    instrument.key.instrument
-                )));
-            }
-            _ if decimal(row, "positionAmt")? == Decimal::ZERO => continue,
-            _ => {
-                return Err(AccountDataError::Transport(format!(
-                    "Binance hedge-mode snapshot returned a nonzero BOTH position for {}",
-                    instrument.key.instrument
+            Some("BOTH") if decimal(row, "positionAmt")? == Decimal::ZERO => continue,
+            None | Some(_) => {
+                return Err(AccountDataError::from(DataParseError::implausible(
+                    "positionSide",
                 )));
             }
         };
@@ -554,12 +537,10 @@ fn position_from_derivative_row(
         instrument,
         side,
         signed_quantity.abs(),
-        optional_decimal(row, "entryPrice"),
-        optional_decimal(row, "liquidationPrice"),
-        optional_decimal(row, "leverage"),
-        row.get("updateTime")
-            .and_then(Value::as_u64)
-            .or(context.default_source_version),
+        optional_decimal(row, "entryPrice")?,
+        optional_decimal(row, "liquidationPrice")?,
+        optional_decimal(row, "leverage")?,
+        optional_u64(row, "updateTime")?.or(context.default_source_version),
         context.observed_at_ns,
         context.source,
     );
@@ -646,29 +627,93 @@ fn instruments(
         .filter(move |instrument| instrument.key.market_type == market_type)
 }
 
-fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> {
+fn required_array<'a>(
+    value: &'a Value,
+    field: &'static str,
+) -> Result<&'a [Value], AccountDataError> {
+    match value {
+        Value::Array(rows) => Ok(rows),
+        _ => Err(AccountDataError::from(DataParseError::unparseable(field))),
+    }
+}
+
+fn required_array_field<'a>(
+    value: &'a Value,
+    field: &'static str,
+) -> Result<&'a [Value], AccountDataError> {
+    match value.get(field) {
+        None => Err(AccountDataError::from(DataParseError::missing(field))),
+        Some(value) => required_array(value, field),
+    }
+}
+
+fn text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, AccountDataError> {
     value
         .get(field)
         .and_then(Value::as_str)
-        .ok_or_else(|| AccountDataError::Transport(format!("missing Binance field {field}")))
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AccountDataError::from(DataParseError::missing(field)))
 }
 
-fn decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {
+fn decimal(value: &Value, field: &'static str) -> Result<Decimal, AccountDataError> {
     text(value, field)?
         .parse()
-        .map_err(|_| AccountDataError::Transport(format!("invalid Binance decimal {field}")))
+        .map_err(|_| AccountDataError::from(DataParseError::unparseable(field)))
 }
 
-fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
-    optional_decimal_value(value, field).filter(|value| *value != Decimal::ZERO)
+fn optional_decimal(
+    value: &Value,
+    field: &'static str,
+) -> Result<Option<Decimal>, AccountDataError> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) if raw.is_empty() => Ok(None),
+        Some(value) => value.as_str().and_then(|raw| raw.parse().ok()).map_or_else(
+            || Err(AccountDataError::from(DataParseError::unparseable(field))),
+            |value: Decimal| {
+                if value.is_sign_negative() {
+                    Err(AccountDataError::from(DataParseError::implausible(field)))
+                } else {
+                    Ok((!value.is_zero()).then_some(value))
+                }
+            },
+        ),
+    }
 }
 
-fn optional_decimal_value(value: &Value, field: &str) -> Option<Decimal> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.parse().ok())
+fn optional_bool(value: &Value, field: &'static str) -> Result<Option<bool>, AccountDataError> {
+    match value.get(field) {
+        None => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| AccountDataError::from(DataParseError::unparseable(field))),
+    }
+}
+
+fn optional_u64(value: &Value, field: &'static str) -> Result<Option<u64>, AccountDataError> {
+    match value.get(field) {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .or_else(|| value.as_str()?.parse().ok())
+            .map(Some)
+            .ok_or_else(|| AccountDataError::from(DataParseError::unparseable(field))),
+    }
+}
+
+fn position_side(value: &Value) -> Result<PositionSide, AccountDataError> {
+    match value.get("positionSide").and_then(Value::as_str) {
+        Some("BOTH") => Ok(PositionSide::OneWay),
+        Some("LONG") => Ok(PositionSide::Long),
+        Some("SHORT") => Ok(PositionSide::Short),
+        None => Err(AccountDataError::from(DataParseError::missing(
+            "positionSide",
+        ))),
+        Some(_) => Err(AccountDataError::from(DataParseError::unparseable(
+            "positionSide",
+        ))),
+    }
 }
 
 pub(crate) fn unix_millis() -> Result<u64, String> {
@@ -885,44 +930,159 @@ pub(crate) fn normalize_order_state(
     locator: &OrderLocator,
     value: &Value,
 ) -> Result<OrderState, OrderExecutionError> {
-    let requested_quantity = order_decimal(value, "origQty").unwrap_or(Decimal::ZERO);
-    let filled_quantity = order_decimal(value, "executedQty").unwrap_or(Decimal::ZERO);
-    let average_fill_price = order_decimal(value, "avgPrice")
-        .filter(|price| !price.is_zero())
-        .or_else(|| {
-            let quote = order_decimal(value, "cummulativeQuoteQty")?;
-            (!filled_quantity.is_zero()).then_some(quote / filled_quantity)
-        });
+    let requested_quantity = order_decimal(locator, value, "origQty", true)?
+        .ok_or_else(|| indeterminate_order_field(locator, "origQty", "missing"))?;
+    let filled_quantity = order_decimal(locator, value, "executedQty", true)?
+        .ok_or_else(|| indeterminate_order_field(locator, "executedQty", "missing"))?;
+    if requested_quantity.is_sign_negative() {
+        return Err(indeterminate_order_field(
+            locator,
+            "origQty",
+            "negative quantity",
+        ));
+    }
+    if filled_quantity.is_sign_negative() {
+        return Err(indeterminate_order_field(
+            locator,
+            "executedQty",
+            "negative quantity",
+        ));
+    }
+    let average_fill_price = match order_decimal(locator, value, "avgPrice", false)? {
+        Some(price) if price.is_sign_negative() => {
+            return Err(indeterminate_order_field(
+                locator,
+                "avgPrice",
+                "negative price",
+            ));
+        }
+        Some(price) if !price.is_zero() => Some(price),
+        _ => match order_decimal(locator, value, "cummulativeQuoteQty", false)? {
+            Some(quote) if quote.is_sign_negative() => {
+                return Err(indeterminate_order_field(
+                    locator,
+                    "cummulativeQuoteQty",
+                    "negative quote quantity",
+                ));
+            }
+            Some(quote) if !filled_quantity.is_zero() && quote.is_zero() => {
+                return Err(indeterminate_order_field(
+                    locator,
+                    "cummulativeQuoteQty",
+                    "zero quote quantity for a nonzero fill",
+                ));
+            }
+            Some(quote) if !filled_quantity.is_zero() => Some(quote / filled_quantity),
+            _ => None,
+        },
+    };
+    let venue_order_id = value
+        .get("orderId")
+        .and_then(value_as_string)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| indeterminate_order_field(locator, "orderId", "missing or invalid"))?;
+    let status = match value.get("status").and_then(Value::as_str) {
+        Some("NEW" | "PENDING_NEW") => OrderStatus::Open,
+        Some("PARTIALLY_FILLED") => OrderStatus::PartiallyFilled,
+        Some("FILLED") => OrderStatus::Filled,
+        Some("CANCELED") => OrderStatus::Cancelled,
+        Some("REJECTED") => OrderStatus::Rejected,
+        Some("EXPIRED" | "EXPIRED_IN_MATCH") => OrderStatus::Expired,
+        Some(_) => {
+            return Err(indeterminate_order_field(
+                locator,
+                "status",
+                "unknown value",
+            ));
+        }
+        None => {
+            return Err(indeterminate_order_field(
+                locator,
+                "status",
+                "missing or invalid",
+            ));
+        }
+    };
     Ok(OrderState {
         locator: locator.clone(),
-        venue_order_id: value.get("orderId").and_then(value_as_string),
-        status: match value.get("status").and_then(Value::as_str) {
-            Some("NEW" | "PENDING_NEW") => OrderStatus::Open,
-            Some("PARTIALLY_FILLED") => OrderStatus::PartiallyFilled,
-            Some("FILLED") => OrderStatus::Filled,
-            Some("CANCELED") => OrderStatus::Cancelled,
-            Some("REJECTED") => OrderStatus::Rejected,
-            Some("EXPIRED" | "EXPIRED_IN_MATCH") => OrderStatus::Expired,
-            Some(other) => {
-                return Err(OrderExecutionError::InvalidOrder(format!(
-                    "unknown Binance order status {other}"
-                )));
-            }
-            None => OrderStatus::Pending,
-        },
+        venue_order_id: Some(venue_order_id),
+        status,
         requested_quantity,
         filled_quantity,
         average_fill_price,
-        source_version: value
-            .get("updateTime")
-            .or_else(|| value.get("time"))
-            .and_then(Value::as_u64),
-        observed_at_ns: unix_nanos().unwrap_or(i64::MAX),
+        source_version: order_source_version(locator, value)?,
+        observed_at_ns: unix_nanos()
+            .map_err(|error| OrderExecutionError::indeterminate_locator(locator, error))?,
     })
 }
 
-fn order_decimal(value: &Value, field: &str) -> Option<Decimal> {
-    value.get(field).and_then(Value::as_str)?.parse().ok()
+fn indeterminate_order_field(
+    locator: &OrderLocator,
+    field: &str,
+    detail: &str,
+) -> OrderExecutionError {
+    OrderExecutionError::indeterminate_locator(
+        locator,
+        format!("invalid Binance order field {field}: {detail}"),
+    )
+}
+
+fn order_decimal(
+    locator: &OrderLocator,
+    value: &Value,
+    field: &str,
+    required: bool,
+) -> Result<Option<Decimal>, OrderExecutionError> {
+    let Some(value) = value.get(field) else {
+        return if required {
+            Err(indeterminate_order_field(locator, field, "missing"))
+        } else {
+            Ok(None)
+        };
+    };
+    let Some(raw) = value.as_str() else {
+        return Err(indeterminate_order_field(
+            locator,
+            field,
+            "not a decimal string",
+        ));
+    };
+    if raw.trim().is_empty() {
+        return if required {
+            Err(indeterminate_order_field(locator, field, "empty"))
+        } else {
+            Ok(None)
+        };
+    }
+    raw.parse()
+        .map(Some)
+        .map_err(|_| indeterminate_order_field(locator, field, "not a decimal string"))
+}
+
+fn order_source_version(
+    locator: &OrderLocator,
+    value: &Value,
+) -> Result<Option<u64>, OrderExecutionError> {
+    let Some((field, value)) = ["updateTime", "time"]
+        .into_iter()
+        .find_map(|field| value.get(field).map(|value| (field, value)))
+    else {
+        return Ok(None);
+    };
+    let version = value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .ok_or_else(|| indeterminate_order_field(locator, field, "not an unsigned timestamp"))?;
+    let now = unix_millis()
+        .map_err(|error| OrderExecutionError::indeterminate_locator(locator, error))?;
+    if version > now.saturating_add(86_400_000) {
+        return Err(indeterminate_order_field(
+            locator,
+            field,
+            "timestamp is too far in the future",
+        ));
+    }
+    Ok(Some(version))
 }
 
 pub(crate) fn value_as_string(value: &Value) -> Option<String> {

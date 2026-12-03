@@ -98,6 +98,7 @@ pub(super) struct StoreDebugSnapshot {
     pub(super) generated_at: String,
     pub(super) tick_store: TickStoreDebugView,
     pub(super) market_store: MarketStoreDebugView,
+    pub(super) data_anomalies: Vec<arb_engine_core::anomaly_tracker::ProductAnomalyCounts>,
 }
 
 #[derive(Debug, Serialize)]
@@ -232,6 +233,7 @@ pub(super) async fn build_store_debug_snapshot(
 
     Ok(StoreDebugSnapshot {
         generated_at: now_rfc3339().map_err(ApiError::internal)?,
+        data_anomalies: market_store.anomalies().counts(),
         tick_store: TickStoreDebugView {
             value_count,
             market_count: tick_markets.len(),

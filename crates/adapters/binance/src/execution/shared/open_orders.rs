@@ -41,17 +41,24 @@ pub(crate) async fn signed_open_orders(
         .await
         .map_err(|error| OrderExecutionError::Protocol(format!("invalid Binance JSON: {error}")))?;
     if !(200..300).contains(&status) || value.get("code").is_some() {
+        let code = value.get("code").and_then(Value::as_i64).ok_or_else(|| {
+            OrderExecutionError::Protocol(
+                "Binance open-orders rejection omitted a valid code".into(),
+            )
+        })?;
+        let message = value
+            .get("msg")
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+            .ok_or_else(|| {
+                OrderExecutionError::Protocol(
+                    "Binance open-orders rejection omitted a valid message".into(),
+                )
+            })?;
         return Err(crate::shared::private::order_rejection(
             status,
-            value
-                .get("code")
-                .and_then(Value::as_i64)
-                .unwrap_or_default()
-                .to_string(),
-            value
-                .get("msg")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown Binance open-orders rejection"),
+            code.to_string(),
+            message,
         ));
     }
     Ok(value)

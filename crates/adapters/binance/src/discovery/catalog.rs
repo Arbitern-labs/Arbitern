@@ -207,7 +207,10 @@ fn parse_spot_catalog(text: &str) -> Result<Vec<PairCatalogEntry>, PairCatalogEr
         .as_array()
         .ok_or_else(|| PairCatalogError::Protocol("Binance spot catalog omitted symbols".into()))?;
     let mut entries = Vec::new();
-    for item in symbols.iter().filter(|item| item["status"] == "TRADING") {
+    for item in symbols {
+        if required(item, "status")? != "TRADING" {
+            continue;
+        }
         let instrument = required(item, "symbol")?;
         let base = required(item, "baseAsset")?;
         let quote = required(item, "quoteAsset")?;
@@ -226,8 +229,11 @@ fn parse_usdm_catalog(text: &str) -> Result<Vec<PairCatalogEntry>, PairCatalogEr
         PairCatalogError::Protocol("Binance derivatives catalog omitted symbols".into())
     })?;
     let mut entries = Vec::new();
-    for item in symbols.iter().filter(|item| item["status"] == "TRADING") {
-        let contract_type = item["contractType"].as_str().unwrap_or_default();
+    for item in symbols {
+        if required(item, "status")? != "TRADING" {
+            continue;
+        }
+        let contract_type = required(item, "contractType")?;
         // Binance 把链股/RWA 永续标记为 `TRADIFI_PERPETUAL`。目录按“永续产品族”采集，
         // 不能只接受裸 `PERPETUAL`，否则公开接口里的可交易链股会被静默漏掉。
         if !contract_type.ends_with("PERPETUAL") {

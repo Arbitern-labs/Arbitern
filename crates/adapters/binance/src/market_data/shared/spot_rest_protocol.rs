@@ -3,7 +3,10 @@
 //! 本模块把最新价格和 24h ticker JSON 校验并转换为统一 `MarketFrame` 所需值；它不发起 HTTP
 //! 请求、不调度轮询，也不区分具体产品的生命周期实例。BBO 由同一行情功能的 WebSocket 协议提供。
 
-use arb_domain::{MarketFrame, MarketFrameError, MarketType, TickType, Venue, market_pair_id};
+use arb_domain::{
+    MarketFrame, MarketFrameError, MarketType, TickType, Venue, data_anomaly::DataParseError,
+    market_pair_id,
+};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::str::FromStr;
@@ -127,6 +130,18 @@ pub(crate) enum SpotRestProtocolError {
     TimestampOutOfRange(i64),
     #[error("spot REST parser does not support market type {0:?}")]
     UnsupportedMarketType(MarketType),
+}
+
+impl SpotRestProtocolError {
+    pub(crate) fn data_error(&self) -> Option<DataParseError> {
+        match self {
+            Self::Json(_) => Some(DataParseError::unparseable("response")),
+            Self::Frame(_) => Some(DataParseError::unparseable("frame")),
+            Self::InvalidNumber(field, _) => Some(DataParseError::unparseable(field)),
+            Self::TimestampOutOfRange(_) => Some(DataParseError::unparseable("timestamp")),
+            Self::UnsupportedMarketType(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]

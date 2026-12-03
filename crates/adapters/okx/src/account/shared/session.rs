@@ -7,6 +7,7 @@ use crate::execution::swap::OkxSwapContractSpec;
 use crate::shared::{auth::rest_timestamp, credentials::OkxCredentials};
 use ::time::OffsetDateTime;
 use adapter_polling::websocket::send as send_ws;
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountEvent, AccountInstrument, AccountOrderCause, AccountOrderKey,
     AccountOrderUpdate, AccountPosition, AccountRisk, AccountScope, AccountSnapshot,
@@ -39,6 +40,10 @@ const PRIVATE_WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PRIVATE_WS_AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const PRIVATE_WS_HEARTBEAT_IDLE: Duration = Duration::from_secs(20);
 const PRIVATE_WS_PONG_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn parse_error(error: DataParseError) -> AccountDataError {
+    AccountDataError::from(error)
+}
 
 #[derive(Clone)]
 pub(crate) struct OkxPrivateAccountClient {
@@ -97,10 +102,15 @@ impl OkxPrivateAccountClient {
             .json()
             .await
             .map_err(|error| AccountDataError::Transport(format!("invalid JSON: {error}")))?;
-        let code = value
-            .get("code")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let code = match value.get("code") {
+            Some(value) => value
+                .as_str()
+                .ok_or_else(|| parse_error(DataParseError::unparseable("code")))?,
+            None if (200..300).contains(&status) => {
+                return Err(parse_error(DataParseError::missing("code")));
+            }
+            None => "",
+        };
         if !(200..300).contains(&status) || code != "0" {
             return Err(AccountDataError::Rejected {
                 status,
@@ -117,10 +127,7 @@ impl OkxPrivateAccountClient {
 
     pub(crate) async fn position_instruments(&self) -> Result<Vec<String>, AccountDataError> {
         let value = self.get("/api/v5/account/positions?instType=SWAP").await?;
-        let rows = value
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| AccountDataError::Transport("OKX positions has no data".into()))?;
+        let rows = required_rows(&value, "data")?;
         let mut instruments = HashSet::new();
         for row in rows {
             if text(row, "instType")? != "SWAP" {
@@ -194,8 +201,13 @@ impl OkxPrivateAccountClient {
         );
         let details = balance_value
             .pointer("/data/0/details")
-            .and_then(Value::as_array)
-            .ok_or_else(|| AccountDataError::Transport("OKX balance has no details".into()))?;
+            .ok_or_else(|| parse_error(DataParseError::missing("details")))
+            .and_then(|value| {
+                value
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .ok_or_else(|| parse_error(DataParseError::unparseable("details")))
+            })?;
         let mut balances = Vec::new();
         for market_type in markets.iter().copied() {
             for row in details {
@@ -207,20 +219,14 @@ impl OkxPrivateAccountClient {
                         asset: text(row, "ccy")?.into(),
                     },
                     total,
-                    available: decimal_or_zero(row, "availBal"),
-                    source_version: row
-                        .get("uTime")
-                        .and_then(Value::as_str)
-                        .and_then(|value| value.parse().ok()),
+                    available: required_available_decimal(row)?,
+                    source_version: checked_optional_u64(row, "uTime")?,
                     observed_at_ns,
                     source: "REST /api/v5/account/balance".into(),
                 });
             }
         }
-        let position_rows = position_value
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| AccountDataError::Transport("OKX positions has no data".into()))?;
+        let position_rows = required_rows(position_value, "data")?;
         let mut positions = Vec::new();
         for instrument in &request.instruments {
             if matches!(
@@ -268,11 +274,7 @@ impl OkxPrivateAccountClient {
                 ));
             }
             for row in matching {
-                let side = match row.get("posSide").and_then(Value::as_str) {
-                    Some("long") => PositionSide::Long,
-                    Some("short") => PositionSide::Short,
-                    _ => PositionSide::OneWay,
-                };
+                let side = snapshot_position_side(row, instrument)?;
                 let signed_quantity = base_quantity(
                     contract_multipliers,
                     instrument.key.market_type,
@@ -284,12 +286,10 @@ impl OkxPrivateAccountClient {
                     instrument,
                     side,
                     signed_quantity.abs(),
-                    optional_decimal(row, "avgPx"),
-                    optional_decimal(row, "liqPx"),
-                    optional_decimal(row, "lever"),
-                    row.get("uTime")
-                        .and_then(Value::as_str)
-                        .and_then(|value| value.parse().ok()),
+                    strict_optional_decimal(row, "avgPx")?,
+                    strict_optional_decimal(row, "liqPx")?,
+                    strict_optional_decimal(row, "lever")?,
+                    checked_optional_u64(row, "uTime")?,
                     observed_at_ns,
                     "REST /api/v5/account/positions",
                 );
@@ -384,21 +384,160 @@ fn account_position(
     }
 }
 
-fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> {
+fn text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, AccountDataError> {
     value
         .get(field)
         .and_then(Value::as_str)
-        .ok_or_else(|| AccountDataError::Transport(format!("missing OKX field {field}")))
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| parse_error(DataParseError::missing(field)))
 }
 
-fn decimal_or_zero(value: &Value, field: &str) -> Decimal {
-    optional_decimal(value, field).unwrap_or(Decimal::ZERO)
-}
-
-fn required_decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {
+fn required_decimal(value: &Value, field: &'static str) -> Result<Decimal, AccountDataError> {
     required_text(value, field)?
         .parse()
-        .map_err(|_| AccountDataError::Transport(format!("invalid OKX decimal field {field}")))
+        .map_err(|_| parse_error(DataParseError::unparseable(field)))
+}
+
+fn required_nonnegative_decimal(
+    value: &Value,
+    field: &'static str,
+) -> Result<Decimal, AccountDataError> {
+    let decimal = required_decimal(value, field)?;
+    if decimal.is_sign_negative() {
+        return Err(parse_error(DataParseError::implausible(field)));
+    }
+    Ok(decimal)
+}
+
+fn required_positive_decimal(
+    value: &Value,
+    field: &'static str,
+) -> Result<Decimal, AccountDataError> {
+    let decimal = required_nonnegative_decimal(value, field)?;
+    if decimal.is_zero() {
+        return Err(parse_error(DataParseError::implausible(field)));
+    }
+    Ok(decimal)
+}
+
+fn strict_optional_decimal(
+    value: &Value,
+    field: &'static str,
+) -> Result<Option<Decimal>, AccountDataError> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) if raw.is_empty() => Ok(None),
+        Some(value) => {
+            let decimal: Decimal = value
+                .as_str()
+                .and_then(|raw| raw.parse().ok())
+                .ok_or_else(|| parse_error(DataParseError::unparseable(field)))?;
+            if decimal.is_sign_negative() {
+                return Err(parse_error(DataParseError::implausible(field)));
+            }
+            Ok((!decimal.is_zero()).then_some(decimal))
+        }
+    }
+}
+
+fn required_available_decimal(value: &Value) -> Result<Decimal, AccountDataError> {
+    let mut saw_empty = false;
+    for field in ["availBal", "availEq"] {
+        match value.get(field) {
+            None => {}
+            Some(Value::String(raw)) if raw.is_empty() => saw_empty = true,
+            Some(_) => return required_decimal(value, field),
+        }
+    }
+    if saw_empty {
+        Err(parse_error(DataParseError::unparseable("availBal")))
+    } else {
+        Err(parse_error(DataParseError::missing("availBal")))
+    }
+}
+
+fn required_any_text(
+    value: &Value,
+    primary: &'static str,
+    fallback: &'static str,
+) -> Result<String, AccountDataError> {
+    for field in [primary, fallback] {
+        if let Some(candidate) = value.get(field)
+            && !matches!(candidate, Value::String(raw) if raw.is_empty())
+        {
+            return Ok(required_text(value, field)?.to_owned());
+        }
+    }
+    Err(parse_error(DataParseError::missing(primary)))
+}
+
+fn required_any_decimal(
+    value: &Value,
+    primary: &'static str,
+    fallback: &'static str,
+) -> Result<Decimal, AccountDataError> {
+    for field in [primary, fallback] {
+        if let Some(candidate) = value.get(field)
+            && !matches!(candidate, Value::String(raw) if raw.is_empty())
+        {
+            return required_decimal(value, field);
+        }
+    }
+    Err(parse_error(DataParseError::missing(primary)))
+}
+
+fn optional_array<'a>(
+    value: &'a Value,
+    field: &'static str,
+) -> Result<Option<&'a [Value]>, AccountDataError> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_array()
+            .map(|rows| Some(rows.as_slice()))
+            .ok_or_else(|| parse_error(DataParseError::unparseable(field))),
+    }
+}
+
+fn required_rows<'a>(
+    value: &'a Value,
+    field: &'static str,
+) -> Result<&'a [Value], AccountDataError> {
+    match value.get(field) {
+        None => Err(parse_error(DataParseError::missing(field))),
+        Some(value) => value
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(|| parse_error(DataParseError::unparseable(field))),
+    }
+}
+
+fn snapshot_position_side(
+    value: &Value,
+    instrument: &AccountInstrument,
+) -> Result<PositionSide, AccountDataError> {
+    match value.get("posSide").and_then(Value::as_str) {
+        Some("long") => Ok(PositionSide::Long),
+        Some("short") => Ok(PositionSide::Short),
+        Some("net") if instrument.key.market_type != MarketType::CrossMargin => {
+            Ok(PositionSide::OneWay)
+        }
+        Some("net") | None if instrument.key.market_type == MarketType::CrossMargin => {
+            match value.get("posCcy").and_then(Value::as_str) {
+                Some(asset) if asset.eq_ignore_ascii_case(&instrument.base_asset) => {
+                    Ok(PositionSide::Long)
+                }
+                Some(asset) if asset.eq_ignore_ascii_case(&instrument.quote_asset) => {
+                    Ok(PositionSide::Short)
+                }
+                None => Err(parse_error(DataParseError::missing("positionSide"))),
+                Some(_) => Err(parse_error(DataParseError::unparseable("positionSide"))),
+            }
+        }
+        // Net-mode OKX snapshots omit posSide; absence is the documented OneWay form.
+        None => Ok(PositionSide::OneWay),
+        Some(_) => Err(parse_error(DataParseError::unparseable("positionSide"))),
+    }
 }
 
 fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
@@ -925,7 +1064,6 @@ impl AccountStreamContext {
 
 #[derive(Default)]
 struct AccountStreamState {
-    balances: HashMap<String, Decimal>,
     seen_trade_ids: HashSet<(String, String)>,
 }
 
@@ -956,32 +1094,28 @@ fn parse_private_events(
     let channel = value
         .pointer("/arg/channel")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .ok_or_else(|| parse_error(DataParseError::missing("channel")))?;
     match channel {
-        "account" => parse_account_channel(&value, context, state, received_at_ns),
+        "account" => parse_account_channel(&value, context, received_at_ns),
         "positions" => parse_positions_channel(&value, context, received_at_ns),
         "orders" => parse_orders_channel(&value, context, state, received_at_ns),
         "balance_and_position" => {
-            parse_balance_and_position_channel(&value, context, state, received_at_ns)
+            parse_balance_and_position_channel(&value, context, received_at_ns)
         }
-        _ => Ok(Vec::new()),
+        _ => Err(parse_error(DataParseError::unparseable("channel"))),
     }
 }
 
 fn parse_account_channel(
     value: &Value,
     context: &AccountStreamContext,
-    state: &mut AccountStreamState,
     received_at_ns: i64,
 ) -> Result<Vec<AccountEvent>, AccountDataError> {
-    let rows = value
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AccountDataError::Transport("OKX account event has no data".into()))?;
+    let rows = required_rows(value, "data")?;
     let mut events = Vec::new();
     for item in rows {
-        let item_version = optional_u64(item, "uTime");
-        let item_time = timestamp_ns(item_version, received_at_ns);
+        let item_version = checked_optional_u64(item, "uTime")?;
+        let item_time = timestamp_ns_checked(item_version, received_at_ns)?;
         events.push(AccountEvent::Risk(AccountRisk {
             account: context.account.clone(),
             market_type: context.market_type,
@@ -994,21 +1128,13 @@ fn parse_account_channel(
             observed_at_ns: item_time,
             source: "OKX private WS account mgnRatio".into(),
         }));
-        let details = item
-            .get("details")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                AccountDataError::Transport("OKX account event has no details".into())
-            })?;
+        let details = required_rows(item, "details")?;
         for row in details {
             let asset = required_text(row, "ccy")?;
             let total = required_decimal(row, "cashBal")?;
-            let available = decimal_field(row, "availBal")
-                .or_else(|| decimal_field(row, "availEq"))
-                .unwrap_or(total);
-            let version = optional_u64(row, "uTime").or(item_version);
-            let observed_at_ns = timestamp_ns(version, item_time);
-            state.balances.insert(asset.to_ascii_uppercase(), total);
+            let available = required_available_decimal(row)?;
+            let version = checked_optional_u64(row, "uTime")?.or(item_version);
+            let observed_at_ns = timestamp_ns_checked(version, item_time)?;
             events.push(AccountEvent::Balance(AccountBalance {
                 key: BalanceKey {
                     account: context.account.clone(),
@@ -1040,17 +1166,19 @@ fn parse_positions_channel(
     context: &AccountStreamContext,
     received_at_ns: i64,
 ) -> Result<Vec<AccountEvent>, AccountDataError> {
-    let rows = value
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AccountDataError::Transport("OKX positions event has no data".into()))?;
+    let rows = required_rows(value, "data")?;
     let mut events = Vec::new();
     for row in rows {
         // 先按受管范围过滤：账户里未受管合约没有目录乘数，换算前不过滤会让整条私有流断开重连。
         if !context.accepts_instrument(required_text(row, "instId")?) {
             continue;
         }
-        let position = parse_position(row, context, optional_u64(row, "uTime"), received_at_ns)?;
+        let position = parse_position(
+            row,
+            context,
+            checked_optional_u64(row, "uTime")?,
+            received_at_ns,
+        )?;
         events.push(AccountEvent::Position(position));
     }
     Ok(events)
@@ -1059,39 +1187,23 @@ fn parse_positions_channel(
 fn parse_balance_and_position_channel(
     value: &Value,
     context: &AccountStreamContext,
-    state: &mut AccountStreamState,
     received_at_ns: i64,
 ) -> Result<Vec<AccountEvent>, AccountDataError> {
-    let rows = value.get("data").and_then(Value::as_array).ok_or_else(|| {
-        AccountDataError::Transport("OKX balance/position event has no data".into())
-    })?;
+    let rows = required_rows(value, "data")?;
     let mut events = Vec::new();
     for item in rows {
-        let version = optional_u64(item, "uTime")
-            .or_else(|| optional_u64(item, "pTime"))
-            .or_else(|| optional_u64(value, "ts"));
-        let observed_at_ns = timestamp_ns(version, received_at_ns);
-        if let Some(balances) = item.get("balData").and_then(Value::as_array) {
+        let version = checked_optional_u64(item, "uTime")?
+            .or(checked_optional_u64(item, "pTime")?)
+            .or(checked_optional_u64(value, "ts")?);
+        let observed_at_ns = timestamp_ns_checked(version, received_at_ns)?;
+        if let Some(balances) = optional_array(item, "balData")? {
             for row in balances {
                 let asset = required_text(row, "ccy")?;
                 let total = required_decimal(row, "cashBal")?;
-                state.balances.insert(asset.to_ascii_uppercase(), total);
-                let row_version = optional_u64(row, "uTime").or(version);
-                let row_time = timestamp_ns(row_version, observed_at_ns);
-                events.push(AccountEvent::Balance(AccountBalance {
-                    key: BalanceKey {
-                        account: context.account.clone(),
-                        market_type: context.market_type,
-                        asset: asset.to_owned(),
-                    },
-                    total,
-                    available: decimal_field(row, "availBal")
-                        .or_else(|| decimal_field(row, "availEq"))
-                        .unwrap_or(total),
-                    source_version: row_version,
-                    observed_at_ns: row_time,
-                    source: "OKX private WS balance_and_position".into(),
-                }));
+                let row_version = checked_optional_u64(row, "uTime")?.or(version);
+                let row_time = timestamp_ns_checked(row_version, observed_at_ns)?;
+                // balData supplies cashBal but has no available balance. The account channel
+                // publishes the complete balance used by opening admission.
                 if context.market_type == MarketType::Spot {
                     events.extend(spot_positions_from_balance(
                         context,
@@ -1103,13 +1215,13 @@ fn parse_balance_and_position_channel(
                 }
             }
         }
-        if let Some(positions) = item.get("posData").and_then(Value::as_array) {
+        if let Some(positions) = optional_array(item, "posData")? {
             for row in positions {
                 let instrument = required_text(row, "instId")?;
                 if !context.accepts_instrument(instrument) {
                     continue;
                 }
-                let row_version = optional_u64(row, "uTime").or(version);
+                let row_version = checked_optional_u64(row, "uTime")?.or(version);
                 let position = parse_position(row, context, row_version, observed_at_ns)?;
                 events.push(AccountEvent::Position(position));
             }
@@ -1125,11 +1237,9 @@ fn parse_orders_channel(
     state: &mut AccountStreamState,
     received_at_ns: i64,
 ) -> Result<Vec<AccountEvent>, AccountDataError> {
-    let rows = value
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AccountDataError::Transport("OKX orders event has no data".into()))?;
+    let rows = required_rows(value, "data")?;
     let mut events = Vec::new();
+    let mut trade_ids = HashSet::new();
     for row in rows {
         let instrument = required_text(row, "instId")?;
         if !context.accepts_instrument(instrument) {
@@ -1147,24 +1257,18 @@ fn parse_orders_channel(
                 .map(|trade_id| format!("system:{trade_id}"))
         });
         let Some(order_id) = order_id else {
-            return Err(AccountDataError::Transport(
-                "OKX order event has no order id".into(),
-            ));
+            return Err(parse_error(DataParseError::missing("ordId")));
         };
-        let version = optional_u64(row, "uTime")
-            .or_else(|| optional_u64(row, "fillTime"))
-            .or_else(|| optional_u64(row, "cTime"));
-        let observed_at_ns = timestamp_ns(version, received_at_ns);
-        let requested_quantity = context.base_quantity(
-            instrument,
-            decimal_field(row, "sz").unwrap_or(Decimal::ZERO),
-        )?;
-        let filled_quantity = context.base_quantity(
-            instrument,
-            decimal_field(row, "accFillSz").unwrap_or(Decimal::ZERO),
-        )?;
+        let version = checked_optional_u64(row, "uTime")?
+            .or(checked_optional_u64(row, "fillTime")?)
+            .or(checked_optional_u64(row, "cTime")?);
+        let observed_at_ns = timestamp_ns_checked(version, received_at_ns)?;
+        let requested_quantity =
+            context.base_quantity(instrument, required_nonnegative_decimal(row, "sz")?)?;
+        let filled_quantity =
+            context.base_quantity(instrument, required_nonnegative_decimal(row, "accFillSz")?)?;
         let side = order_side(row)?;
-        let position_side = position_side_for_context(row, context);
+        let position_side = position_side_for_context(row, context)?;
         let status = order_status(row)?;
         let reason = match cause {
             AccountOrderCause::Regular => nonempty_text(row, "cancelSource"),
@@ -1183,7 +1287,7 @@ fn parse_orders_channel(
             status,
             requested_quantity,
             filled_quantity,
-            average_fill_price: nonzero_decimal_field(row, "avgPx"),
+            average_fill_price: strict_optional_decimal(row, "avgPx")?,
             cause,
             reason,
             source_version: version,
@@ -1191,37 +1295,24 @@ fn parse_orders_channel(
             source: "OKX private WS orders".into(),
         }));
 
-        let Some(trade_id) = nonempty_text(row, "tradeId") else {
+        let Some(trade_id) = optional_id_checked(row, "tradeId")? else {
             continue;
         };
-        if state
-            .seen_trade_ids
-            .contains(&(instrument.to_owned(), trade_id.clone()))
-        {
+        let trade_key = (instrument.to_owned(), trade_id.clone());
+        if state.seen_trade_ids.contains(&trade_key) || !trade_ids.insert(trade_key) {
             continue;
         }
-        let fill_size = context.base_quantity(
-            instrument,
-            decimal_field(row, "fillSz").unwrap_or(Decimal::ZERO),
-        )?;
-        let Some(fill_price) = nonzero_decimal_field(row, "fillPx") else {
-            continue;
-        };
-        if fill_size.is_zero() {
-            continue;
-        }
-        state
-            .seen_trade_ids
-            .insert((instrument.to_owned(), trade_id.clone()));
+        let fill_size =
+            context.base_quantity(instrument, required_positive_decimal(row, "fillSz")?)?;
+        let fill_price = required_positive_decimal(row, "fillPx")?;
         let signed_quantity = match side {
             OrderSide::Buy => fill_size.abs(),
             OrderSide::Sell => -fill_size.abs(),
         };
-        let fill_time = optional_u64(row, "fillTime")
-            .or(version)
-            .map_or(observed_at_ns, |value| {
-                timestamp_ns(Some(value), observed_at_ns)
-            });
+        let fill_time = timestamp_ns_checked(
+            checked_optional_u64(row, "fillTime")?.or(version),
+            observed_at_ns,
+        )?;
         events.push(AccountEvent::Fill(TradeFill {
             account: context.account.clone(),
             market_type: context.market_type,
@@ -1231,8 +1322,8 @@ fn parse_orders_channel(
             client_order_id: nonempty_text(row, "clOrdId"),
             signed_quantity,
             price: fill_price,
-            fee_asset: nonempty_text(row, "fillFeeCcy").or_else(|| nonempty_text(row, "feeCcy")),
-            fee: decimal_field(row, "fillFee").or_else(|| decimal_field(row, "fee")),
+            fee_asset: Some(required_any_text(row, "fillFeeCcy", "feeCcy")?),
+            fee: Some(required_any_decimal(row, "fillFee", "fee")?),
             liquidity: match nonempty_text(row, "execType").as_deref() {
                 Some("M") => LiquidityRole::Maker,
                 Some("T") => LiquidityRole::Taker,
@@ -1243,6 +1334,7 @@ fn parse_orders_channel(
             source: "OKX private WS orders".into(),
         }));
     }
+    state.seen_trade_ids.extend(trade_ids);
     Ok(events)
 }
 
@@ -1253,9 +1345,9 @@ fn parse_position(
     received_at_ns: i64,
 ) -> Result<AccountPosition, AccountDataError> {
     let instrument = required_text(row, "instId")?;
-    let side = position_side_for_context(row, context);
+    let side = position_side_for_context(row, context)?;
     let signed_quantity = context.base_quantity(instrument, required_decimal(row, "pos")?)?;
-    let observed_at_ns = timestamp_ns(version, received_at_ns);
+    let observed_at_ns = timestamp_ns_checked(version, received_at_ns)?;
     let position = AccountPosition {
         key: PositionKey {
             account: context.account.clone(),
@@ -1266,9 +1358,9 @@ fn parse_position(
         risk_metrics: Vec::new(),
         net_side: None,
         quantity: signed_quantity.abs(),
-        entry_price: nonzero_decimal_field(row, "avgPx"),
-        liquidation_price: nonzero_decimal_field(row, "liqPx"),
-        leverage: nonzero_decimal_field(row, "lever"),
+        entry_price: strict_optional_decimal(row, "avgPx")?,
+        liquidation_price: strict_optional_decimal(row, "liqPx")?,
+        leverage: strict_optional_decimal(row, "lever")?,
         source_version: version,
         observed_at_ns,
         source: "OKX private WS positions".into(),
@@ -1314,12 +1406,12 @@ fn spot_positions_from_balance(
         .collect()
 }
 
-fn required_text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> {
+fn required_text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, AccountDataError> {
     value
         .get(field)
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| AccountDataError::Transport(format!("OKX private event missing {field}")))
+        .ok_or_else(|| parse_error(DataParseError::missing(field)))
 }
 
 fn nonempty_text(value: &Value, field: &str) -> Option<String> {
@@ -1328,6 +1420,18 @@ fn nonempty_text(value: &Value, field: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn optional_id_checked(
+    value: &Value,
+    field: &'static str,
+) -> Result<Option<String>, AccountDataError> {
+    match value.get(field) {
+        None => Ok(None),
+        Some(Value::String(raw)) if raw.is_empty() => Ok(None),
+        Some(Value::String(raw)) => Ok(Some(raw.to_owned())),
+        Some(_) => Err(parse_error(DataParseError::unparseable(field))),
+    }
 }
 
 fn decimal_field(value: &Value, field: &str) -> Option<Decimal> {
@@ -1388,49 +1492,73 @@ fn account_risk_metrics(
     metrics
 }
 
-fn nonzero_decimal_field(value: &Value, field: &str) -> Option<Decimal> {
-    decimal_field(value, field).filter(|value| !value.is_zero())
-}
-
-fn optional_u64(value: &Value, field: &str) -> Option<u64> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.parse().ok())
-}
-
-fn timestamp_ns(version_ms: Option<u64>, fallback_ns: i64) -> i64 {
-    version_ms
-        .and_then(|value| i64::try_from(value).ok())
-        .map_or(fallback_ns, |value| value.saturating_mul(1_000_000))
-}
-
-fn position_side(value: &Value, market_type: MarketType) -> PositionSide {
-    match value.get("posSide").and_then(Value::as_str) {
-        Some("long") => PositionSide::Long,
-        Some("short") => PositionSide::Short,
-        Some("net") if market_type != MarketType::CrossMargin => PositionSide::OneWay,
-        _ => PositionSide::OneWay,
+fn checked_optional_u64(
+    value: &Value,
+    field: &'static str,
+) -> Result<Option<u64>, AccountDataError> {
+    match value.get(field) {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .or_else(|| value.as_str()?.parse().ok())
+            .map(Some)
+            .ok_or_else(|| parse_error(DataParseError::unparseable(field))),
     }
 }
 
-fn position_side_for_context(value: &Value, context: &AccountStreamContext) -> PositionSide {
-    let side = position_side(value, context.market_type);
+fn timestamp_ns_checked(
+    version_ms: Option<u64>,
+    fallback_ns: i64,
+) -> Result<i64, AccountDataError> {
+    let Some(version_ms) = version_ms else {
+        return Ok(fallback_ns);
+    };
+    let timestamp = i64::try_from(version_ms)
+        .ok()
+        .and_then(|value| value.checked_mul(1_000_000))
+        .ok_or_else(|| parse_error(DataParseError::implausible("timestamp")))?;
+    let now = unix_nanos()?;
+    if timestamp > now.saturating_add(86_400_000_000_000) {
+        return Err(parse_error(DataParseError::implausible("timestamp")));
+    }
+    Ok(timestamp)
+}
+
+fn position_side(
+    value: &Value,
+    _market_type: MarketType,
+) -> Result<PositionSide, AccountDataError> {
+    match value.get("posSide").and_then(Value::as_str) {
+        Some("long") => Ok(PositionSide::Long),
+        Some("short") => Ok(PositionSide::Short),
+        // Net-mode OKX position updates omit posSide; absence is the documented OneWay form.
+        Some("net") | None => Ok(PositionSide::OneWay),
+        Some(_) => Err(parse_error(DataParseError::unparseable("positionSide"))),
+    }
+}
+
+fn position_side_for_context(
+    value: &Value,
+    context: &AccountStreamContext,
+) -> Result<PositionSide, AccountDataError> {
+    let side = position_side(value, context.market_type)?;
     if side != PositionSide::OneWay || context.market_type != MarketType::CrossMargin {
-        return side;
+        return Ok(side);
     }
     let Some(instrument) = value
         .get("instId")
         .and_then(Value::as_str)
         .and_then(|instrument| context.instruments.get(instrument))
     else {
-        return side;
+        return Err(parse_error(DataParseError::missing("positionSide")));
     };
     match value.get("posCcy").and_then(Value::as_str) {
-        Some(asset) if asset.eq_ignore_ascii_case(&instrument.base_asset) => PositionSide::Long,
-        Some(asset) if asset.eq_ignore_ascii_case(&instrument.quote_asset) => PositionSide::Short,
-        _ => side,
+        Some(asset) if asset.eq_ignore_ascii_case(&instrument.base_asset) => Ok(PositionSide::Long),
+        Some(asset) if asset.eq_ignore_ascii_case(&instrument.quote_asset) => {
+            Ok(PositionSide::Short)
+        }
+        None => Err(parse_error(DataParseError::missing("positionSide"))),
+        Some(_) => Err(parse_error(DataParseError::unparseable("positionSide"))),
     }
 }
 
@@ -1438,9 +1566,8 @@ fn order_side(value: &Value) -> Result<OrderSide, AccountDataError> {
     match value.get("side").and_then(Value::as_str) {
         Some("buy") => Ok(OrderSide::Buy),
         Some("sell") => Ok(OrderSide::Sell),
-        _ => Err(AccountDataError::Transport(
-            "OKX order event has invalid side".into(),
-        )),
+        None => Err(parse_error(DataParseError::missing("side"))),
+        Some(_) => Err(parse_error(DataParseError::unparseable("side"))),
     }
 }
 
@@ -1450,12 +1577,8 @@ fn order_status(value: &Value) -> Result<OrderStatus, AccountDataError> {
         Some("partially_filled") => Ok(OrderStatus::PartiallyFilled),
         Some("filled") => Ok(OrderStatus::Filled),
         Some("canceled" | "mmp_canceled") => Ok(OrderStatus::Cancelled),
-        Some(_) => Err(AccountDataError::Transport(
-            "OKX order event has invalid state".into(),
-        )),
-        None => Err(AccountDataError::Transport(
-            "OKX order event has no state".into(),
-        )),
+        Some(_) => Err(parse_error(DataParseError::unparseable("state"))),
+        None => Err(parse_error(DataParseError::missing("state"))),
     }
 }
 
@@ -1578,7 +1701,7 @@ mod tests {
         }
         let valid = serde_json::json!({
             "arg":{"channel":"account"},
-            "data":[{"details":[{"ccy":"USDT","cashBal":"0"}]}]
+            "data":[{"details":[{"ccy":"USDT","cashBal":"0","availBal":"0"}]}]
         });
         let mut state = AccountStreamState::default();
         assert!(parse_private_events(&valid.to_string(), &context, &mut state, 1).is_ok());
@@ -1813,11 +1936,24 @@ mod tests {
             "fillSz":"1","fillPx":"49900","fillTime":"1700000000003",
             "tradeId":"-2","uTime":"1700000000003","category":"full_liquidation"}]
         }"#;
-        let events = parse_private_events(liquidation, &context, &mut state, 1).unwrap();
+        assert!(
+            parse_private_events(liquidation, &context, &mut state, 1).is_err(),
+            "a filled order cannot publish fabricated fee data"
+        );
+        let liquidation = liquidation.replace(
+            r#""category":"full_liquidation""#,
+            r#""category":"full_liquidation","fillFee":"-0.25","fillFeeCcy":"USDT""#,
+        );
+        let events = parse_private_events(&liquidation, &context, &mut state, 1).unwrap();
         assert!(
             matches!(events[0], AccountEvent::Order(ref value) if value.cause == AccountOrderCause::Liquidation && value.status == OrderStatus::Filled)
         );
+    }
 
+    #[test]
+    fn funding_position_update_does_not_invent_an_available_balance() {
+        let context = swap_context();
+        let mut state = AccountStreamState::default();
         let funding = r#"{
           "arg":{"channel":"balance_and_position"},
           "data":[{"eventType":"funding_fee","pTime":"1700000000004",
@@ -1827,7 +1963,7 @@ mod tests {
         }"#;
         let events = parse_private_events(funding, &context, &mut state, 1).unwrap();
         assert!(
-            events
+            !events
                 .iter()
                 .any(|event| matches!(event, AccountEvent::Balance(_)))
         );

@@ -1,5 +1,11 @@
 # 外部服務與協議集成
 
+## 行情與賬戶資料異常
+
+Binance 和 OKX 支援 `market.data_anomaly` Core 事件。事件帶有交易所、產品、可識別的品種、欄位、原因與處置。原因為 `missing`、`unparseable` 或 `implausible`，處置為 `dropped`、`halted` 或 `degraded`。同一異常每十分鐘最多發送一次，恢復事件帶 `cleared: true`。通知插件可按已授權品種接收事件。受權限保護的 `GET /api/v1/debug/stores` 在 `data_anomalies` 列出各交易所和產品的進程內計數。
+
+下單回覆缺少可判定結果的欄位時，使用原訂單定位資訊確認結果。可辨識的交易所拒單仍按照原有拒單分類。Binance Stock 使用訂單詳情端點按交易所訂單 ID 或原客戶端訂單 ID 查詢；撤單仍按交易所訂單 ID。
+
 賬戶綁定與空幣對快照（2026-10-12）：用戶確認密鑰驗證失敗也保存憑據供排障，身份/模式/產品發現規則保留，失敗記錄不啓動同步或執行。OKX Spot/Cross Margin 與 Kraken Spot 的 REST 快照現在從產品上下文補全空受管幣對請求的餘額覆蓋範圍，避免被賬戶鏡像以“snapshot must declare position or balance coverage”拒絕；餘額和賬戶風險無需受管幣對，倉位仍按 instrument scope。同根因檢查覆蓋其餘 Venue 的現金產品 REST 快照與相關 WS：其他現金產品已有明確產品上下文，OKX/Kraken WS 也已有產品上下文；衍生品仍保持既有元數據前置條件。未進行各交易所真實賬戶全覆蓋驗收。
 
 清理訂單身份與參數拒絕（2026-09-22，未部署）：正常／補倉／清理複用 18 位字母數字 ID。OKX Spot、Cross Margin、Swap/Futures 包裝共用 ID 校驗和響應分類；`clOrdId` 在發出前檢查 1–32 位 ASCII 字母數字，原生 `ordId` 恢復不受空客戶端 ID 影響。單單失敗信封 `code=1` 保留 `data[0].sCode/sMsg`，`51000` 參數拒絕歸一爲 `InvalidOrder`；`50004` 和未分類錯誤繼續保留原單。同類檢查同步修正 Bybit、Bitget 共享 REST 與 Kraken Spot 賬戶／訂單／歷史路徑的明確參數、認證錯誤分類，避免 HTTP 200 業務拒絕被誤當成臨時故障。依據與橫向 ID 檢查見[訂單執行契約](./order-execution.md#統一訂單語義)。

@@ -9,6 +9,7 @@ use super::rest_protocol::{
 };
 use adapter_polling::rest::run_poll_jobs;
 use adapter_polling::{HaltedInstruments, is_auxiliary_tick, rest_last_price};
+use arb_domain::data_anomaly::{DataParseError, validate_instrument};
 use arb_domain::{
     FundingRateQuote, HistoricalRatePoint, HistoricalRateSeries, HistoricalRateType,
     InstrumentKind, InstrumentMetadata, InstrumentTradingStatus, KlinePoint, KlineSeries,
@@ -24,7 +25,7 @@ use std::{
     collections::{HashMap, HashSet},
     error::Error,
     str::FromStr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
@@ -160,36 +161,12 @@ pub(crate) async fn fetch_instrument_metadata(
     )
     .await?;
     select_metadata(
-        parse_instruments(&body, received)?,
+        parse_instrument_rows(&body, received, |symbol| symbol == subscription.instrument)?
+            .into_iter()
+            .map(|(_, result)| result)
+            .collect::<Result<_, _>>()?,
         subscription.instrument.as_str(),
     )
-}
-
-/// Fetches every OKX Swap `ctVal` in one catalog request so WebSocket BBO contract sizes can be
-/// expressed in base units, the same unit as instrument rules and the execution port.
-pub(crate) async fn fetch_contract_multipliers()
--> Result<HashMap<String, Decimal>, OkxReferenceError> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = Client::builder()
-        .timeout(METADATA_REQUEST_TIMEOUT)
-        .build()?;
-    let (body, received) = request(
-        &client,
-        "/api/v5/public/instruments",
-        &[("instType", "SWAP")],
-        METADATA_REQUEST_TIMEOUT,
-    )
-    .await?;
-    Ok(parse_instruments(&body, received)?
-        .into_iter()
-        .filter_map(|event| match event {
-            ReferenceData::Instrument(metadata) => metadata
-                .contract_multiplier
-                .filter(|multiplier| *multiplier > Decimal::ZERO)
-                .map(|multiplier| (metadata.instrument, multiplier)),
-            _ => None,
-        })
-        .collect())
 }
 
 fn validate_subscription(subscription: &Subscription) -> Result<(), OkxReferenceError> {
@@ -341,6 +318,7 @@ pub(crate) struct OkxReferencePoller {
     market_store: Arc<dyn MarketStoreWriter>,
     status: mpsc::Sender<AdapterStatus>,
     index_map: RwLock<OkxIndexMap>,
+    contract_multipliers: Arc<Mutex<HashMap<String, Decimal>>>,
     halted: HaltedInstruments,
 }
 
@@ -349,6 +327,7 @@ impl OkxReferencePoller {
         market_tx: mpsc::Sender<MarketFrame>,
         market_store: Arc<dyn MarketStoreWriter>,
         status: mpsc::Sender<AdapterStatus>,
+        contract_multipliers: Arc<Mutex<HashMap<String, Decimal>>>,
     ) -> Result<Self, OkxReferenceError> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         Ok(Self {
@@ -357,6 +336,7 @@ impl OkxReferencePoller {
             market_store,
             status,
             index_map: RwLock::new(OkxIndexMap::default()),
+            contract_multipliers,
             halted: HaltedInstruments::default(),
         })
     }
@@ -522,7 +502,11 @@ impl OkxReferencePoller {
                 match parse(&body, instrument, received_timestamp_ns) {
                     Ok(frames) => frames,
                     Err(error) => {
-                        self.report_error(endpoint, &error);
+                        if let Some(data_error) = error.data_error() {
+                            self.report_data_anomaly(Some(instrument), data_error);
+                        } else {
+                            self.report_error(endpoint, &error);
+                        }
                         return false;
                     }
                 }
@@ -556,15 +540,71 @@ impl OkxReferencePoller {
                 METADATA_REQUEST_TIMEOUT,
             )
             .await?;
-        let watched_events = parse_instruments(&body, received)?
-            .into_iter()
-            .filter(|event| {
-                matches!(event, ReferenceData::Instrument(item) if watched.contains(&item.instrument))
-            })
-            .collect::<Vec<_>>();
-        for event in &watched_events {
-            if let ReferenceData::Instrument(item) = event {
-                self.halted.note(item);
+        let mut watched_events = Vec::new();
+        let mut missing = watched.clone();
+        let rows = match parse_instrument_rows(&body, received, |symbol| watched.contains(symbol)) {
+            Ok(rows) => rows,
+            Err(error @ (OkxReferenceError::Json(_) | OkxReferenceError::Data(_))) => {
+                let data_error = match &error {
+                    OkxReferenceError::Data(error) => *error,
+                    _ => DataParseError::unparseable("instruments"),
+                };
+                for symbol in watched {
+                    self.market_store
+                        .reject_instrument_metadata(
+                            Venue::Okx,
+                            MarketType::Swap,
+                            symbol,
+                            data_error,
+                        )
+                        .await;
+                }
+                self.contract_multipliers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+        for (symbol, result) in rows {
+            missing.remove(&symbol);
+            match result {
+                Ok(event) => {
+                    if let ReferenceData::Instrument(item) = &event {
+                        self.halted.note(item);
+                    }
+                    watched_events.push(event);
+                }
+                Err(error) => {
+                    self.market_store
+                        .reject_instrument_metadata(Venue::Okx, MarketType::Swap, &symbol, error)
+                        .await;
+                }
+            }
+        }
+        for symbol in missing {
+            self.market_store
+                .reject_instrument_metadata(
+                    Venue::Okx,
+                    MarketType::Swap,
+                    &symbol,
+                    DataParseError::missing("instId"),
+                )
+                .await;
+        }
+        {
+            let mut multipliers = self
+                .contract_multipliers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            multipliers.clear();
+            for event in &watched_events {
+                if let ReferenceData::Instrument(item) = event
+                    && let Some(multiplier) = item.contract_multiplier
+                {
+                    multipliers.insert(item.instrument.clone(), multiplier);
+                }
             }
         }
         self.send(watched_events).await;
@@ -684,6 +724,21 @@ impl OkxReferencePoller {
             state: AdapterState::ProtocolError(message),
         });
     }
+
+    fn report_data_anomaly(
+        &self,
+        symbol: Option<&str>,
+        error: arb_domain::data_anomaly::DataParseError,
+    ) {
+        let _ = self.status.try_send(AdapterStatus {
+            venue: Venue::Okx,
+            market_type: MarketType::Swap,
+            state: AdapterState::DataAnomaly {
+                symbol: symbol.map(str::to_owned),
+                error,
+            },
+        });
+    }
 }
 
 pub(super) async fn request(
@@ -768,70 +823,102 @@ fn include_all_ticks(_: arb_domain::TickType) -> bool {
 #[derive(Deserialize)]
 pub(super) struct Envelope {
     code: String,
+    // The message is diagnostic text and successful responses may omit it.
     #[serde(default)]
     msg: String,
     pub(super) data: Vec<Value>,
 }
 
-pub(crate) fn parse_instruments(
+type InstrumentRows = Vec<(String, Result<ReferenceData, DataParseError>)>;
+
+fn parse_instrument_rows(
     text: &str,
-    received_timestamp_ns: i64,
-) -> Result<Vec<ReferenceData>, OkxReferenceError> {
+    received: i64,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<InstrumentRows, OkxReferenceError> {
     let envelope: Envelope = serde_json::from_str(text)?;
     ensure_success(&envelope)?;
-    envelope
+    Ok(envelope
         .data
         .into_iter()
-        .map(|item| {
-            let instrument = string(&item, "instId")?;
-            let mut parts = instrument.split('-');
-            let inferred_base = parts.next().map(str::to_owned);
-            let inferred_quote = parts.next().map(str::to_owned);
-            let base = non_empty(&item, "baseCcy")
-                .or(inferred_base)
-                .ok_or(OkxReferenceError::MissingField("baseCcy"))?;
-            let quote = non_empty(&item, "quoteCcy")
-                .or(inferred_quote)
-                .ok_or(OkxReferenceError::MissingField("quoteCcy"))?;
-            // lotSz/minSz/maxMktSz are contract counts; Engine and the swap execution port use
-            // base quantity, so scale them by ctVal (lotSz×ctVal, maxMktSz×ctVal).
-            let contract_multiplier = optional_decimal(&item, "ctVal")?;
-            let base_quantity = |field: &'static str| -> Result<_, OkxReferenceError> {
-                Ok(optional_decimal(&item, field)?
-                    .zip(contract_multiplier)
-                    .map(|(contracts, multiplier)| contracts * multiplier))
-            };
-            Ok(ReferenceData::Instrument(Box::new(InstrumentMetadata {
-                pair: market_pair(Venue::Okx, MarketType::Swap, &instrument),
-                venue: Venue::Okx,
-                market_type: MarketType::Swap,
-                instrument,
-                base_asset: base,
-                quote_asset: quote,
-                settle_asset: non_empty(&item, "settleCcy"),
-                instrument_kind: InstrumentKind::Perpetual,
-                contract_multiplier,
-                contract_multiplier_asset: non_empty(&item, "ctValCcy"),
-                price_tick: optional_decimal(&item, "tickSz")?,
-                quantity_step: base_quantity("lotSz")?,
-                min_quantity: base_quantity("minSz")?,
-                max_market_quantity: base_quantity("maxMktSz")?,
-                min_notional: None,
-                status: string(&item, "state")?,
-                // Only `live` accepts orders; suspend, preopen and test do not.
-                trading_status: if item["state"] == "live" {
-                    InstrumentTradingStatus::Trading
-                } else {
-                    InstrumentTradingStatus::Halted
-                },
-                maintenance_margin_tiers: None,
-                risk_limit_source: RiskLimitSource::ExchangeFiltersFallback,
-                time: received_timestamp_ns,
-                timeliness: 0,
-                source: "REST /api/v5/public/instruments?instType=SWAP".into(),
-            })))
+        .filter_map(|item| {
+            let instrument = non_empty(&item, "instId")?;
+            if !wanted(&instrument) {
+                return None;
+            }
+            let result = parse_instrument_row(&item, &instrument, received)
+                .map(|metadata| ReferenceData::Instrument(Box::new(metadata)));
+            Some((instrument, result))
         })
-        .collect()
+        .collect())
+}
+
+fn parse_instrument_row(
+    item: &Value,
+    instrument: &str,
+    received: i64,
+) -> Result<InstrumentMetadata, DataParseError> {
+    // SWAP leaves baseCcy/quoteCcy empty and encodes the underlying pair in instId.
+    let mut parts = instrument.split('-');
+    let base = parts
+        .next()
+        .filter(|asset| !asset.is_empty())
+        .ok_or_else(|| DataParseError::unparseable("instId"))?;
+    let quote = parts
+        .next()
+        .filter(|asset| !asset.is_empty())
+        .ok_or_else(|| DataParseError::unparseable("instId"))?;
+    let required = |field| match item.get(field) {
+        None | Some(Value::Null) => Err(DataParseError::missing(field)),
+        Some(Value::String(raw)) if !raw.is_empty() => Ok(raw.as_str()),
+        Some(_) => Err(DataParseError::unparseable(field)),
+    };
+    let decimal = |field| {
+        required(field)?
+            .parse::<Decimal>()
+            .map_err(|_| DataParseError::unparseable(field))
+    };
+    let multiplier = decimal("ctVal")?;
+    if multiplier <= Decimal::ZERO {
+        return Err(DataParseError::implausible("ctVal"));
+    }
+    let base_quantity = |field| {
+        decimal(field)?
+            .checked_mul(multiplier)
+            .ok_or_else(|| DataParseError::implausible(field))
+    };
+    let status = required("state")?;
+    let metadata = InstrumentMetadata {
+        pair: market_pair(Venue::Okx, MarketType::Swap, instrument),
+        venue: Venue::Okx,
+        market_type: MarketType::Swap,
+        instrument: instrument.into(),
+        base_asset: non_empty(item, "baseCcy").unwrap_or_else(|| base.into()),
+        quote_asset: non_empty(item, "quoteCcy").unwrap_or_else(|| quote.into()),
+        settle_asset: Some(required("settleCcy")?.into()),
+        instrument_kind: InstrumentKind::Perpetual,
+        contract_multiplier: Some(multiplier),
+        contract_multiplier_asset: Some(required("ctValCcy")?.into()),
+        price_tick: Some(decimal("tickSz")?),
+        quantity_step: Some(base_quantity("lotSz")?),
+        min_quantity: Some(base_quantity("minSz")?),
+        max_market_quantity: Some(base_quantity("maxMktSz")?),
+        // The instrument feed does not publish a minimum notional for swaps.
+        min_notional: None,
+        status: status.into(),
+        trading_status: if status == "live" {
+            InstrumentTradingStatus::Trading
+        } else {
+            InstrumentTradingStatus::Halted
+        },
+        maintenance_margin_tiers: None,
+        risk_limit_source: RiskLimitSource::ExchangeFiltersFallback,
+        time: received,
+        timeliness: 0,
+        source: "REST /api/v5/public/instruments?instType=SWAP".into(),
+    };
+    validate_instrument(&metadata)?;
+    Ok(metadata)
 }
 
 pub(crate) fn parse_klines(
@@ -976,15 +1063,6 @@ fn non_empty(value: &Value, field: &'static str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn optional_decimal(
-    value: &Value,
-    field: &'static str,
-) -> Result<Option<Decimal>, OkxReferenceError> {
-    non_empty(value, field)
-        .map(|value| parse_decimal(field, &value))
-        .transpose()
-}
-
 pub(super) fn required_decimal(
     value: &Value,
     field: &'static str,
@@ -1039,6 +1117,8 @@ fn unix_timestamp_ns() -> Result<i64, OkxReferenceError> {
 #[derive(Debug, Error)]
 pub(crate) enum OkxReferenceError {
     #[error(transparent)]
+    Data(#[from] DataParseError),
+    #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
@@ -1074,12 +1154,13 @@ mod tests {
 
     #[test]
     fn parses_swap_metadata() {
-        let events = parse_instruments(
+        let events = parse_instrument_rows(
             r#"{"code":"0","msg":"","data":[{"instId":"BTC-USDT-SWAP","baseCcy":"","quoteCcy":"","settleCcy":"USDT","ctVal":"0.01","ctValCcy":"BTC","tickSz":"0.1","lotSz":"0.01","minSz":"0.01","maxMktSz":"1000","state":"live"}]}"#,
             1_700_000_000_000_000_000,
+            |_| true,
         )
         .unwrap();
-        let ReferenceData::Instrument(item) = &events[0] else {
+        let ReferenceData::Instrument(item) = events[0].1.as_ref().unwrap() else {
             panic!("expected metadata");
         };
         assert_eq!(item.base_asset, "BTC");
@@ -1093,23 +1174,22 @@ mod tests {
 
     #[test]
     fn scales_swap_quantity_rules_from_contracts_to_base() {
-        let events = parse_instruments(
+        let events = parse_instrument_rows(
             r#"{"code":"0","msg":"","data":[{"instId":"DOOD-USDT-SWAP","baseCcy":"","quoteCcy":"","settleCcy":"USDT","ctVal":"1000","ctValCcy":"DOOD","tickSz":"0.000001","lotSz":"1","minSz":"1","maxMktSz":"2","state":"live"},{"instId":"X-USDT-SWAP","settleCcy":"USDT","tickSz":"0.1","lotSz":"1","minSz":"1","maxMktSz":"5","state":"live"}]}"#,
             1_700_000_000_000_000_000,
+            |_| true,
         )
         .unwrap();
-        let ReferenceData::Instrument(item) = &events[0] else {
+        let ReferenceData::Instrument(item) = events[0].1.as_ref().unwrap() else {
             panic!("expected metadata");
         };
         assert_eq!(item.quantity_step, Some(Decimal::from(1000)));
         assert_eq!(item.min_quantity, Some(Decimal::from(1000)));
         assert_eq!(item.max_market_quantity, Some(Decimal::from(2000)));
-        // Without ctVal the contract count cannot be expressed in base units.
-        let ReferenceData::Instrument(item) = &events[1] else {
-            panic!("expected metadata");
-        };
-        assert_eq!(item.quantity_step, None);
-        assert_eq!(item.max_market_quantity, None);
+        assert_eq!(
+            events[1].1.as_ref().unwrap_err(),
+            &DataParseError::missing("ctVal")
+        );
     }
 
     #[test]

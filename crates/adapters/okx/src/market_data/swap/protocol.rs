@@ -2,9 +2,10 @@
 //! 输入是 OKX wire JSON 与调用方提供的 `ctVal` 表，输出订阅操作或 `MarketFrame`；BBO 张数在此乘
 //! `ctVal` 换算为基础币数量。连接、心跳、重连、`ctVal` 获取和 Store 写入由行情运行时负责。
 
+use adapter_polling::public_ws::bbo_frame;
 use arb_domain::{
     MarketChannel, MarketFrame, MarketFrameError, MarketType, Subscription, TickType, Venue,
-    market_pair_id,
+    data_anomaly::DataParseError, market_pair_id,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,7 @@ struct ChannelArg {
 
 #[derive(Deserialize)]
 struct Envelope {
+    // Data updates omit control fields. Control responses need not carry a market data array.
     #[serde(default)]
     event: Option<String>,
     #[serde(default)]
@@ -71,6 +73,7 @@ struct BboData {
     #[serde(default)]
     bids: Vec<Vec<String>>,
     ts: String,
+    // Source time still orders messages from producers that omit the sequence.
     #[serde(default)]
     seq_id: Option<u64>,
 }
@@ -116,7 +119,7 @@ pub(crate) fn parse_message(
     }
 
     let Some(arg) = envelope.arg else {
-        return Ok(Vec::new());
+        return Err(ProtocolError::MissingField("arg"));
     };
 
     match arg.channel.as_str() {
@@ -125,9 +128,16 @@ pub(crate) fn parse_message(
             let multiplier = *contract_multipliers
                 .get(&arg.inst_id)
                 .ok_or_else(|| ProtocolError::MissingContractMultiplier(arg.inst_id.clone()))?;
+            if envelope.data.is_empty() {
+                return Err(ProtocolError::Data {
+                    symbol: arg.inst_id.clone(),
+                    error: DataParseError::missing("bbo"),
+                });
+            }
             for value in envelope.data {
                 inbound.extend(
-                    parse_bbo(&arg.inst_id, value, received_timestamp_ns, multiplier)?
+                    parse_bbo(&arg.inst_id, value, received_timestamp_ns, multiplier)
+                        .map_err(|error| error.into_data(arg.inst_id.clone()))?
                         .into_iter()
                         .map(Inbound::Market),
                 );
@@ -137,7 +147,11 @@ pub(crate) fn parse_message(
         "trades" => envelope
             .data
             .into_iter()
-            .map(|value| parse_trade(value, received_timestamp_ns).map(Inbound::Market))
+            .map(|value| {
+                parse_trade(value, received_timestamp_ns)
+                    .map(Inbound::Market)
+                    .map_err(|error| error.into_data(arg.inst_id.clone()))
+            })
             .collect(),
         _ => Ok(Vec::new()),
     }
@@ -171,7 +185,6 @@ fn parse_bbo(
 ) -> Result<Vec<MarketFrame>, ProtocolError> {
     let data: BboData = serde_json::from_value(value)?;
     let exchange_timestamp_ns = milliseconds_to_nanoseconds(parse_i64("ts", &data.ts)?)?;
-    let timeliness = received_timestamp_ns.saturating_sub(exchange_timestamp_ns);
     let base_level = |level: Option<&Vec<String>>| -> Result<_, ProtocolError> {
         parse_level(level)?
             .map(|(price, contracts)| {
@@ -184,42 +197,21 @@ fn parse_bbo(
     };
     let bid = base_level(data.bids.first())?;
     let ask = base_level(data.asks.first())?;
-    let pair_id = market_pair_id(Venue::Okx, MarketType::Swap, instrument);
-    match (bid, ask) {
-        (Some((bid_price, bid_size)), Some((ask_price, ask_size))) => Ok(vec![MarketFrame::new(
-            pair_id,
+    let (Some((bid_price, bid_size)), Some((ask_price, ask_size))) = (bid, ask) else {
+        return Err(ProtocolError::MissingField("bbo"));
+    };
+    Ok(vec![
+        bbo_frame(
+            Venue::Okx,
+            MarketType::Swap,
+            instrument,
             data.seq_id,
             exchange_timestamp_ns,
-            timeliness,
-            [
-                (TickType::BidPrice, bid_price),
-                (TickType::BidSize, bid_size),
-                (TickType::AskPrice, ask_price),
-                (TickType::AskSize, ask_size),
-            ],
-        )?]),
-        (Some((bid_price, bid_size)), None) => Ok(vec![MarketFrame::new(
-            pair_id,
-            data.seq_id,
-            exchange_timestamp_ns,
-            timeliness,
-            [
-                (TickType::BidPrice, bid_price),
-                (TickType::BidSize, bid_size),
-            ],
-        )?]),
-        (None, Some((ask_price, ask_size))) => Ok(vec![MarketFrame::new(
-            pair_id,
-            data.seq_id,
-            exchange_timestamp_ns,
-            timeliness,
-            [
-                (TickType::AskPrice, ask_price),
-                (TickType::AskSize, ask_size),
-            ],
-        )?]),
-        (None, None) => Ok(Vec::new()),
-    }
+            received_timestamp_ns,
+            [bid_price, bid_size, ask_price, ask_size],
+        )
+        .map_err(|_| ProtocolError::InvalidBbo)?,
+    ])
 }
 
 fn parse_trade(value: Value, received_timestamp_ns: i64) -> Result<MarketFrame, ProtocolError> {
@@ -319,6 +311,33 @@ pub(crate) enum ProtocolError {
     MissingContractMultiplier(String),
     #[error("OKX Swap BBO size overflow")]
     SizeOverflow,
+    #[error("invalid OKX Swap public BBO")]
+    InvalidBbo,
+    #[error("OKX public BBO data anomaly for {symbol}: {error}")]
+    Data {
+        symbol: String,
+        error: DataParseError,
+    },
+}
+
+impl ProtocolError {
+    fn into_data(self, symbol: String) -> Self {
+        let error = match &self {
+            Self::MissingField(field) => DataParseError::missing(field),
+            Self::InvalidNumber(field, _) => DataParseError::unparseable(field),
+            Self::TimestampOutOfRange(_) => DataParseError::unparseable("timestamp"),
+            Self::InvalidLevel => DataParseError::unparseable("bbo"),
+            Self::InvalidBbo => DataParseError::implausible("bbo"),
+            Self::Frame(_) | Self::SizeOverflow => DataParseError::implausible("quantity"),
+            Self::InvalidSide(_) => DataParseError::unparseable("side"),
+            Self::UnsupportedChannel(_)
+            | Self::WrongVenue
+            | Self::MissingContractMultiplier(_)
+            | Self::Data { .. } => return self,
+            Self::Json(_) => DataParseError::unparseable("response"),
+        };
+        Self::Data { symbol, error }
+    }
 }
 
 #[cfg(test)]
@@ -435,14 +454,16 @@ mod tests {
             r#"{"arg":{"channel":"bbo-tbt","instId":"BTC-USDT"},"data":[{"asks":[],"bids":[["8446","95","0","3"]],"ts":"1597026383085"}]}"#,
             1_597_026_383_090_000_000,
             &multipliers(),
-        )
-        .unwrap();
-        let [Inbound::Market(tick)] = result.as_slice() else {
-            panic!("expected one bid tick");
-        };
-        assert_eq!(tick.values()[0].kind, TickType::BidPrice);
-        assert_eq!(tick.values()[0].value().to_string(), "8446");
-        assert_eq!(tick.values()[1].kind, TickType::BidSize);
-        assert_eq!(tick.values()[1].value().to_string(), "95");
+        );
+        assert!(matches!(
+            result,
+            Err(ProtocolError::Data {
+                symbol,
+                error: DataParseError {
+                    kind: arb_domain::data_anomaly::DataErrorKind::Missing,
+                    ..
+                },
+            }) if symbol == "BTC-USDT"
+        ));
     }
 }

@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use arb_engine_core::{
     MarketChangeHub, MarketStore, PairStrategySpec, PairStrategyState, PairStrategyWorker,
     PairStrategyWorkerError, TickStore,
+    anomaly_tracker::{AnomalyAction, DataAnomaly},
 };
 use arb_ports::AdapterStatus;
 use std::sync::Arc;
@@ -72,6 +73,12 @@ pub(crate) async fn wait_for_shutdown(
     loop {
         tokio::select! {
             status = status_rx.recv() => match status {
+                Some(AdapterStatus { venue, market_type, state: arb_ports::AdapterState::DataAnomaly { symbol, error } }) => {
+                    market_store.anomalies().record(DataAnomaly {
+                        venue, market: market_type, symbol, field: error.field.into(), kind: error.kind,
+                        action: AnomalyAction::Dropped,
+                    });
+                }
                 Some(status) => tracing::debug!(?status, "行情 Adapter 状态已变化"),
                 None => break,
             },

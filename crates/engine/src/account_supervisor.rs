@@ -3,13 +3,21 @@
 //! 本模块接收账户范围、快照/流 Port、共享 Mirror 和取消令牌，持续同步并输出运行状态；凭据发现、
 //! 交易所协议、Mirror 内部收敛、执行端口注册和多产品账户编排不属于本模块。
 
-use crate::AccountMirror;
-use arb_domain::{AccountEvent, AccountScope, AccountSnapshotRequest};
+use crate::{
+    AccountMirror,
+    anomaly_tracker::{AnomalyAction, AnomalyTracker, DataAnomaly},
+};
+use arb_domain::{
+    AccountEvent, AccountScope, AccountSnapshotRequest, MarketType, data_anomaly::DataErrorKind,
+};
 use arb_ports::{AccountDataError, AccountEventSink, AccountEventStreamPort, AccountSnapshotPort};
 use async_trait::async_trait;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use thiserror::Error;
-use tokio::sync::{Notify, RwLock, watch};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio_util::sync::CancellationToken;
 
 const STREAM_RECONNECT_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
@@ -26,6 +34,7 @@ pub struct AccountRuntimeStatus {
     pub last_event_received_at_ns: Option<i64>,
     pub last_snapshot_error: Option<String>,
     pub last_stream_error: Option<String>,
+    pub data_anomaly_since: Option<Instant>,
 }
 
 impl AccountRuntimeStatus {
@@ -49,6 +58,8 @@ pub enum AccountSupervisorError {
 /// Owns account synchronization only: initial snapshot, private events, REST reconcile and
 /// reconnect. It does not know about opportunities, hedges, targets or order submission.
 pub struct AccountSupervisor {
+    anomalies: Option<(MarketType, Arc<AnomalyTracker>)>,
+    manual_anomalies: Mutex<Vec<(DataErrorKind, String)>>,
     request: AccountSnapshotRequest,
     snapshot_port: Arc<dyn AccountSnapshotPort>,
     stream_port: Arc<dyn AccountEventStreamPort>,
@@ -78,10 +89,13 @@ impl AccountSupervisor {
             last_event_received_at_ns: None,
             last_snapshot_error: None,
             last_stream_error: None,
+            data_anomaly_since: None,
         };
         let (status_sender, _receiver) = watch::channel(status.clone());
         Self {
             request,
+            anomalies: None,
+            manual_anomalies: Mutex::default(),
             snapshot_port,
             stream_port,
             mirror,
@@ -89,6 +103,26 @@ impl AccountSupervisor {
             reconcile_requested: Notify::new(),
             status: Arc::new(RwLock::new(status)),
             status_sender,
+        }
+    }
+
+    pub(crate) fn track_anomalies(&mut self, market: MarketType, tracker: Arc<AnomalyTracker>) {
+        self.anomalies = Some((market, tracker));
+    }
+
+    fn report_data_anomaly(&self, kind: DataErrorKind, field: String) {
+        if let Some((market, tracker)) = &self.anomalies {
+            tracker.record_for_account(
+                DataAnomaly {
+                    venue: self.request.account.venue,
+                    market: *market,
+                    symbol: None,
+                    field,
+                    kind,
+                    action: AnomalyAction::Degraded,
+                },
+                &self.request.account,
+            );
         }
     }
 
@@ -109,11 +143,40 @@ impl AccountSupervisor {
     /// # Errors
     /// Returns the snapshot or mirror reconciliation error; failure never proves flatness.
     pub async fn reconcile_now(&self) -> Result<(), AccountDataError> {
-        self.mirror
+        let result = self.reconcile_snapshot(false).await;
+        if self.status.read().await.data_anomaly_since.is_some() {
+            self.request_reconcile();
+        }
+        result
+    }
+
+    async fn reconcile_snapshot(&self, background: bool) -> Result<(), AccountDataError> {
+        let started = if background {
+            let (started, deferred) = {
+                let mut pending = self.manual_anomalies.lock().await;
+                (Instant::now(), std::mem::take(&mut *pending))
+            };
+            for (kind, field) in deferred {
+                self.report_data_anomaly(kind, field);
+            }
+            Some(started)
+        } else {
+            None
+        };
+        match self
+            .mirror
             .reconcile_from(self.snapshot_port.as_ref(), &self.request)
-            .await?;
-        self.record_snapshot_success().await;
-        Ok(())
+            .await
+        {
+            Ok(()) => {
+                self.record_snapshot_success(started).await;
+                Ok(())
+            }
+            Err(error) => {
+                self.record_snapshot_error(&error, background).await;
+                Err(error)
+            }
+        }
     }
 
     /// Runs until cancellation. The private stream starts before the initial REST snapshot, as in
@@ -156,16 +219,8 @@ impl AccountSupervisor {
     async fn retry_initial_snapshot(&self, shutdown: CancellationToken) -> bool {
         let mut retry_index = 0usize;
         loop {
-            match self
-                .mirror
-                .reconcile_from(self.snapshot_port.as_ref(), &self.request)
-                .await
-            {
-                Ok(()) => {
-                    self.record_snapshot_success().await;
-                    return true;
-                }
-                Err(error) => self.record_snapshot_error(error.to_string()).await,
+            if self.reconcile_snapshot(true).await.is_ok() {
+                return true;
             }
             let delay = Duration::from_secs(STREAM_RECONNECT_SECONDS[retry_index]);
             retry_index = (retry_index + 1).min(STREAM_RECONNECT_SECONDS.len() - 1);
@@ -183,19 +238,10 @@ impl AccountSupervisor {
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => return,
-                _ = interval.tick() => {
-                    match self.mirror.reconcile_from(self.snapshot_port.as_ref(), &self.request).await {
-                        Ok(()) => self.record_snapshot_success().await,
-                        Err(error) => self.record_snapshot_error(error.to_string()).await,
-                    }
-                }
-                () = self.reconcile_requested.notified() => {
-                    match self.mirror.reconcile_from(self.snapshot_port.as_ref(), &self.request).await {
-                        Ok(()) => self.record_snapshot_success().await,
-                        Err(error) => self.record_snapshot_error(error.to_string()).await,
-                    }
-                }
+                _ = interval.tick() => {}
+                () = self.reconcile_requested.notified() => {}
             }
+            let _ = self.reconcile_snapshot(true).await;
         }
     }
 
@@ -224,7 +270,7 @@ impl AccountSupervisor {
                 error = %error,
                 "account private stream ended; reconnecting"
             );
-            self.record_stream_error(error.to_string()).await;
+            self.record_stream_error(&error).await;
             if self.status.read().await.stream_events > events_before_attempt {
                 retry_index = 0;
             }
@@ -237,24 +283,61 @@ impl AccountSupervisor {
         }
     }
 
-    async fn record_snapshot_success(&self) {
+    async fn record_snapshot_success(&self, started: Option<Instant>) {
         let now = unix_nanos();
         self.update_status(|status| {
             status.snapshot_revision = status.snapshot_revision.saturating_add(1);
             status.last_snapshot_at_ns = Some(now);
             status.last_snapshot_error = None;
+            if status
+                .data_anomaly_since
+                .is_some_and(|detected| started.is_some_and(|started| detected < started))
+            {
+                status.data_anomaly_since = None;
+                if let Some((market, tracker)) = &self.anomalies {
+                    tracker.clear_account(&self.request.account, *market);
+                }
+            }
         })
         .await;
     }
 
-    async fn record_snapshot_error(&self, error: String) {
-        self.update_status(|status| status.last_snapshot_error = Some(error))
-            .await;
+    async fn record_snapshot_error(&self, error: &AccountDataError, background: bool) {
+        // Manual verification holds a combo lock. Only the account background task publishes
+        // diagnostics and clears this gate, even when a manual verification obtains valid data.
+        let anomaly = error.data_anomaly();
+        let mut pending = if !background && anomaly.is_some() {
+            Some(self.manual_anomalies.lock().await)
+        } else {
+            None
+        };
+        self.update_status(|status| {
+            status.last_snapshot_error = Some(error.to_string());
+            if let Some((kind, field)) = anomaly {
+                status.data_anomaly_since = Some(Instant::now());
+                if let Some(pending) = &mut pending {
+                    pending.push((kind, field.into()));
+                } else {
+                    self.report_data_anomaly(kind, field.into());
+                }
+            }
+        })
+        .await;
     }
 
-    async fn record_stream_error(&self, error: String) {
-        self.update_status(|status| status.last_stream_error = Some(error))
-            .await;
+    async fn record_stream_error(&self, error: &AccountDataError) {
+        let anomaly = error.data_anomaly();
+        self.update_status(|status| {
+            status.last_stream_error = Some(error.to_string());
+            if let Some((kind, field)) = anomaly {
+                status.data_anomaly_since = Some(Instant::now());
+                self.report_data_anomaly(kind, field.into());
+            }
+        })
+        .await;
+        if anomaly.is_some() {
+            self.request_reconcile();
+        }
     }
 
     async fn update_status(&self, update: impl FnOnce(&mut AccountRuntimeStatus)) {
@@ -476,6 +559,39 @@ mod tests {
         assert_eq!(status.borrow().snapshot_revision, 1);
         shutdown.cancel();
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_stream_requires_a_snapshot_started_after_the_anomaly() {
+        use arb_domain::data_anomaly::DataParseError;
+
+        let account = AccountScope {
+            venue: Venue::Okx,
+            account_id: "main".into(),
+        };
+        let (facts, _receiver) = mpsc::channel(4);
+        let supervisor = AccountSupervisor::new(
+            AccountSnapshotRequest {
+                account,
+                instruments: Vec::new(),
+            },
+            Arc::new(SnapshotStub),
+            Arc::new(StreamStub),
+            Arc::new(AccountMirror::new(facts)),
+            Duration::from_secs(30),
+        );
+        let started = Instant::now();
+        let status = supervisor.subscribe_status();
+        supervisor
+            .record_stream_error(&DataParseError::missing("pos").into())
+            .await;
+        assert!(status.borrow().data_anomaly_since.is_some());
+        supervisor.record_snapshot_success(Some(started)).await;
+        assert!(status.borrow().data_anomaly_since.is_some());
+        supervisor.reconcile_now().await.unwrap();
+        assert!(status.borrow().data_anomaly_since.is_some());
+        supervisor.reconcile_snapshot(true).await.unwrap();
+        assert!(status.borrow().data_anomaly_since.is_none());
     }
 
     #[tokio::test]

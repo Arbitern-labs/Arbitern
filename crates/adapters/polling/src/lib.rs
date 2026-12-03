@@ -11,7 +11,8 @@ pub mod websocket_rpc;
 
 use arb_domain::{
     HistoricalRatePoint, InstrumentMetadata, InstrumentTradingStatus, KlinePoint, MarketFrame,
-    MarketFrameError, MarketType, ReferenceData, Subscription, TickType, Venue, market_pair_id,
+    MarketFrameError, MarketType, ReferenceData, Subscription, TickType, Venue,
+    data_anomaly::DataParseError, market_pair_id,
 };
 use arb_ports::{
     AdapterCommand, AdapterState, AdapterStatus, MarketDataAdapter, MarketStoreWriter,
@@ -31,6 +32,17 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 pub type SourceError = Box<dyn Error + Send + Sync>;
+
+/// A public REST/WS payload was received, but one required exchange field could not be
+/// normalized. The shared polling/runtime boundary uses this typed wrapper to report and drop
+/// the row/frame without turning a bad market update into a transport reconnect.
+#[derive(Debug, Error)]
+#[error("public market data anomaly for {symbol:?}: {error}")]
+pub struct PublicDataError {
+    pub symbol: Option<String>,
+    #[source]
+    pub error: DataParseError,
+}
 
 const MARKET_QUEUE_CAPACITY: usize = 8192;
 const WATCHED_POLL_CONCURRENCY: usize = 16;
@@ -789,6 +801,13 @@ where
     let frames = match poll_result {
         Ok(frames) => frames,
         Err(error) => {
+            if let Some(data_error) = error.downcast_ref::<PublicDataError>() {
+                adapter.report(AdapterState::DataAnomaly {
+                    symbol: data_error.symbol.clone(),
+                    error: data_error.error,
+                });
+                return PollAttempt::Succeeded;
+            }
             let message = format!(
                 "{} 行情轮询 {instrument} 失败：{error}",
                 adapter.source.source_name()
@@ -897,6 +916,19 @@ where
             }
             Err(error) => {
                 failed = true;
+                if let Some(error) =
+                    error.downcast_ref::<arb_domain::data_anomaly::DataParseError>()
+                {
+                    market_store
+                        .reject_instrument_metadata(
+                            subscription.venue,
+                            subscription.market_type,
+                            &subscription.instrument,
+                            *error,
+                        )
+                        .await;
+                    continue;
+                }
                 let message = format!(
                     "{} 元数据 {} 获取失败：{error}",
                     adapter.source.source_name(),

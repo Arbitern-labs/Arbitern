@@ -30,6 +30,7 @@ static SCHEMA: CredentialSchema = CredentialSchema::KEY_SECRET;
 
 fn credentials(values: &VenueCredentials) -> BinanceCredentials {
     BinanceCredentials::new(
+        // Missing local credential fields are passed to the credential validator as empty input.
         values.get("api_key").unwrap_or_default().to_owned(),
         values.get("api_secret").unwrap_or_default().to_owned(),
     )

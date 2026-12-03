@@ -449,7 +449,12 @@ impl OkxPrivateOrderClient {
             None => OrderExecutionError::Protocol(format!("invalid JSON response: {error}")),
         })?;
         if let Some(error) = response_error(status, &value) {
-            return Err(error);
+            return Err(match (locator, error) {
+                (Some(locator), OrderExecutionError::Protocol(detail)) => {
+                    OrderExecutionError::indeterminate_locator(locator, detail)
+                }
+                (_, error) => error,
+            });
         }
         Ok(value)
     }
@@ -472,38 +477,49 @@ async fn normalize(
     let value: Value = response.json().await.map_err(|error| {
         OrderExecutionError::indeterminate(&order, format!("invalid JSON response: {error}"))
     })?;
-    if let Some(error) = response_error(status, &value) {
-        return Err(error);
+    normalize_order_ack_value(status, &value, &order)
+}
+
+fn normalize_order_ack_value(
+    status: u16,
+    value: &Value,
+    order: &SubmitOrder,
+) -> Result<OrderAcknowledgement, OrderExecutionError> {
+    if let Some(error) = response_error(status, value) {
+        return Err(match error {
+            OrderExecutionError::Protocol(detail) => {
+                OrderExecutionError::indeterminate(order, detail)
+            }
+            error => error,
+        });
     }
     let row = value
         .get("data")
         .and_then(Value::as_array)
         .and_then(|rows| rows.first())
         .ok_or_else(|| {
-            OrderExecutionError::indeterminate(&order, "success response has no data row")
+            OrderExecutionError::indeterminate(order, "success response has no data row")
         })?;
-    let row_code = row.get("sCode").and_then(Value::as_str).unwrap_or_default();
-    if row_code != "0" {
-        return Err(OrderExecutionError::rejected(
-            status,
-            row_code,
-            row.get("sMsg")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown OKX order rejection"),
+    if row.get("sCode").and_then(Value::as_str) != Some("0") {
+        return Err(OrderExecutionError::indeterminate(
+            order,
+            "success row has invalid sCode",
         ));
     }
     let venue_order_id = row
         .get("ordId")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| OrderExecutionError::indeterminate(&order, "success row has no ordId"))?
+        .ok_or_else(|| OrderExecutionError::indeterminate(order, "success row has no ordId"))?
         .to_owned();
     Ok(OrderAcknowledgement {
         venue: Venue::Okx,
         market_type: order.market_type,
-        instrument: order.instrument,
+        instrument: order.instrument.clone(),
         venue_order_id,
-        client_order_id: order.client_order_id,
+        client_order_id: order.client_order_id.clone(),
+        // OKX's place-order acknowledgement carries identity/status only; fills arrive via
+        // private updates or the authoritative order query.
         immediately_filled: Decimal::ZERO,
     })
 }
@@ -574,28 +590,33 @@ fn validate_client_id(id: &str) -> Result<(), OrderExecutionError> {
 }
 
 fn response_error(status: u16, value: &Value) -> Option<OrderExecutionError> {
-    let code = value
+    let Some(code) = value
         .get("code")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .filter(|code| code.parse::<u32>().is_ok())
+    else {
+        return Some(OrderExecutionError::Protocol(
+            "OKX response omitted a valid code".into(),
+        ));
+    };
     let row = value
         .get("data")
         .and_then(Value::as_array)
         .and_then(|rows| rows.first());
-    // A single-order failure can use code=1 with its actual error in data[0].sCode.
-    let row_error = row.filter(|row| {
-        matches!(code, "0" | "1")
-            && row
-                .get("sCode")
-                .and_then(Value::as_str)
-                .is_some_and(|code| code != "0")
+    // Code 1 is only an aggregate failure. The first row identifies the actual error.
+    let row_error = row.and_then(|row| {
+        let code = row.get("sCode")?.as_str()?;
+        (code != "0" && code.parse::<u32>().is_ok()).then(|| (code, row.get("sMsg")))
     });
-    let (code, message) = if let Some(row) = row_error {
-        (row["sCode"].as_str().unwrap_or_default(), row.get("sMsg"))
-    } else if !(200..300).contains(&status) || code != "0" {
-        (code, value.get("msg"))
-    } else {
-        return None;
+    let (code, message) = match (code, row_error) {
+        ("0" | "1", Some(error)) => error,
+        ("0", None) if (200..300).contains(&status) => return None,
+        ("0" | "1", None) => {
+            return Some(OrderExecutionError::Protocol(
+                "OKX response omitted an order error code".into(),
+            ));
+        }
+        (code, _) => (code, value.get("msg")),
     };
     let message = message
         .and_then(Value::as_str)
@@ -646,7 +667,11 @@ fn normalize_order_state(
         .and_then(Value::as_array)
         .and_then(|rows| rows.first())
         .ok_or_else(|| OrderExecutionError::InvalidOrder("OKX query returned no order".into()))?;
-    let status = match row.get("state").and_then(Value::as_str) {
+    let status = match row
+        .get("state")
+        .and_then(Value::as_str)
+        .filter(|state| !state.is_empty())
+    {
         Some("live") => OrderStatus::Open,
         Some("partially_filled") => OrderStatus::PartiallyFilled,
         Some("filled") => OrderStatus::Filled,
@@ -656,33 +681,72 @@ fn normalize_order_state(
                 "unknown OKX order state {other}"
             )));
         }
-        None => OrderStatus::Pending,
+        None => {
+            return Err(OrderExecutionError::Protocol(
+                "OKX order response omitted state".into(),
+            ));
+        }
     };
+    let venue_order_id = row
+        .get("ordId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| OrderExecutionError::Protocol("OKX order response omitted ordId".into()))?;
+    let requested_quantity = required_order_decimal(row, "sz")?;
+    let filled_quantity = required_order_decimal(row, "accFillSz")?;
+    let average_fill_price = optional_order_decimal(row, "avgPx")?;
+    let source_version = row
+        .get("uTime")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| OrderExecutionError::Protocol("OKX order response omitted uTime".into()))?
+        .parse()
+        .map_err(|_| {
+            OrderExecutionError::Protocol("OKX order response has invalid uTime".into())
+        })?;
     Ok(OrderState {
         locator: locator.clone(),
-        venue_order_id: row
-            .get("ordId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
+        venue_order_id: Some(venue_order_id),
         status,
-        requested_quantity: decimal(row, "sz").unwrap_or(Decimal::ZERO),
-        filled_quantity: decimal(row, "accFillSz").unwrap_or(Decimal::ZERO),
-        average_fill_price: decimal(row, "avgPx").filter(|price| !price.is_zero()),
-        source_version: row
-            .get("uTime")
-            .and_then(Value::as_str)
-            .and_then(|value| value.parse().ok()),
+        requested_quantity,
+        filled_quantity,
+        average_fill_price,
+        source_version: Some(source_version),
         observed_at_ns: unix_nanos(),
     })
 }
 
-fn decimal(value: &Value, field: &str) -> Option<Decimal> {
+fn required_order_decimal(value: &Value, field: &str) -> Result<Decimal, OrderExecutionError> {
     value
         .get(field)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .and_then(|value| value.parse().ok())
+        .ok_or_else(|| {
+            OrderExecutionError::Protocol(format!("OKX order response has invalid {field}"))
+        })
+}
+
+fn optional_order_decimal(
+    value: &Value,
+    field: &str,
+) -> Result<Option<Decimal>, OrderExecutionError> {
+    let Some(raw) = value.get(field) else {
+        return Ok(None);
+    };
+    let Some(raw) = raw.as_str() else {
+        return Err(OrderExecutionError::Protocol(format!(
+            "OKX order response has invalid {field}"
+        )));
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let parsed: Decimal = raw.parse().map_err(|_| {
+        OrderExecutionError::Protocol(format!("OKX order response has invalid {field}"))
+    })?;
+    Ok((!parsed.is_zero()).then_some(parsed))
 }
 
 fn unix_nanos() -> i64 {
@@ -771,7 +835,7 @@ mod tests {
                 assert!(error.to_string().contains("51000: Parameter clOrdId error"));
             }
         }
-        for code in ["50004", "50011", "51603", "unknown"] {
+        for code in ["50004", "50011", "51603"] {
             assert!(matches!(
                 response_error(
                     200,
@@ -780,6 +844,10 @@ mod tests {
                 Some(OrderExecutionError::Rejected { .. })
             ));
         }
+        assert!(matches!(
+            response_error(200, &serde_json::json!({"code":"unknown"})),
+            Some(OrderExecutionError::Protocol(_))
+        ));
         assert!(matches!(
             response_error(
                 200,
@@ -808,6 +876,22 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn malformed_order_ack_envelopes_are_indeterminate() {
+        let order = order(MarketType::Swap, OrderSide::Buy, PositionSide::Long, false);
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({"code": 0}),
+            serde_json::json!({"code":"0", "data":[{}]}),
+            serde_json::json!({"code":"0", "data":[{"sCode": null}]}),
+        ] {
+            assert!(matches!(
+                normalize_order_ack_value(200, &body, &order),
+                Err(OrderExecutionError::Indeterminate { .. })
+            ));
+        }
     }
 
     #[test]
@@ -933,6 +1017,29 @@ mod tests {
         .unwrap();
         assert_eq!(state.status, OrderStatus::Cancelled);
         assert_eq!(state.filled_quantity, Decimal::new(5, 1));
+    }
+
+    #[test]
+    fn malformed_recovered_order_fields_are_not_defaulted() {
+        let locator = OrderLocator {
+            venue: Venue::Okx,
+            market_type: MarketType::Swap,
+            instrument: "BTC-USDT-SWAP".into(),
+            venue_order_id: Some("10".into()),
+            client_order_id: arb_domain::ClientOrderId::new("arb-10").unwrap(),
+        };
+        for row in [
+            serde_json::json!({"ordId":"10", "sz":"2", "accFillSz":"0.5", "uTime":"20"}),
+            serde_json::json!({"state":"filled", "sz":"2", "accFillSz":"0.5", "uTime":"20"}),
+            serde_json::json!({"ordId":"10", "state":"filled", "accFillSz":"0.5", "uTime":"20"}),
+            serde_json::json!({"ordId":"10", "state":"filled", "sz":"2", "uTime":"20"}),
+            serde_json::json!({"ordId":"10", "state":"filled", "sz":"2", "accFillSz":"0.5"}),
+        ] {
+            assert!(matches!(
+                normalize_order_state(&locator, &serde_json::json!({"data": [row]})),
+                Err(OrderExecutionError::Protocol(_))
+            ));
+        }
     }
 
     #[test]

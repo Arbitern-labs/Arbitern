@@ -84,6 +84,8 @@ pub struct AccountRuntimeView {
     /// 最近的私有流错误只留在内存中，用于生成脱敏状态文案。
     #[serde(skip_serializing)]
     pub last_stream_error: Option<String>,
+    #[serde(skip_serializing)]
+    pub data_anomaly: bool,
 }
 
 impl AccountRuntimeView {
@@ -109,6 +111,7 @@ impl AccountRuntimeView {
             last_initialization_error: None,
             last_snapshot_error: None,
             last_stream_error: None,
+            data_anomaly: false,
         }
     }
 
@@ -125,6 +128,7 @@ impl AccountRuntimeView {
             last_initialization_error: None,
             last_snapshot_error: None,
             last_stream_error: None,
+            data_anomaly: false,
         }
     }
 }
@@ -807,7 +811,7 @@ async fn aggregate_status(
             phase: status.phase,
             status_message: market_runtime_message(&status),
             degraded: status.phase == AccountRuntimePhase::Running
-                && status.last_snapshot_error.is_some(),
+                && (status.last_snapshot_error.is_some() || status.data_anomaly),
             snapshot_revision: status.snapshot_revision,
             stream_attempts: status.stream_attempts,
             stream_events: status.stream_events,
@@ -852,6 +856,9 @@ fn market_runtime_message(status: &AccountRuntimeView) -> String {
             account_runtime_error(status.last_snapshot_error.as_deref().unwrap_or_default())
         ),
         AccountRuntimePhase::Starting => "正在建立初始账户快照和私有数据流。".into(),
+        AccountRuntimePhase::Running if status.data_anomaly => {
+            "私有賬戶資料異常，暫停開倉，等待有效 REST 快照。".into()
+        }
         AccountRuntimePhase::Running
             if status.last_snapshot_error.is_some() && status.last_stream_error.is_some() =>
         {
@@ -963,13 +970,17 @@ async fn run_supervisor(input: SupervisorInput) {
     // Supervisor 同时驱动初始/周期快照和私有流；本层只订阅 watch 状态并投影为 API 视图。
     let account = input.runtime.request.account.clone();
     let snapshot_interval = account_snapshot_interval(account.venue, input.market_type);
-    let supervisor = Arc::new(AccountSupervisor::new(
+    let mut supervisor = AccountSupervisor::new(
         input.runtime.request,
         input.runtime.ports.snapshot,
         input.runtime.ports.stream,
         Arc::clone(&input.mirror),
         snapshot_interval,
-    ));
+    );
+    if let Some(tracker) = input.execution_registry.anomalies.get() {
+        supervisor.track_anomalies(input.market_type, Arc::clone(tracker));
+    }
+    let supervisor = Arc::new(supervisor);
     let mut supervisor_status = supervisor.subscribe_status();
     let execution = input.execution.map(|ports| {
         ports.attach_supervisor(
@@ -1031,6 +1042,7 @@ async fn apply_supervisor_status(
         AccountRuntimePhase::Starting
     };
     target.snapshot_revision = source.snapshot_revision;
+    target.data_anomaly = source.data_anomaly_since.is_some();
     target.stream_attempts = source.stream_attempts;
     target.stream_events = source.stream_events;
     target.last_snapshot_at = source.last_snapshot_at_ns.and_then(format_timestamp);
@@ -1077,6 +1089,7 @@ mod tests {
                 last_event_received_at_ns: None,
                 last_snapshot_error: None,
                 last_stream_error: Some("disconnected".into()),
+                data_anomaly_since: None,
             },
         )
         .await;
@@ -1111,6 +1124,7 @@ mod tests {
                 last_event_received_at_ns: None,
                 last_snapshot_error: None,
                 last_stream_error: None,
+                data_anomaly_since: None,
             },
         )
         .await;
@@ -1312,6 +1326,7 @@ mod tests {
             last_initialization_error: None,
             last_snapshot_error: None,
             last_stream_error: None,
+            data_anomaly: false,
         }));
         let waiting = Arc::new(RwLock::new(AccountRuntimeView::waiting()));
         let view = aggregate_status(vec![

@@ -29,12 +29,12 @@ const PUBLIC_BASE: &str = "https://www.binance.com";
 const PLACE_PATH: &str = "/sapi/v1/equity/order/place";
 const CANCEL_PATH: &str = "/sapi/v1/equity/order/cancel";
 const OPEN_ORDERS_PATH: &str = "/sapi/v1/equity/order/open-orders";
+const ORDER_DETAIL_PATH: &str = "/sapi/v1/equity/order/detail";
 const ORDER_HISTORY_PATH: &str = "/sapi/v1/equity/order/history";
 const EXCHANGE_INFO_PATH: &str = "/bapi/equity/v2/public/equity/symbol/get-exchange-info";
 const CALENDAR_PATH: &str = "/bapi/equity/v1/public/equity/calendar/periods";
 const RECV_WINDOW_MILLIS: u64 = 5_000;
 const RULE_REFRESH_MILLIS: u64 = 300_000;
-const HISTORY_LOOKBACK_MILLIS: u64 = 300_000;
 const ACCOUNT_HISTORY_LOOKBACK_MILLIS: u64 = 90_000_000;
 const HISTORY_PAGE_SIZE: u64 = 100;
 const HISTORY_MAX_PAGES: u64 = 200;
@@ -191,13 +191,22 @@ impl BinanceStockOrderAdapter {
         if !(200..300).contains(&status)
             || value.get("code").and_then(Value::as_str) != Some("000000")
         {
+            let code = value.get("code").and_then(scalar_string).ok_or_else(|| {
+                OrderExecutionError::Protocol(
+                    "Binance Stock public rejection omitted a valid code".into(),
+                )
+            })?;
+            let message = value
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|message| !message.is_empty())
+                .ok_or_else(|| {
+                    OrderExecutionError::Protocol(
+                        "Binance Stock public rejection omitted a valid message".into(),
+                    )
+                })?;
             return Err(crate::shared::private::order_rejection(
-                status,
-                value.get("code").map_or_else(String::new, value_string),
-                value
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Binance Stock public request rejected"),
+                status, code, message,
             ));
         }
         value.get("data").cloned().ok_or_else(|| {
@@ -239,14 +248,23 @@ impl BinanceStockOrderAdapter {
             .await
             .map_err(|error| OrderExecutionError::Protocol(error.to_string()))?;
         if !(200..300).contains(&status) || value.get("code").is_some() {
+            let code = value.get("code").and_then(scalar_string).ok_or_else(|| {
+                OrderExecutionError::Protocol(
+                    "Binance Stock private rejection omitted a valid code".into(),
+                )
+            })?;
+            let message = value
+                .get("msg")
+                .or_else(|| value.get("message"))
+                .and_then(Value::as_str)
+                .filter(|message| !message.is_empty())
+                .ok_or_else(|| {
+                    OrderExecutionError::Protocol(
+                        "Binance Stock private rejection omitted a valid message".into(),
+                    )
+                })?;
             return Err(crate::shared::private::order_rejection(
-                status,
-                value.get("code").map_or_else(String::new, value_string),
-                value
-                    .get("msg")
-                    .or_else(|| value.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Binance Stock private request rejected"),
+                status, code, message,
             ));
         }
         Ok(value)
@@ -388,14 +406,18 @@ impl OrderExecutionPort for BinanceStockOrderAdapter {
         let params = place_params(&order, trading_session)?;
         let value = self
             .private_request(Method::POST, PLACE_PATH, &params)
-            .await?;
-        require_success(&value, "place")?;
+            .await
+            .map_err(|error| place_error(&order, error))?;
+        require_success(&value, "place").map_err(|error| place_error(&order, error))?;
+        let venue_order_id =
+            required_id(&value, "orderId").map_err(|error| place_error(&order, error))?;
         Ok(OrderAcknowledgement {
             venue: Venue::Binance,
             market_type: MarketType::Stock,
             instrument: order.instrument,
-            venue_order_id: required_id(&value, "orderId")?,
+            venue_order_id,
             client_order_id: order.client_order_id,
+            // The stock place acknowledgement has no fill quantity; recovery/history supplies it.
             immediately_filled: Decimal::ZERO,
         })
     }
@@ -424,55 +446,14 @@ impl OrderRecoveryPort for BinanceStockOrderAdapter {
 
     async fn query_order(&self, locator: &OrderLocator) -> Result<OrderState, OrderExecutionError> {
         validate_locator(locator)?;
-        let order_id = locator.venue_order_id.as_deref().ok_or_else(|| {
-            OrderExecutionError::InvalidOrder(
-                "Binance Stock recovery requires the venue order id".into(),
-            )
-        })?;
-        let end = now_millis()?;
-        let params = [
-            (
-                "startTime",
-                end.saturating_sub(HISTORY_LOOKBACK_MILLIS).to_string(),
-            ),
-            ("endTime", end.to_string()),
-            ("size", HISTORY_PAGE_SIZE.to_string()),
-        ];
-        let (history, open_orders) = tokio::try_join!(
-            self.private_request(Method::GET, ORDER_HISTORY_PATH, &params),
-            self.open_orders(),
-        )?;
-        let pending = rows(&open_orders, "open orders")?.iter().any(|row| {
-            row.get("orderId")
-                .is_some_and(|value| value_string(value) == order_id)
-        });
-        let history_row = history
-            .get("rows")
-            .and_then(Value::as_array)
-            .and_then(|rows| {
-                rows.iter().find(|row| {
-                    row.get("orderId")
-                        .is_some_and(|value| value_string(value) == order_id)
-                })
-            });
-        let Some(row) = history_row.filter(|_| !pending) else {
-            return Ok(pending_state(locator, order_id));
-        };
-        let filled = required_decimal(row, "filledQty")?.abs();
-        Ok(OrderState {
-            locator: locator.clone(),
-            venue_order_id: Some(order_id.into()),
-            status: if filled.is_zero() {
-                OrderStatus::Rejected
-            } else {
-                OrderStatus::Filled
-            },
-            requested_quantity: filled,
-            filled_quantity: filled,
-            average_fill_price: None,
-            source_version: row.get("updatedAt").and_then(Value::as_u64),
-            observed_at_ns: now_nanos()?,
-        })
+        let params = [locator.venue_order_id.as_ref().map_or_else(
+            || ("clientOrderId", locator.client_order_id.to_string()),
+            |id| ("orderId", id.clone()),
+        )];
+        let value = self
+            .private_request(Method::GET, ORDER_DETAIL_PATH, &params)
+            .await?;
+        parse_order_detail(locator, &value, now_nanos()?)
     }
 
     async fn cancel_order(
@@ -480,17 +461,19 @@ impl OrderRecoveryPort for BinanceStockOrderAdapter {
         locator: &OrderLocator,
     ) -> Result<OrderState, OrderExecutionError> {
         validate_locator(locator)?;
-        let order_id = locator.venue_order_id.as_deref().ok_or_else(|| {
-            OrderExecutionError::InvalidOrder(
-                "Binance Stock cancellation requires the venue order id".into(),
-            )
-        })?;
+        let order_id = if let Some(id) = &locator.venue_order_id {
+            id.clone()
+        } else {
+            let state = self.query_order(locator).await?;
+            if state.status.is_terminal() {
+                return Ok(state);
+            }
+            state.venue_order_id.ok_or_else(|| {
+                OrderExecutionError::Protocol("Binance Stock detail omitted venue order id".into())
+            })?
+        };
         let value = self
-            .private_request(
-                Method::POST,
-                CANCEL_PATH,
-                &[("orderId", order_id.to_owned())],
-            )
+            .private_request(Method::POST, CANCEL_PATH, &[("orderId", order_id)])
             .await?;
         require_success(&value, "cancel")?;
         Ok(OrderState {
@@ -789,28 +772,92 @@ fn place_params(
 fn require_success(value: &Value, operation: &str) -> Result<(), OrderExecutionError> {
     match value.get("status").and_then(Value::as_str) {
         Some("S") => Ok(()),
-        Some(status) => Err(crate::shared::private::order_rejection(
+        Some(status @ "F") => Err(crate::shared::private::order_rejection(
             200,
             format!("binance_stock_{operation}_not_accepted"),
             format!("Binance Stock {operation} returned status {status}"),
         )),
-        None => Err(OrderExecutionError::Protocol(format!(
-            "Binance Stock {operation} response omitted status"
+        _ => Err(OrderExecutionError::Protocol(format!(
+            "Binance Stock {operation} response has invalid status"
         ))),
     }
 }
 
-fn pending_state(locator: &OrderLocator, order_id: &str) -> OrderState {
-    OrderState {
-        locator: locator.clone(),
-        venue_order_id: Some(order_id.into()),
-        status: OrderStatus::Pending,
-        requested_quantity: Decimal::ZERO,
-        filled_quantity: Decimal::ZERO,
-        average_fill_price: None,
-        source_version: None,
-        observed_at_ns: now_nanos().unwrap_or(i64::MAX),
+fn parse_order_detail(
+    locator: &OrderLocator,
+    value: &Value,
+    observed_at_ns: i64,
+) -> Result<OrderState, OrderExecutionError> {
+    let order_id = required_id(value, "orderId")?;
+    let client_matches = locator.venue_order_id.as_ref().map_or_else(
+        || {
+            value.get("clientOrderId").and_then(Value::as_str)
+                == Some(locator.client_order_id.as_str())
+        },
+        |expected| expected == &order_id,
+    );
+    if !client_matches || value.get("symbol").and_then(Value::as_str) != Some(&locator.instrument) {
+        return Err(OrderExecutionError::Protocol(
+            "Binance Stock detail did not match original locator".into(),
+        ));
     }
+    let status = match value.get("status").and_then(Value::as_str) {
+        Some("NEW" | "ACCEPTED") => OrderStatus::Open,
+        Some("PARTIALLY_FILLED") => OrderStatus::PartiallyFilled,
+        Some("FILLED") => OrderStatus::Filled,
+        Some("CANCELED") => OrderStatus::Cancelled,
+        Some("EXPIRED") => OrderStatus::Expired,
+        Some("REJECTED") => OrderStatus::Rejected,
+        _ => {
+            return Err(OrderExecutionError::Protocol(
+                "Binance Stock detail has invalid status".into(),
+            ));
+        }
+    };
+    let filled_quantity = required_decimal(value, "filledQty")?;
+    let requested_quantity = if value.get("qty") == Some(&Value::Null)
+        && value["orderType"] == "MARKET"
+        && value["side"] == "BUY"
+        && required_decimal(value, "notional")? > Decimal::ZERO
+    {
+        // Quote-budget buys have no requested base quantity. Only executed base units are known.
+        filled_quantity
+    } else {
+        required_decimal(value, "qty")?
+    };
+    if filled_quantity < Decimal::ZERO || requested_quantity < filled_quantity {
+        return Err(OrderExecutionError::Protocol(
+            "Binance Stock detail has invalid quantities".into(),
+        ));
+    }
+    let average_fill_price = if filled_quantity > Decimal::ZERO {
+        let price = required_decimal(value, "avgFilledPrice")?;
+        if price <= Decimal::ZERO {
+            return Err(OrderExecutionError::Protocol(
+                "Binance Stock detail has invalid avgFilledPrice".into(),
+            ));
+        }
+        Some(price)
+    } else {
+        None
+    };
+    let updated = value
+        .get("updatedAt")
+        .and_then(Value::as_u64)
+        .filter(|timestamp| *timestamp > 0)
+        .ok_or_else(|| {
+            OrderExecutionError::Protocol("Binance Stock detail has invalid updatedAt".into())
+        })?;
+    Ok(OrderState {
+        locator: locator.clone(),
+        venue_order_id: Some(order_id),
+        status,
+        requested_quantity,
+        filled_quantity,
+        average_fill_price,
+        source_version: Some(updated),
+        observed_at_ns,
+    })
 }
 
 fn rows<'a>(value: &'a Value, label: &str) -> Result<&'a [Value], OrderExecutionError> {
@@ -856,13 +903,27 @@ fn decimal_value(value: &Value) -> Result<Decimal, OrderExecutionError> {
 }
 
 fn required_id(value: &Value, field: &str) -> Result<String, OrderExecutionError> {
+    value.get(field).and_then(scalar_string).ok_or_else(|| {
+        OrderExecutionError::Protocol(format!("Binance Stock response omitted {field}"))
+    })
+}
+
+fn scalar_string(value: &Value) -> Option<String> {
     value
-        .get(field)
-        .map(value_string)
+        .as_str()
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            OrderExecutionError::Protocol(format!("Binance Stock response omitted {field}"))
-        })
+        .map(str::to_owned)
+        .or_else(|| value.as_u64().map(|value| value.to_string()))
+        .or_else(|| value.as_i64().map(|value| value.to_string()))
+}
+
+fn place_error(order: &SubmitOrder, error: OrderExecutionError) -> OrderExecutionError {
+    match error {
+        OrderExecutionError::Transport(detail) | OrderExecutionError::Protocol(detail) => {
+            OrderExecutionError::indeterminate(order, detail)
+        }
+        other => other,
+    }
 }
 
 fn value_string(value: &Value) -> String {
@@ -1013,6 +1074,65 @@ mod tests {
             client_order_id: arb_domain::ClientOrderId::new("stock-market-missing").unwrap(),
         };
         assert!(place_params(&order, "RTH").is_err());
+    }
+
+    #[test]
+    fn malformed_place_response_is_indeterminate() {
+        let order = SubmitOrder {
+            order_type: OrderType::Limit,
+            quote_quantity: None,
+            venue: Venue::Binance,
+            market_type: MarketType::Stock,
+            instrument: "arbitern".into(),
+            side: OrderSide::Buy,
+            position_side: PositionSide::Long,
+            quantity: Decimal::ONE,
+            limit_price: Decimal::from(100_u32),
+            time_in_force: TimeInForce::Ioc,
+            reduce_only: false,
+            client_order_id: ClientOrderId::new("stock-malformed").unwrap(),
+        };
+        for response in [
+            json!({}),
+            json!({"status": "S"}),
+            json!({"status": "S", "orderId": {"id": 1}}),
+        ] {
+            let error = require_success(&response, "place")
+                .and_then(|()| required_id(&response, "orderId"))
+                .map_err(|error| place_error(&order, error))
+                .unwrap_err();
+            assert!(matches!(error, OrderExecutionError::Indeterminate { .. }));
+        }
+    }
+
+    #[test]
+    fn stock_detail_confirms_the_original_client_order_and_checks_required_fields() {
+        let locator = OrderLocator {
+            venue: Venue::Binance,
+            market_type: MarketType::Stock,
+            instrument: "AAPL".into(),
+            venue_order_id: None,
+            client_order_id: ClientOrderId::new("stock-original").unwrap(),
+        };
+        let valid = json!({
+            "orderId": "order-1", "clientOrderId": "stock-original", "symbol": "AAPL",
+            "status": "PARTIALLY_FILLED", "qty": "2", "filledQty": "1",
+            "avgFilledPrice": "100", "updatedAt": 1_700_000_000_000_u64,
+        });
+        let state = parse_order_detail(&locator, &valid, 1).unwrap();
+        assert_eq!(state.venue_order_id.as_deref(), Some("order-1"));
+        assert_eq!(state.status, OrderStatus::PartiallyFilled);
+        for field in ["clientOrderId", "status", "filledQty", "updatedAt"] {
+            let mut invalid = valid.clone();
+            invalid.as_object_mut().unwrap().remove(field);
+            assert!(parse_order_detail(&locator, &invalid, 1).is_err());
+        }
+    }
+
+    #[test]
+    fn documented_stock_rejection_remains_rejected() {
+        let error = require_success(&json!({"status": "F"}), "place").unwrap_err();
+        assert!(matches!(error, OrderExecutionError::Rejected { .. }));
     }
 
     #[test]
