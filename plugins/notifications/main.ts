@@ -5,6 +5,7 @@ import { type Channel, channelsFrom, delay, deliver } from "./delivery.ts";
 
 const TYPES = new Set([
   "card.threshold.triggered", "card.price_alert.triggered", "instrument.halted", "instrument.resumed", "market.data_anomaly",
+  "selfcheck.completed",
 ]);
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS stream_progress (partition TEXT PRIMARY KEY, cursor TEXT NOT NULL)",
@@ -16,7 +17,7 @@ const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS deliveries_by_channel ON deliveries(channel_key)",
   "CREATE TABLE IF NOT EXISTS stream_gaps (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, cursor TEXT)",
 ];
-type Filter = { cards: string[]; symbols: string[] };
+type Filter = { cards: string[]; symbols: string[]; selfCheck: boolean };
 type Frame = EventEnvelope | { type: "checkpoint"; cursor: string } | { type: "resync_required" };
 type Worker = { filter: Filter; channels: Channel[]; status: string };
 
@@ -28,11 +29,13 @@ function filters(channels: Channel[], ctx: PluginContext): Worker[] {
   const symbolKeys = new Set(core?.grants?.symbolKeys);
   const cards = [...new Set(channels.flatMap((channel) => channel.cards))].filter((id) => cardIds.has(id)).sort();
   const symbols = [...new Set(channels.flatMap((channel) => channel.symbols))].filter((key) => symbolKeys.has(key)).sort();
+  const selfCheck = scopes.includes("read:selfcheck") && channels.some((channel) => channel.selfChecks);
   const workers: Worker[] = [];
   for (let start = 0; start < cards.length + symbols.length; start += 64) {
     const filter = {
       cards: cards.slice(start, start + 64),
       symbols: symbols.slice(Math.max(0, start - cards.length), Math.max(0, start + 64 - cards.length)),
+      selfCheck: false,
     };
     workers.push({
       filter,
@@ -41,7 +44,33 @@ function filters(channels: Channel[], ctx: PluginContext): Worker[] {
       status: "connecting",
     });
   }
+  if (selfCheck) {
+    const selfCheckChannels = channels.filter((channel) => channel.selfChecks);
+    // Use a spare slot when possible. Channel configuration counts self-check
+    // as a subject within the two-connection budget.
+    const target = workers.findLast((worker) => worker.filter.cards.length + worker.filter.symbols.length < 64);
+    if (target) {
+      target.filter.selfCheck = true;
+      for (const channel of selfCheckChannels) {
+        if (!target.channels.some((entry) => entry.id === channel.id)) target.channels.push(channel);
+      }
+    } else {
+      workers.push({
+        filter: { cards: [], symbols: [], selfCheck: true },
+        channels: selfCheckChannels,
+        status: "connecting",
+      });
+    }
+  }
   return workers;
+}
+
+function partitionFor(filter: Filter): string {
+  // Keep the historical cursor key unchanged for card/symbol-only streams. The
+  // self-check bit is part of the key only when it is actually selected.
+  return filter.selfCheck
+    ? JSON.stringify(filter)
+    : JSON.stringify({ cards: filter.cards, symbols: filter.symbols });
 }
 
 const online = (host: string, ctx: PluginContext) =>
@@ -88,14 +117,14 @@ const plugin: Plugin = {
       const gaps = await ctx.db.query("SELECT at, cursor FROM stream_gaps ORDER BY id DESC LIMIT 30", []);
       return {
         configurationInvalid,
-        channels: channels.map(({ id, name, kind, cards, symbols, host }) => {
+        channels: channels.map(({ id, name, kind, cards, symbols, selfChecks, host }) => {
           const streams = workers.filter((worker) => worker.channels.some((channel) => channel.id === id));
           const status = !online(host, ctx) ? "host_not_approved"
-            : !(cards.length || symbols.length) ? "no_subjects"
+            : !(cards.length || symbols.length || selfChecks) ? "no_subjects"
             : !streams.length ? "subjects_not_approved"
             : streams.some((worker) => worker.status !== "listening") ? "reconnecting"
             : statuses.get(id) ?? "listening";
-          return { id, name, kind, cards, symbols, status };
+          return { id, name, kind, cards, symbols, selfChecks, status };
         }),
         gaps: gaps.map(([at, cursor]) => ({ at, cursor })),
       };
@@ -113,7 +142,7 @@ export default plugin;
 
 async function consume(worker: Worker, ctx: PluginContext, signal: AbortSignal) {
   // Cursor keys are exact selectors, independent of channel ordering or membership.
-  const partition = JSON.stringify(worker.filter);
+  const partition = partitionFor(worker.filter);
   while (!signal.aborted) {
     try {
       await session(worker, partition, ctx, signal);
@@ -155,12 +184,13 @@ async function session(worker: Worker, partition: string, ctx: PluginContext, si
 }
 
 async function processEvent(event: EventEnvelope, worker: Worker, ctx: PluginContext, signal: AbortSignal) {
-  const lines = event.notification_lines;
+  const lines = event.notification_lines ?? selfCheckLines(event);
   if (!Array.isArray(lines) || !lines.length || !lines.every((line) => typeof line === "string" && line.length)) return;
-  const { card_id, symbol } = event.subject;
+  const { card_id, symbol, self_check } = event.subject;
   const targets = worker.channels.filter((channel) =>
     (event.type.startsWith("card.") && card_id && worker.filter.cards.includes(card_id) && channel.cards.includes(card_id)) ||
-    ((event.type.startsWith("instrument.") || event.type === "market.data_anomaly") && symbol && worker.filter.symbols.includes(symbol) && channel.symbols.includes(symbol))
+    ((event.type.startsWith("instrument.") || event.type === "market.data_anomaly") && symbol && worker.filter.symbols.includes(symbol) && channel.symbols.includes(symbol)) ||
+    (event.type === "selfcheck.completed" && self_check === true && worker.filter.selfCheck && channel.selfChecks === true)
   );
   for (const channel of targets) {
     if (signal.aborted) return;
@@ -180,6 +210,21 @@ async function processEvent(event: EventEnvelope, worker: Worker, ctx: PluginCon
       { sql: "UPDATE channel_status SET status = ? WHERE key = ?", params: [status, key] },
     ]);
   }
+}
+
+function selfCheckLines(event: EventEnvelope): string[] | undefined {
+  if (event.type !== "selfcheck.completed" || event.subject.self_check !== true) return undefined;
+  const runId = typeof event.data.run_id === "string" ? event.data.run_id : "unknown";
+  const status = event.data.status === "pass" || event.data.status === "fail" ? event.data.status : "unknown";
+  const failed = typeof event.data.failed_checks === "number" ? event.data.failed_checks : "unknown";
+  const venues = Array.isArray(event.data.venues_failed)
+    ? event.data.venues_failed.filter((venue): venue is string => typeof venue === "string").join(", ")
+    : "";
+  return [
+    `自檢完成：${runId}`,
+    `結果：${status}，失敗檢查：${failed}`,
+    ...(venues ? [`失敗交易所：${venues}`] : []),
+  ];
 }
 
 async function* frames(socket: WebSocket, signal: AbortSignal): AsyncGenerator<Frame> {

@@ -67,6 +67,7 @@ pub(super) fn router(
 struct Filters {
     card_ids: BTreeSet<String>,
     symbols: BTreeSet<String>,
+    self_check: bool,
     cursor: Option<String>,
 }
 
@@ -94,11 +95,16 @@ impl Filters {
                 "symbol" => {
                     filters.symbols.insert(value.into_owned());
                 }
+                "self_check" if value == "true" && !filters.self_check => {
+                    filters.self_check = true;
+                }
                 "cursor" if filters.cursor.is_none() => filters.cursor = Some(value.into_owned()),
                 _ => return Err(invalid()),
             }
         }
-        if !(1..=SUBJECT_LIMIT).contains(&(filters.card_ids.len() + filters.symbols.len())) {
+        let subjects =
+            filters.card_ids.len() + filters.symbols.len() + usize::from(filters.self_check);
+        if !(1..=SUBJECT_LIMIT).contains(&subjects) {
             return Err(invalid());
         }
         if (!filters.card_ids.is_empty()
@@ -118,6 +124,13 @@ impl Filters {
                 "訪問令牌未獲授權訂閱全部指定主體。",
             ));
         }
+        if filters.self_check && !identity.scopes.contains(&AccessTokenScope::ReadSelfCheck) {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "event_subject_forbidden",
+                "訪問令牌未獲授權訂閱自檢完成事件。",
+            ));
+        }
         Ok(filters)
     }
 
@@ -126,6 +139,7 @@ impl Filters {
             EventSubject::Card { card_id } => self.card_ids.contains(card_id),
             EventSubject::Instrument { symbol } => self.symbols.contains(symbol),
             EventSubject::MarketProduct => false,
+            EventSubject::SelfCheck => self.self_check,
         }
     }
 }
@@ -197,12 +211,16 @@ struct EventFrame<'a> {
     notification_lines: Option<&'a [String]>,
 }
 
-fn event_frame(event: &CoreEvent) -> EventFrame<'_> {
-    let subject = match &event.subject {
+fn event_subject(subject: &EventSubject) -> Value {
+    match subject {
         EventSubject::Card { card_id } => json!({ "card_id": card_id }),
         EventSubject::Instrument { symbol } => json!({ "symbol": symbol }),
         EventSubject::MarketProduct => json!({}),
-    };
+        EventSubject::SelfCheck => json!({ "self_check": true }),
+    }
+}
+
+fn event_frame(event: &CoreEvent) -> EventFrame<'_> {
     let (kind, data) = match &event.judgement {
         Judgement::Threshold {
             threshold_id,
@@ -275,16 +293,37 @@ fn event_frame(event: &CoreEvent) -> EventFrame<'_> {
             "card.stop_trade.changed",
             json!({ "stopped": stopped, "reason_code": reason_code }),
         ),
+        Judgement::SelfCheckCompleted {
+            run_id,
+            failed_checks,
+            venues_failed,
+        } => (
+            "selfcheck.completed",
+            self_check_payload(run_id, *failed_checks, venues_failed),
+        ),
     };
     EventFrame {
         id: &event.id,
         cursor: &event.cursor,
         occurred_at_ms: event.occurred_at_ms,
         kind,
-        subject,
+        subject: event_subject(&event.subject),
         data,
         notification_lines: event.notification_lines.as_deref(),
     }
+}
+
+fn self_check_payload(
+    run_id: &str,
+    failed_checks: usize,
+    venues_failed: &[arb_domain::Venue],
+) -> Value {
+    json!({
+        "run_id": run_id,
+        "status": if failed_checks == 0 { "pass" } else { "fail" },
+        "failed_checks": failed_checks,
+        "venues_failed": venues_failed,
+    })
 }
 
 fn price_alert(alert: &CardPriceAlertEvent) -> Value {
@@ -431,6 +470,34 @@ mod tests {
                 "type": "card.stop_loss.triggered",
                 "subject": { "card_id": "card-id" },
                 "data": { "triggered_at_ms": 12, "value": "1.3", "limit": "1", "unit": "bps" },
+            })
+        );
+    }
+
+    #[test]
+    fn self_check_completion_derives_status_and_uses_dedicated_subject() {
+        let event = CoreEvent {
+            id: "fixture".to_owned(),
+            cursor: "position".to_owned(),
+            occurred_at_ms: 12,
+            subject: EventSubject::SelfCheck,
+            notification_lines: None,
+            judgement: Judgement::SelfCheckCompleted {
+                run_id: "run-1".to_owned(),
+                failed_checks: 2,
+                venues_failed: vec![arb_domain::Venue::Binance, arb_domain::Venue::Okx],
+            },
+        };
+        let wire = serde_json::to_value(event_frame(&event)).unwrap();
+        assert_eq!(wire["type"], "selfcheck.completed");
+        assert_eq!(wire["subject"], json!({ "self_check": true }));
+        assert_eq!(
+            wire["data"],
+            json!({
+                "run_id": "run-1",
+                "status": "fail",
+                "failed_checks": 2,
+                "venues_failed": ["binance", "okx"],
             })
         );
     }

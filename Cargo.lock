@@ -408,6 +408,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arb-domain",
+ "arb-history-service",
  "arb-ports",
  "async-trait",
  "base32",

@@ -159,6 +159,10 @@ pub enum AccessTokenScope {
     ReadCards,
     #[serde(rename = "cmd:cards")]
     CommandCards,
+    #[serde(rename = "read:selfcheck")]
+    ReadSelfCheck,
+    #[serde(rename = "run:selfcheck")]
+    RunSelfCheck,
 }
 
 /// Explicit resources an access-token identity may access in addition to its coarse scopes.

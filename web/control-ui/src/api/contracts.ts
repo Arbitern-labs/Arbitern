@@ -300,7 +300,9 @@ export interface AccessTokenView {
   lastUsedAt: number | null;
 }
 
-export const ACCESS_TOKEN_SCOPE_VALUES = ["read:markets", "read:catalog", "read:events", "read:cards"] as const;
+export const ACCESS_TOKEN_SCOPE_VALUES = [
+  "read:markets", "read:catalog", "read:events", "read:cards", "read:selfcheck", "run:selfcheck",
+] as const;
 export type AccessTokenScope = typeof ACCESS_TOKEN_SCOPE_VALUES[number];
 
 export interface AccessTokenGrant {
@@ -311,6 +313,63 @@ export interface AccessTokenGrant {
 export interface IssuedAccessTokenView {
   item: AccessTokenView;
   token: string;
+}
+
+export type SelfCheckTrigger = "schedule" | "manual" | "rc";
+export type SelfCheckStatus = "pass" | "fail" | "skipped";
+export type SelfCheckCategory = "public" | "private" | "order_chain";
+
+export interface SelfCheckSettings {
+  enabled: boolean;
+  time_utc: string;
+}
+
+export interface SelfCheckCheck {
+  venue: string;
+  market: string;
+  account: string | null;
+  instrument?: string | null;
+  category: SelfCheckCategory;
+  check: string;
+  status: SelfCheckStatus;
+  error_kind: string | null;
+  field: string | null;
+  message: string | null;
+  duration_ms: number;
+}
+
+export interface SelfCheckAnomaly {
+  venue: string;
+  market: string;
+  dropped: number;
+  halted: number;
+  degraded: number;
+}
+
+export interface SelfCheckSummary {
+  pass: number;
+  fail: number;
+  skipped: number;
+  instruments_halted: number;
+  specs_rejected: number;
+}
+
+export interface SelfCheckRun {
+  id: string;
+  trigger: SelfCheckTrigger;
+  started_at: string;
+  finished_at: string;
+  version: string;
+  summary: SelfCheckSummary;
+  checks: SelfCheckCheck[];
+  data_anomalies: SelfCheckAnomaly[];
+}
+
+export interface SelfCheckResponse {
+  settings: SelfCheckSettings;
+  latest: SelfCheckRun | null;
+  history: SelfCheckRun[];
+  running: boolean;
 }
 
 /** One user-facing entry in the release manifest changelog. */

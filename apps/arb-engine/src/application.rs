@@ -92,6 +92,7 @@ struct RunningControlServices {
     diagnostic_journal: RunningDiagnosticJournal,
     instrument_status: InstrumentStatusRuntime,
     event_dispatcher: arb_engine_core::core_events::EventDispatcher,
+    self_check: JoinHandle<()>,
 }
 
 struct LoadedConfiguration {
@@ -282,6 +283,12 @@ impl Application {
         self.funding_runtime.join().await;
         // 状态巡检只读 Store 并发布 Core 事件，先于行情与控制面停止。
         self.control.instrument_status.join().await;
+        // 自检取消后先等待探测退出及已开始的报告提交，再关闭其依赖的服务。
+        let self_check_result = self
+            .control
+            .self_check
+            .await
+            .context("交易所自检任务异常退出");
 
         // 等待所有行情 owner 停止写入。控制 API 同时 join 行情流并释放连接租约。
         self.dynamic_config.join().await;
@@ -292,6 +299,7 @@ impl Application {
         self.control.plugins.join().await?;
         self.pipelines.shutdown_all().await?;
         control_api_result?;
+        self_check_result?;
         if let Some(pair_strategy) = self.pair_strategy {
             pair_strategy.join().await?;
         }
@@ -665,7 +673,7 @@ async fn start_control_services(
     let instrument_status = InstrumentStatusRuntime::start(
         Arc::clone(&state.market_store),
         Arc::clone(&state.runtime_hedgings),
-        event_publisher,
+        event_publisher.clone(),
         state.shutdown.clone(),
     );
 
@@ -686,7 +694,7 @@ async fn start_control_services(
         state.shutdown.clone(),
     )?;
 
-    let dependencies = ControlApiDependencies {
+    let mut dependencies = ControlApiDependencies {
         accounts: state.account_store.clone(),
         control_directory: state.account_store.control_directory().to_path_buf(),
         venue_module: crate::venue_registry::venue_module,
@@ -712,6 +720,7 @@ async fn start_control_services(
         spread_history: state.spread_history.clone(),
         access_tokens,
         event_stream,
+        self_check: None,
         exchange_events: Arc::clone(&state.exchange_events),
     };
     // 监控恢复先于交易 Worker；未完成 reset 只暂停交易，不恢复 Hedge/Repair。
@@ -792,7 +801,27 @@ async fn start_control_services(
         state.shutdown.clone(),
     )
     .await?;
-    let api = start_control_api(
+    // 自检复用已经装配的公开查询与已启用产品。先加载排程，再开放手动触发路由。
+    let self_check_shutdown = state.shutdown.child_token();
+    let (self_check_port, self_check) = arb_engine_core::self_check::start(
+        arb_engine_core::self_check::Dependencies {
+            state: state.persistence.clone(),
+            public: arb_engine_core::self_check::public::PublicChecks::new(
+                markets.pipelines.clone(),
+                state.tick_store.clone(),
+                crate::venue_registry::pair_catalog_adapters(),
+            ),
+            subscriptions: markets.subscriptions.clone(),
+            accounts: state.account_store.clone(),
+            anomalies: state.market_store.anomalies().clone(),
+            events: event_publisher,
+            version: env::var("ARBITERN_VERSION").unwrap_or_else(|_| "dev".into()),
+        },
+        self_check_shutdown.clone(),
+    )
+    .await?;
+    dependencies.self_check = Some(self_check_port);
+    let api_result = start_control_api(
         dependencies,
         monitoring,
         Arc::clone(&hedging),
@@ -800,7 +829,15 @@ async fn start_control_services(
         state.shutdown.clone(),
         Some(plugin_api),
     )
-    .await?;
+    .await;
+    let api = match api_result {
+        Ok(api) => api,
+        Err(error) => {
+            self_check_shutdown.cancel();
+            let _ = self_check.await;
+            return Err(error);
+        }
+    };
     plugins.activate().await;
     Ok(RunningControlServices {
         api,
@@ -812,6 +849,7 @@ async fn start_control_services(
         diagnostic_journal,
         instrument_status,
         event_dispatcher,
+        self_check,
     })
 }
 

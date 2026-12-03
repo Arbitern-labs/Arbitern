@@ -144,6 +144,13 @@ impl AccountPipelineFactory for UnusedPorts {
 
 #[async_trait]
 impl ControlMarketQuery for UnusedPorts {
+    async fn fetch_instrument_metadata(
+        &self,
+        _: &Subscription,
+    ) -> anyhow::Result<InstrumentMetadata> {
+        unreachable!()
+    }
+
     async fn fetch_rest_snapshot(&self, _: &Subscription) -> Result<(InstrumentMetadata, Decimal)> {
         unreachable!()
     }
@@ -577,6 +584,7 @@ fn build_state(
     ));
     let state = ControlApiState {
         event_stream,
+        self_check: None,
         reset_cleanup: ports.clone(),
         auth,
         auth_required: true,

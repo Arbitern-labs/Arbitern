@@ -329,6 +329,16 @@ CREATE TABLE IF NOT EXISTS card_funding_snapshot (
     payload_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS self_check_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payload_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS self_check_runs (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    payload_json TEXT NOT NULL
+);
+
 COMMIT;
 
 -- Mutable card projections never replace immutable exchange facts.

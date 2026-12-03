@@ -1,13 +1,13 @@
 //! 设置页“系统”分组的各子页面：全局风控、两步验证、浏览器通知、访问令牌、价差历史、导出与关于（含初始化）、公式资源和插件包管理。
 //! 每页自己读写对应的控制接口；不负责交易所账户（在设置页其他标签）与单个价差的规则。
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
   clearSpreadHistory, confirmSetup, disableTotp, getCardGlobalSettings, issueAccessToken,
-  listAccessTokens, loadSetupStatus, renameAccessToken, revokeAccessToken, setupConsole,
+  listAccessTokens, loadSelfCheck, loadSetupStatus, renameAccessToken, revokeAccessToken, runSelfCheck, saveSelfCheckSettings, setupConsole,
   saveUiLanguage, startFactoryReset, getTradingReset, updateCardGlobalSettings, type SetupStatus, type TotpEnrollment,
   listRecords, getUpdateStatus, saveAutoUpdate,
 } from "../api/control-api";
-import type { AccessTokenScope, AccessTokenView, CardGlobalRiskSettings, ControlBootstrap } from "../api/contracts";
+import type { AccessTokenScope, AccessTokenView, CardGlobalRiskSettings, ControlBootstrap, SelfCheckCategory, SelfCheckCheck, SelfCheckRun, SelfCheckResponse, SelfCheckSettings, SelfCheckStatus } from "../api/contracts";
 import {
   CARD_GLOBAL_RISK_FIELDS, DEFAULT_CARD_GLOBAL_SETTINGS, exportControlSnapshot, normalizeCardGlobalSettings, validDecimalInput,
 } from "../App";
@@ -28,9 +28,9 @@ import { AccessTokenScopeList, AccessTokenScopeSelector } from "../accessTokenSc
 import { PluginPackages } from "./PluginPackages";
 import { ReleaseNotes, releaseHistory } from "./ReleaseNotes";
 
-export type SystemPage = "risk" | "totp" | "browser" | "tokens" | "history" | "about" | "formula" | "plugins";
+export type SystemPage = "risk" | "self-check" | "totp" | "browser" | "tokens" | "history" | "about" | "formula" | "plugins";
 export const SYSTEM_PAGES: Array<[SystemPage, string]> = [
-  ["risk", t("全局风控")], ["totp", t("两步验证")], ["browser", t("浏览器通知")], ["tokens", t("访问令牌")], ["history", t("价差历史")], ["about", t("导出与关于")], ["formula", t("公式资源")], ["plugins", t("插件")],
+  ["risk", t("全局风控")], ["self-check", t("交易所自检")], ["totp", t("两步验证")], ["browser", t("浏览器通知")], ["tokens", t("访问令牌")], ["history", t("价差历史")], ["about", t("导出与关于")], ["formula", t("公式资源")], ["plugins", t("插件")],
 ];
 
 type Ask = (r: ConfirmRequest) => void;
@@ -50,6 +50,7 @@ export function SystemSettings({ page, theme, snapshot }: { page: SystemPage; th
   return (
     <div className="sys">
       {page === "risk" ? <GlobalRisk />
+        : page === "self-check" ? <SelfCheck />
         : page === "totp" ? <TwoStep ask={setConfirm} />
         : page === "browser" ? <BrowserNotifications />
         : page === "tokens" ? <Tokens ask={setConfirm} />
@@ -171,6 +172,189 @@ function GlobalRisk() {
       <span className={`rstate ${status?.bad ? "bad" : dirty ? "dirty" : ""}`}>{status?.text ?? (dirty ? t("有未保存的修改") : t("没有未保存的修改"))}</span>
       <button type="button" className="btn ghost sm" disabled={!dirty || busy} onClick={() => { setForm(saved); setStatus(null); }}>{t("撤销")}</button>
       <button type="button" className="btn primary sm" disabled={!dirty || busy} onClick={() => void save()}>{busy ? t("正在保存…") : t("保存")}</button>
+    </div>
+  </>;
+}
+
+/* ---------- 交易所自检：只读检查、每日计划与历史报告 ---------- */
+const DEFAULT_SELF_CHECK_SETTINGS: SelfCheckSettings = { enabled: true, time_utc: "04:00" };
+
+function selfCheckTime(value: string | null | undefined): string {
+  return typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : DEFAULT_SELF_CHECK_SETTINGS.time_utc;
+}
+
+function selfCheckDate(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return `${date.toLocaleString("zh-CN", { hour12: false, timeZone: "UTC" })} UTC`;
+}
+
+function selfCheckTrigger(trigger: SelfCheckRun["trigger"]): string {
+  return trigger === "schedule" ? t("计划") : trigger === "rc" ? t("候选版本") : t("手动");
+}
+
+function selfCheckStatus(status: SelfCheckStatus): { label: string; cls: string } {
+  return status === "pass" ? { label: t("通过"), cls: "ok" }
+    : status === "fail" ? { label: t("失败"), cls: "err" }
+      : { label: t("跳过"), cls: "warn" };
+}
+
+function selfCheckCategory(category: SelfCheckCategory): { label: string; cls: string } {
+  return category === "private" ? { label: t("私有"), cls: "private" }
+    : category === "order_chain" ? { label: t("下单链路"), cls: "order-chain" }
+      : { label: t("公开"), cls: "public" };
+}
+
+function SelfCheck() {
+  const [data, setData] = useState<SelfCheckResponse | null>(null);
+  const [saved, setSaved] = useState(DEFAULT_SELF_CHECK_SETTINGS);
+  const [form, setForm] = useState(DEFAULT_SELF_CHECK_SETTINGS);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<Status>(null);
+
+  const refresh = async (signal?: AbortSignal) => {
+    const next = await loadSelfCheck(signal);
+    setData(next);
+    setSaved((current) => (form.enabled === current.enabled && form.time_utc === current.time_utc
+      ? { enabled: Boolean(next.settings?.enabled), time_utc: selfCheckTime(next.settings?.time_utc) }
+      : current));
+    setForm((current) => (current.enabled === saved.enabled && current.time_utc === saved.time_utc
+      ? { enabled: Boolean(next.settings?.enabled), time_utc: selfCheckTime(next.settings?.time_utc) }
+      : current));
+    return next;
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void refresh(controller.signal).catch((reason: unknown) => {
+      if (!isAbort(reason)) setNote({ text: message(reason, t("交易所自检读取失败")), bad: true });
+    });
+    return () => controller.abort();
+  // The initial read intentionally runs once; the polling effect below owns refresh cadence.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!data) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void loadSelfCheck(controller.signal).then((next) => setData(next)).catch((reason: unknown) => {
+        if (!isAbort(reason)) setNote({ text: message(reason, t("交易所自检刷新失败")), bad: true });
+      });
+    }, data.running ? 1500 : 15000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [data?.running]);
+
+  const dirty = form.enabled !== saved.enabled || form.time_utc !== saved.time_utc;
+  const activeRun = useMemo(() => {
+    if (!data) return null;
+    return data.history.find((run) => run.id === selectedId) ?? data.latest ?? data.history[0] ?? null;
+  }, [data, selectedId]);
+  const groups = useMemo(() => {
+    const grouped = new Map<string, { venue: string; market: string; checks: SelfCheckCheck[] }>();
+    for (const check of activeRun?.checks ?? []) {
+      const key = `${check.venue}\u0000${check.market}`;
+      const group = grouped.get(key) ?? { venue: check.venue, market: check.market, checks: [] };
+      group.checks.push(check);
+      grouped.set(key, group);
+    }
+    return [...grouped.values()];
+  }, [activeRun]);
+
+  const save = async () => {
+    if (!/^\d{2}:\d{2}$/.test(form.time_utc) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(form.time_utc)) {
+      setNote({ text: t("自检时间必须是 24 小时制的 HH:MM"), bad: true });
+      return;
+    }
+    setBusy(true); setNote(null);
+    try {
+      const result = await saveSelfCheckSettings({ enabled: form.enabled, time_utc: form.time_utc });
+      const nextSettings = result;
+      setSaved({ enabled: Boolean(nextSettings.enabled), time_utc: selfCheckTime(nextSettings.time_utc) });
+      setForm({ enabled: Boolean(nextSettings.enabled), time_utc: selfCheckTime(nextSettings.time_utc) });
+      setData((current) => current ? { ...current, settings: nextSettings } : current);
+      setNote({ text: t("已保存"), bad: false });
+    } catch (reason: unknown) {
+      setNote({ text: message(reason, t("自检设置保存失败")), bad: true });
+    } finally { setBusy(false); }
+  };
+
+  const runNow = async () => {
+    setBusy(true); setNote(null);
+    try {
+      await runSelfCheck();
+      setData((current) => current ? { ...current, running: true } : current);
+      setNote({ text: t("自检已开始，报告完成后会自动刷新"), bad: false });
+    } catch (reason: unknown) {
+      setNote({ text: message(reason, t("自检启动失败")), bad: true });
+    } finally { setBusy(false); }
+  };
+
+  return <>
+    <Head title={t("交易所自检")} desc={t("使用已订阅品种和目录样本执行公开检查，无需 API Key。")} side={
+      <button type="button" className="btn primary sm" disabled={busy || !data || Boolean(data.running)} onClick={() => void runNow()}>
+        {data?.running ? t("正在运行…") : t("立即运行")}
+      </button>
+    } />
+    <Note s={note} />
+    <SGrp title={t("运行计划")} side={<small>{t("时间按 UTC 计算")}</small>}>
+      <SItem label={t("每日自检")} desc={t("按计划执行一次只读检查；手动运行不受此开关影响")}>
+        <Tgl on={form.enabled} onLabel={t("已启用")} offLabel={t("已停用")} disabled={!data || busy} onChange={(enabled) => setForm((current) => ({ ...current, enabled }))} />
+      </SItem>
+      <SItem label={t("运行时间")} desc={t("24 小时制，例如 04:00")}>
+        <div className="inp"><input type="time" step={60} value={form.time_utc} aria-label={t("自检时间（UTC）")} disabled={!data || busy} onChange={(event) => setForm((current) => ({ ...current, time_utc: event.target.value }))} /><span className="u">UTC</span></div>
+      </SItem>
+    </SGrp>
+    <SGrp title={t("最近报告")} side={activeRun ? <small>{selfCheckDate(activeRun.finished_at ?? activeRun.started_at)}</small> : undefined}>
+      {!data ? <div className="sys-empty">{t("正在读取…")}</div>
+        : !activeRun ? <div className="sys-empty">{t("还没有自检报告。点击“立即运行”开始第一次检查。")}</div>
+          : <div className="self-check-report" data-testid="self-check-report">
+            <div className="self-check-run-head">
+              <div><b>{activeRun.id}</b><span>{selfCheckTrigger(activeRun.trigger)} · {activeRun.version}</span></div>
+              <div className="self-check-summary" aria-label={t("检查汇总")}>
+                <span className="pill ok">{t("通过")} {activeRun.summary.pass}</span>
+                <span className={`pill ${activeRun.summary.fail ? "err" : ""}`}>{t("失败")} {activeRun.summary.fail}</span>
+                <span className="pill warn">{t("跳过")} {activeRun.summary.skipped}</span>
+                <span>{t("停牌品种")} {activeRun.summary.instruments_halted}</span>
+                <span>{t("规格校验失败")} {activeRun.summary.specs_rejected}</span>
+              </div>
+            </div>
+            {groups.length ? <table className="g self-check-table"><thead><tr><th>{t("交易所")}</th><th>{t("账户")}</th><th>{t("品种")}</th><th>{t("检查")}</th><th>{t("类别")}</th><th>{t("状态")}</th><th>{t("字段 / 错误类型")}</th><th className="r">{t("耗时")}</th></tr></thead>
+              <tbody>{groups.flatMap((group) => [
+                <tr className="grp" key={`${group.venue}:${group.market}`}><td colSpan={8}><b>{group.venue}</b><span className="mute"> · {group.market}</span></td></tr>,
+                ...group.checks.map((check, index) => {
+                  const state = selfCheckStatus(check.status);
+                  const category = selfCheckCategory(check.category);
+                  const detail = [check.field, check.error_kind].filter(Boolean).join(" · ");
+                  return <tr key={`${group.venue}:${group.market}:${check.check}:${index}`}>
+                    <td>{group.venue}</td><td>{check.account || "—"}</td><td>{check.instrument || "—"}</td><td>{check.check}</td>
+                    <td><span className={`pill self-check-category ${category.cls}`}>{category.label}</span></td>
+                    <td><span className={`pill ${state.cls}`}>{state.label}</span></td>
+                    <td><span>{detail || "—"}</span>{check.message ? <small className="self-check-message">{check.message}</small> : null}</td>
+                    <td className="r num">{Number.isFinite(check.duration_ms) ? `${check.duration_ms}ms` : "—"}</td>
+                  </tr>;
+                }),
+              ])}</tbody></table> : <div className="sys-empty">{t("这次运行没有返回检查项。")}</div>}
+            {activeRun.data_anomalies?.length ? <details className="self-check-anomalies"><summary>{t("数据异常计数")}</summary><pre>{JSON.stringify(activeRun.data_anomalies, null, 2)}</pre></details> : null}
+          </div>}
+    </SGrp>
+    <SGrp title={t("历史报告")} side={<small>{data?.history.length ?? 0} {t("次")}</small>}>
+      {!data ? <div className="sys-empty">{t("正在读取…")}</div>
+        : !data.history.length ? <div className="sys-empty">{t("暂无历史报告")}</div>
+          : <table className="g self-check-history"><thead><tr><th>{t("完成时间")}</th><th>{t("触发")}</th><th>{t("版本")}</th><th>{t("汇总")}</th><th className="r" /></tr></thead><tbody>
+            {data.history.map((run) => <tr key={run.id} className={run.id === activeRun?.id ? "selrow" : undefined}>
+              <td className="num">{selfCheckDate(run.finished_at ?? run.started_at)}</td><td>{selfCheckTrigger(run.trigger)}</td><td className="num">{run.version}</td>
+              <td><span className="self-check-history-summary"><span className="up">{run.summary.pass}</span> / <span className={run.summary.fail ? "down" : ""}>{run.summary.fail}</span> / <span className="warn">{run.summary.skipped}</span></span></td>
+              <td className="r"><button type="button" className="btn ghost sm" onClick={() => setSelectedId(run.id)}>{run.id === activeRun?.id ? t("当前") : t("查看")}</button></td>
+            </tr>)}
+          </tbody></table>}
+    </SGrp>
+    <div className="sfoot">
+      <span className={`rstate ${note?.bad ? "bad" : dirty ? "dirty" : ""}`}>{note?.text ?? (dirty ? t("有未保存的修改") : t("没有未保存的修改"))}</span>
+      <button type="button" className="btn ghost sm" disabled={!dirty || busy} onClick={() => { setForm(saved); setNote(null); }}>{t("撤销")}</button>
+      <button type="button" className="btn primary sm" disabled={!dirty || busy || !data} onClick={() => void save()}>{busy ? t("正在保存…") : t("保存")}</button>
     </div>
   </>;
 }

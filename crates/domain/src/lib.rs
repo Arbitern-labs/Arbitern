@@ -34,6 +34,7 @@ mod operator;
 mod order;
 mod position_ladder;
 mod reference;
+pub mod self_check;
 mod spread_history;
 mod stable_quote;
 mod subscription;

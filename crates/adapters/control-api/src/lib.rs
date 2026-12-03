@@ -208,6 +208,7 @@ use accounts_api::{
 #[path = "control_api_auth.rs"]
 mod auth_api;
 mod control_api_plugins;
+mod control_api_self_check;
 pub mod core_bearer;
 mod core_card_commands;
 mod core_event_stream;
@@ -325,6 +326,7 @@ struct ControlApiState {
     operator_logs: Arc<dyn OperatorLogStatePort>,
     access_tokens: Arc<AccessTokenService>,
     event_stream: Option<arb_engine_core::core_events::EventStream>,
+    self_check: Option<Arc<dyn arb_ports::self_check::SelfCheckPort>>,
     hedging_runtime: Arc<HedgingRuntime>,
     exchange_events: Arc<ExchangeEventHub>,
     spread_history: Arc<dyn SpreadHistoryPort>,
@@ -365,6 +367,7 @@ pub struct ControlApiDependencies {
     pub spread_history: Arc<dyn SpreadHistoryPort>,
     pub access_tokens: Arc<AccessTokenService>,
     pub event_stream: arb_engine_core::core_events::EventStream,
+    pub self_check: Option<Arc<dyn arb_ports::self_check::SelfCheckPort>>,
     pub exchange_events: Arc<ExchangeEventHub>,
 }
 
@@ -522,6 +525,7 @@ pub async fn start_control_api(
         spread_history,
         access_tokens,
         event_stream,
+        self_check,
         exchange_events,
         subscriptions,
         ..
@@ -560,6 +564,7 @@ pub async fn start_control_api(
         operator_logs,
         access_tokens,
         event_stream: Some(event_stream),
+        self_check,
         hedging_runtime,
         exchange_events,
         spread_history,
@@ -877,6 +882,15 @@ fn build_router(
             "/api/v1/update/confirm",
             axum::routing::post(control_api_update::confirm),
         )
+        .route("/api/v1/self-check", get(control_api_self_check::view))
+        .route(
+            "/api/v1/self-check/run",
+            axum::routing::post(control_api_self_check::run),
+        )
+        .route(
+            "/api/v1/self-check/settings",
+            axum::routing::put(control_api_self_check::settings),
+        )
         .route("/api/v1/health", get(health));
     let core = build_core_router(&state, streams);
     let auth = auth_api::ControlAuthState::from(&state);
@@ -933,6 +947,7 @@ fn build_core_router(
         ));
     }
     core.merge(core_card_commands::router(state.clone()))
+        .merge(control_api_self_check::core_router(state))
 }
 
 fn arbitern_milliseconds_to_nanoseconds(value: i64, field: &str) -> Result<i64, ApiError> {

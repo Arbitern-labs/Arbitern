@@ -11,6 +11,7 @@ mod pair_catalog;
 pub mod plugin_database;
 mod plugins;
 mod reset;
+mod self_check;
 mod spread_history;
 
 pub use spread_history::SqliteSpreadHistoryAdapter;
@@ -2389,6 +2390,54 @@ mod tests {
                 let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn self_check_settings_and_latest_thirty_reports_survive_reopen() {
+        use arb_domain::self_check::{Run, Settings, Summary, Trigger};
+        use arb_ports::self_check::SelfCheckStatePort;
+
+        let database = TestDatabase::new();
+        let adapter = database.adapter();
+        assert_eq!(
+            adapter.self_check_settings().await.unwrap(),
+            Settings::default()
+        );
+        let settings = Settings {
+            enabled: false,
+            time_utc: "12:34".into(),
+        };
+        adapter
+            .save_self_check_settings(settings.clone())
+            .await
+            .unwrap();
+        for id in 0..31 {
+            adapter
+                .save_self_check_run(Run {
+                    id: id.to_string(),
+                    trigger: Trigger::Manual,
+                    started_at: "start".into(),
+                    finished_at: "finish".into(),
+                    version: "test".into(),
+                    summary: Summary::default(),
+                    checks: Vec::new(),
+                    data_anomalies: Vec::new(),
+                })
+                .await
+                .unwrap();
+        }
+        let reopened = database.adapter();
+        assert_eq!(reopened.self_check_settings().await.unwrap(), settings);
+        let reports = reopened.self_check_history().await.unwrap();
+        assert_eq!(reports.len(), 30);
+        assert_eq!(reports.first().unwrap().id, "30");
+        assert_eq!(reports.last().unwrap().id, "1");
+        let saved: i64 = reopened
+            .open_connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM self_check_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, 30);
     }
 
     fn account() -> AccountScope {

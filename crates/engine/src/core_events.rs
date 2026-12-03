@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-use arb_domain::{EpisodeLeg, FormulaDimension};
+use arb_domain::{EpisodeLeg, FormulaDimension, Venue};
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -24,9 +24,16 @@ pub(crate) const CAPACITY: usize = 4096;
 
 #[derive(Debug)]
 pub enum EventSubject {
-    Card { card_id: String },
-    Instrument { symbol: String },
+    Card {
+        card_id: String,
+    },
+    Instrument {
+        symbol: String,
+    },
     MarketProduct,
+    /// The process-wide self-check completion stream. Access is controlled by the
+    /// dedicated operator scope rather than a card or instrument grant.
+    SelfCheck,
 }
 
 #[derive(Debug)]
@@ -76,6 +83,13 @@ pub enum Judgement {
     StopTrade {
         stopped: bool,
         reason_code: &'static str,
+    },
+    /// A completed self-check report. The wire status is intentionally derived from
+    /// `failed_checks` so producers cannot disagree with the report summary.
+    SelfCheckCompleted {
+        run_id: String,
+        failed_checks: usize,
+        venues_failed: Vec<Venue>,
     },
 }
 

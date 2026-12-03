@@ -95,7 +95,7 @@ export interface EventEnvelope {
   cursor: string;
   occurred_at_ms: number;
   type: string;
-  subject: { card_id?: string; symbol?: string };
+  subject: { card_id?: string; symbol?: string; self_check?: boolean };
   data: Record<string, JsonValue>;
   [key: string]: unknown;
 }
@@ -165,6 +165,7 @@ export interface CoreEventClient {
   open(options?: {
     cards?: string[];
     symbols?: string[];
+    selfCheck?: boolean;
     cursor?: string;
   }): WebSocket;
 }
@@ -349,10 +350,11 @@ export class CoreClient {
     return await response.json() as CommandResponse;
   }
 
-  #openEvents(options: { cards?: string[]; symbols?: string[]; cursor?: string }): WebSocket {
+  #openEvents(options: { cards?: string[]; symbols?: string[]; selfCheck?: boolean; cursor?: string }): WebSocket {
     const url = new URL(`${CORE_PREFIX}/events/stream`, this.#origin);
     for (const card of options.cards ?? []) url.searchParams.append("card_id", card);
     for (const symbol of options.symbols ?? []) url.searchParams.append("symbol", symbol);
+    if (options.selfCheck === true) url.searchParams.set("self_check", "true");
     if (options.cursor !== undefined) url.searchParams.set("cursor", options.cursor);
     return this.#socket(url);
   }
@@ -485,7 +487,7 @@ export interface Plugin {
   onEvent?(event: JsonValue, ctx: PluginContext): void | Promise<void>;
   onStop?(ctx: PluginContext): void | Promise<void>;
   /** Explicit opt-in filter for a Core v1 event stream delivered to `onEvent`. */
-  events?: { cards?: string[]; symbols?: string[]; cursor?: string };
+  events?: { cards?: string[]; symbols?: string[]; selfCheck?: boolean; cursor?: string };
   /** Operations called by the host after a panel request. */
   operations?: Record<string, PluginOperation>;
   /** `panel` and `routes` are accepted as descriptive aliases for package authors. */
