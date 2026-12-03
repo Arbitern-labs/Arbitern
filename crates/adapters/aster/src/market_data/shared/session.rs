@@ -1,12 +1,13 @@
 //! Aster Futures 与 Spot 公共行情生命周期和协议归一化。
 //!
-//! 本模块管理每个市场独立的 WebSocket BBO 会话、订阅重协调、重连
+//! 本模块管理每个市场独立的 WebSocket BBO 会话（Futures 同时接收资金费）、订阅重协调、重连
 //! 与独立 REST 元数据刷新，并提供不触碰运行时状态的一次性价格、交易规则、闭合 1m 成交 K 线，
 //! 以及 Futures 1m 溢价指数与已结算资金费率历史查询；
 //! 将外部 JSON 写成统一 `MarketFrame` 或 `ReferenceData`，不处理私有账户、订单签名或交易执行。
 
 use crate::{
     discovery::catalog::{filter_decimal, notional_filter},
+    market_data::futures::protocol::{FUNDING_STREAM_SUFFIX, parse_funding_update},
     shared::{FUTURES_BASE, SPOT_BASE},
 };
 use adapter_polling::websocket::send as send_ws;
@@ -682,7 +683,16 @@ where
         *request_id = request_id.saturating_add(1);
         let params = subscriptions
             .iter()
-            .map(|item| format!("{}@depth20@100ms", item.instrument.to_ascii_lowercase()))
+            .flat_map(|item| {
+                let symbol = item.instrument.to_ascii_lowercase();
+                [
+                    Some(format!("{symbol}@depth20@100ms")),
+                    (item.market_type == MarketType::Futures)
+                        .then(|| format!("{symbol}{FUNDING_STREAM_SUFFIX}")),
+                ]
+                .into_iter()
+                .flatten()
+            })
             .collect::<Vec<_>>();
         send_ws(
             writer,
@@ -877,6 +887,13 @@ fn parse_message(
             .ok_or_else(|| AsterMarketError::Protocol("acknowledgement omitted id".into()));
     }
     let data = &root["data"];
+    if market_type == MarketType::Futures
+        && root["stream"]
+            .as_str()
+            .is_some_and(|stream| stream.ends_with(FUNDING_STREAM_SUFFIX))
+    {
+        return parse_funding_update(data, received_timestamp_ns).map(Inbound::Market);
+    }
     let field = "T";
     let error = match data.get(field) {
         None => Some(DataParseError::missing(field)),
@@ -1400,7 +1417,14 @@ mod tests {
                     .connected_session(socket, &mut desired, &mut desired_rx, &task_shutdown)
                     .await
             });
-            assert!(peer.next().await.unwrap().unwrap().is_text());
+            let request = peer.next().await.unwrap().unwrap().into_text().unwrap();
+            let request: Value = serde_json::from_str(&request).unwrap();
+            let expected = if market_type == MarketType::Futures {
+                json!(["btcusdt@depth20@100ms", "btcusdt@markPrice"])
+            } else {
+                json!(["btcusdt@depth20@100ms"])
+            };
+            assert_eq!(request["params"], expected);
             peer.send(Message::Text(r#"{"stream":"btcusdt@depth20@100ms","data":{"e":"depthUpdate","E":1720000000000,"T":1720000000001,"s":"BTCUSDT","U":1,"u":2,"pu":0,"b":[["100","1"]],"a":[["101","1"]]}}"#.into())).await.unwrap();
             assert!(
                 time::timeout(Duration::from_millis(50), &mut task)
@@ -1424,6 +1448,38 @@ mod tests {
                 "cancellation must not replace the queued frame"
             );
         }
+    }
+
+    #[test]
+    fn captured_mark_price_stream_publishes_funding_for_futures() {
+        let received = 1_796_296_380_200_000_000;
+        let text = r#"{"stream":"btcusdt@markPrice","data":{"e":"markPriceUpdate","E":1796296380000,"s":"BTCUSDT","p":"52806.40000000","P":"53259.88880634","i":"52829.24130435","r":"-0.00001097","T":1796313600000}}"#;
+        let Inbound::Market(frame) = parse_message(text, MarketType::Futures, received).unwrap()
+        else {
+            panic!("expected market frame");
+        };
+        assert_eq!(
+            frame.pair_id,
+            market_pair_id(Venue::Aster, MarketType::Futures, "BTCUSDT")
+        );
+        assert_eq!(frame.time_ns, 1_796_296_380_000_000_000);
+        assert_eq!(frame.values()[0].kind, TickType::FundingRateNext);
+        assert_eq!(frame.values()[0].value(), Decimal::new(-1097, 8));
+        assert_eq!(frame.values()[1].kind, TickType::SettleTimeNext);
+        assert_eq!(
+            frame.values()[1].value(),
+            Decimal::from(1_796_313_600_000_000_000_i64)
+        );
+        assert!(arb_domain::data_anomaly::validate_market_frame(&frame, received).is_ok());
+        assert!(parse_message(text, MarketType::Spot, received).is_err());
+        assert!(matches!(
+            parse_message(
+                &text.replace("1796313600000", "9223372036854775807"),
+                MarketType::Futures,
+                received
+            ),
+            Err(AsterMarketError::DataAnomaly { .. })
+        ));
     }
 
     #[test]

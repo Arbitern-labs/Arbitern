@@ -1,5 +1,13 @@
 # Gate 訂單數量單位
 
+## 公共行情
+
+Gate Stock 公共 `stock.orderbooks` 發布同幀買賣價格。Gate CrossEx Futures 公共 `funding_rate` 在 watched 與 scanned 會話均發布預估費率與下次結算時間。轉換與時間來源見 [公共行情契約](public-market-pollers.md#訂閱行情)。[Gate CrossEx WebSocket](https://www.gate.com/docs/developers/crossex/ws/en/)
+
+## 資金費賬單
+
+Futures REST `/futures/usdt/account_book` 的 `time` 為 Unix 秒，可帶小數。沿用成交歷史的換算，先乘 1,000 並四捨五入至毫秒，再乘 10⁶ 得到納秒，用於歷史窗口過濾。[Gate Futures API](https://www.gate.com/docs/developers/apiv4/en/futures/)
+
 ## 賬戶風險
 
 Gate Unified `/unified/accounts` 的 `total_maintenance_margin_rate` 與 CrossEx

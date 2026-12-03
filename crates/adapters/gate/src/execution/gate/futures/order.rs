@@ -7,8 +7,8 @@
 #![allow(clippy::missing_errors_doc)]
 
 use crate::execution::shared::history::{
-    PAGE_SIZE, decimal, futures_trade_fill, id, millis_to_nanos, signed_get as history_get, text,
-    u64_value, validate_history, whole_seconds,
+    PAGE_SIZE, decimal, futures_trade_fill, id, seconds_to_nanos, signed_get as history_get, text,
+    validate_history, whole_seconds,
 };
 use crate::execution::shared::open_orders;
 use crate::shared::private::{
@@ -623,12 +623,9 @@ impl ExecutionHistoryPort for GateFuturesOrderAdapter {
                 if text(row, "contract")? != instrument {
                     continue;
                 }
-                let timestamp_ns =
-                    seconds_to_history_nanos(row.get("create_time").ok_or_else(|| {
-                        AccountDataError::Transport(
-                            "Gate futures history omitted create_time".into(),
-                        )
-                    })?)?;
+                let timestamp_ns = seconds_to_nanos(row.get("create_time").ok_or_else(|| {
+                    AccountDataError::Transport("Gate futures history omitted create_time".into())
+                })?)?;
                 if timestamp_ns < request.window.start_ns || timestamp_ns >= request.window.end_ns {
                     continue;
                 }
@@ -684,7 +681,7 @@ impl ExecutionHistoryPort for GateFuturesOrderAdapter {
                 if text(row, "type")? != "fund" || text(row, "contract")? != instrument {
                     continue;
                 }
-                let timestamp_ns = millis_to_nanos(u64_value(row, "time")?)?;
+                let timestamp_ns = funding_history_timestamp(row)?;
                 if timestamp_ns < request.window.start_ns || timestamp_ns >= request.window.end_ns {
                     continue;
                 }
@@ -712,8 +709,11 @@ impl ExecutionHistoryPort for GateFuturesOrderAdapter {
     }
 }
 
-fn seconds_to_history_nanos(value: &Value) -> Result<i64, AccountDataError> {
-    crate::execution::shared::history::seconds_to_nanos(value)
+fn funding_history_timestamp(row: &Value) -> Result<i64, AccountDataError> {
+    let time = row.get("time").ok_or_else(|| {
+        AccountDataError::Transport("Gate futures account_book omitted time".into())
+    })?;
+    seconds_to_nanos(time)
 }
 
 async fn submit(
@@ -847,6 +847,15 @@ fn rejected(status: u16, value: &Value) -> OrderExecutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_book_time_is_decimal_seconds() {
+        let row: Value = serde_json::from_str(r#"{"time":1682294400.123456}"#).unwrap();
+        assert_eq!(
+            funding_history_timestamp(&row).unwrap(),
+            1_682_294_400_123_000_000
+        );
+    }
 
     fn hedge_order(side: OrderSide, position_side: PositionSide, reduce_only: bool) -> SubmitOrder {
         let mut order = arb_adapter_testkit::submit_order_with_client_order_id(
