@@ -6,8 +6,8 @@ use crate::market_data::shared::bbo_protocol::OkxBboProtocol;
 use crate::market_data::swap::reference::fetch_minute_candles as fetch_okx_minute_candles;
 use adapter_polling::public_ws::run_bbo_stream;
 use adapter_polling::{
-    PollGroup, PollingAdapter, PollingError, PublicMarketSource, SourceError, frames,
-    milliseconds_to_nanoseconds,
+    PollGroup, PollingAdapter, PollingError, PublicDataError, PublicMarketSource, SourceError,
+    frames, milliseconds_to_nanoseconds,
 };
 use arb_domain::{
     InstrumentKind, InstrumentMetadata, InstrumentTradingStatus, KlinePoint, MarketFrame,
@@ -102,7 +102,17 @@ impl PublicMarketSource for OkxSpotSource {
                 .text()
                 .await?;
             let received = adapter_polling::unix_timestamp_ns()?;
-            output.extend(parse(&text, self.market_type, instrument, received)?);
+            let frames = parse(&text, self.market_type, instrument, received).map_err(|error| {
+                if let Some(data_error) = error.data_error() {
+                    Box::new(PublicDataError {
+                        symbol: Some(instrument.to_owned()),
+                        error: data_error,
+                    }) as SourceError
+                } else {
+                    Box::new(error) as SourceError
+                }
+            })?;
+            output.extend(frames);
         }
         Ok(output)
     }
@@ -124,12 +134,15 @@ impl PublicMarketSource for OkxSpotSource {
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_metadata(
-            &text,
-            self.market_type,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_metadata(&text, self.market_type, &subscription.instrument, received).map_err(
+            |error| {
+                if let Some(data_error) = error.data_error() {
+                    Box::new(data_error) as SourceError
+                } else {
+                    Box::new(error) as SourceError
+                }
+            },
+        )
     }
 
     async fn fetch_minute_candles(
@@ -170,7 +183,7 @@ fn parse_metadata(
     let status = item["state"]
         .as_str()
         .ok_or(OkxSpotError::MissingField("state"))?;
-    Ok(InstrumentMetadata {
+    let metadata = InstrumentMetadata {
         pair: market_pair(Venue::Okx, market_type, instrument),
         venue: Venue::Okx,
         market_type,
@@ -204,7 +217,9 @@ fn parse_metadata(
         time: received,
         timeliness: 0,
         source: "GET /api/v5/public/instruments?instType=SPOT".into(),
-    })
+    };
+    arb_domain::data_anomaly::validate_instrument(&metadata)?;
+    Ok(metadata)
 }
 
 fn metadata_decimal(item: &Value, field: &'static str) -> Result<Decimal, OkxSpotError> {
@@ -297,6 +312,8 @@ fn parse_item(
 #[derive(Debug, Error)]
 pub(crate) enum OkxSpotError {
     #[error(transparent)]
+    Data(#[from] arb_domain::data_anomaly::DataParseError),
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Polling(#[from] PollingError),
@@ -310,6 +327,27 @@ pub(crate) enum OkxSpotError {
     MissingField(&'static str),
     #[error("invalid OKX decimal in {0}: {1}")]
     InvalidNumber(&'static str, String),
+}
+
+impl OkxSpotError {
+    fn data_error(&self) -> Option<arb_domain::data_anomaly::DataParseError> {
+        match self {
+            Self::Data(error) => Some(*error),
+            Self::Json(_) => Some(arb_domain::data_anomaly::DataParseError::unparseable(
+                "response",
+            )),
+            Self::MissingField(field) => {
+                Some(arb_domain::data_anomaly::DataParseError::missing(field))
+            }
+            Self::InvalidNumber(field, _) => {
+                Some(arb_domain::data_anomaly::DataParseError::unparseable(field))
+            }
+            Self::MissingInstrument(_) => Some(arb_domain::data_anomaly::DataParseError::missing(
+                "instrument",
+            )),
+            Self::Polling(_) | Self::Server(_) | Self::WrongProductType(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]

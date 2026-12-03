@@ -23,6 +23,7 @@ mod capabilities;
 mod catalog;
 mod coin_name_mapping;
 mod control;
+pub mod data_anomaly;
 mod episode;
 mod exchange_event;
 mod formula;

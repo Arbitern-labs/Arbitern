@@ -6,7 +6,9 @@
 use arb_domain::{
     HistoricalRatePoint, HistoricalRateSeries, HistoricalRateType, InstrumentKind,
     InstrumentMetadata, InstrumentTradingStatus, KlinePoint, KlineSeries, MarketType,
-    RateSemantics, ReferenceData, RiskLimitSource, Subscription, Venue, market_pair,
+    RateSemantics, ReferenceData, RiskLimitSource, Subscription, Venue,
+    data_anomaly::{DataParseError, validate_instrument},
+    market_pair,
 };
 use reqwest::Client;
 use rust_decimal::Decimal;
@@ -27,9 +29,9 @@ const KLINES_PER_REQUEST: usize = 1_000;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExchangeInfo {
-    #[serde(default)]
+    // Spot exchangeInfo omits serverTime. Use receipt time for that product.
     server_time: Option<i64>,
-    symbols: Vec<ExchangeSymbol>,
+    symbols: Vec<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,13 +41,11 @@ struct ExchangeSymbol {
     status: String,
     base_asset: String,
     quote_asset: String,
-    #[serde(default)]
+    // Cash products have no derivative margin asset or contract type.
     margin_asset: Option<String>,
-    #[serde(default)]
     contract_type: Option<String>,
-    #[serde(default)]
-    is_margin_trading_allowed: bool,
-    #[serde(default)]
+    // Only the cross-margin projection consumes this capability.
+    is_margin_trading_allowed: Option<bool>,
     filters: Vec<Value>,
 }
 
@@ -62,7 +62,25 @@ pub(crate) fn parse_exchange_info(
     market_type: MarketType,
     received_timestamp_ns: i64,
     source: &str,
+    instrument: &str,
 ) -> Result<Vec<ReferenceData>, ReferenceProtocolError> {
+    parse_exchange_info_rows(text, market_type, received_timestamp_ns, source, |symbol| {
+        symbol == instrument
+    })?
+    .into_iter()
+    .map(|(_, result)| result)
+    .collect()
+}
+
+pub(crate) type InstrumentRows = Vec<(String, Result<ReferenceData, ReferenceProtocolError>)>;
+
+pub(crate) fn parse_exchange_info_rows(
+    text: &str,
+    market_type: MarketType,
+    received_timestamp_ns: i64,
+    source: &str,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<InstrumentRows, ReferenceProtocolError> {
     let info: ExchangeInfo = serde_json::from_str(text)?;
     let exchange_time_ns = info
         .server_time
@@ -72,67 +90,105 @@ pub(crate) fn parse_exchange_info(
         .unwrap_or(received_timestamp_ns);
     let timeliness = received_timestamp_ns.saturating_sub(exchange_time_ns);
 
-    info.symbols
+    Ok(info
+        .symbols
         .into_iter()
-        .filter(|item| market_type != MarketType::CrossMargin || item.is_margin_trading_allowed)
-        .map(|item| {
-            let filters = filters(&item.filters)?;
-            let instrument_kind = match market_type {
-                MarketType::Spot => InstrumentKind::Spot,
-                MarketType::CrossMargin => InstrumentKind::Margin,
-                MarketType::UsdmFutures => {
-                    if item.contract_type.as_deref() == Some("PERPETUAL") {
-                        InstrumentKind::Perpetual
-                    } else {
-                        InstrumentKind::Delivery
+        .filter_map(|row| {
+            let symbol = row.get("symbol").and_then(Value::as_str)?.to_owned();
+            if !wanted(&symbol) {
+                return None;
+            }
+            if market_type == MarketType::CrossMargin
+                && row["isMarginTradingAllowed"].as_bool() == Some(false)
+            {
+                return None;
+            }
+            let result = (|| {
+                let item = parse_exchange_symbol(row, market_type)?;
+                let filters = filters(&item.filters)?;
+                let instrument_kind = match market_type {
+                    MarketType::Spot => InstrumentKind::Spot,
+                    MarketType::CrossMargin => InstrumentKind::Margin,
+                    MarketType::UsdmFutures => {
+                        if item.contract_type.as_deref() == Some("PERPETUAL") {
+                            InstrumentKind::Perpetual
+                        } else {
+                            InstrumentKind::Delivery
+                        }
                     }
-                }
-                MarketType::Stock => InstrumentKind::Equity,
-                MarketType::CoinmFutures
-                | MarketType::CrossExFutures
-                | MarketType::CrossExSpot
-                | MarketType::Futures
-                | MarketType::Swap
-                | MarketType::Options => {
-                    return Err(ReferenceProtocolError::UnsupportedMarketType);
-                }
-            };
-            let risk_limit_source = if market_type == MarketType::UsdmFutures {
-                RiskLimitSource::ExchangeFiltersFallback
-            } else {
-                RiskLimitSource::NotApplicable
-            };
-            Ok(ReferenceData::Instrument(Box::new(InstrumentMetadata {
-                pair: market_pair(Venue::Binance, market_type, &item.symbol),
-                venue: Venue::Binance,
-                market_type,
-                instrument: item.symbol,
-                base_asset: item.base_asset,
-                quote_asset: item.quote_asset,
-                settle_asset: item.margin_asset,
-                instrument_kind,
-                contract_multiplier: None,
-                contract_multiplier_asset: None,
-                price_tick: filters.price_tick,
-                quantity_step: filters.quantity_step,
-                min_quantity: filters.min_quantity,
-                max_market_quantity: filters.max_market_quantity,
-                min_notional: filters.min_notional,
-                // Only TRADING accepts orders; SETTLING, PENDING_TRADING, BREAK, CLOSE, ... do not.
-                trading_status: if item.status == "TRADING" {
-                    InstrumentTradingStatus::Trading
+                    MarketType::Stock => InstrumentKind::Equity,
+                    MarketType::CoinmFutures
+                    | MarketType::CrossExFutures
+                    | MarketType::CrossExSpot
+                    | MarketType::Futures
+                    | MarketType::Swap
+                    | MarketType::Options => {
+                        return Err(ReferenceProtocolError::UnsupportedMarketType);
+                    }
+                };
+                let risk_limit_source = if market_type == MarketType::UsdmFutures {
+                    RiskLimitSource::ExchangeFiltersFallback
                 } else {
-                    InstrumentTradingStatus::Halted
-                },
-                status: item.status,
-                risk_limit_source,
-                maintenance_margin_tiers: None,
-                time: exchange_time_ns,
-                timeliness,
-                source: source.to_owned(),
-            })))
+                    RiskLimitSource::NotApplicable
+                };
+                let metadata = InstrumentMetadata {
+                    pair: market_pair(Venue::Binance, market_type, &item.symbol),
+                    venue: Venue::Binance,
+                    market_type,
+                    instrument: item.symbol,
+                    base_asset: item.base_asset,
+                    quote_asset: item.quote_asset,
+                    settle_asset: item.margin_asset,
+                    instrument_kind,
+                    contract_multiplier: None,
+                    contract_multiplier_asset: None,
+                    price_tick: filters.price_tick,
+                    quantity_step: filters.quantity_step,
+                    min_quantity: filters.min_quantity,
+                    max_market_quantity: filters.max_market_quantity,
+                    min_notional: filters.min_notional,
+                    // Only TRADING accepts orders; SETTLING, PENDING_TRADING, BREAK, CLOSE, ... do not.
+                    trading_status: if item.status == "TRADING" {
+                        InstrumentTradingStatus::Trading
+                    } else {
+                        InstrumentTradingStatus::Halted
+                    },
+                    status: item.status,
+                    risk_limit_source,
+                    maintenance_margin_tiers: None,
+                    time: exchange_time_ns,
+                    timeliness,
+                    source: source.to_owned(),
+                };
+                validate_instrument(&metadata)?;
+                Ok(ReferenceData::Instrument(Box::new(metadata)))
+            })();
+            Some((symbol, result))
         })
-        .collect()
+        .collect())
+}
+
+fn parse_exchange_symbol(row: Value, market: MarketType) -> Result<ExchangeSymbol, DataParseError> {
+    for field in ["symbol", "status", "baseAsset", "quoteAsset"] {
+        match row.get(field) {
+            None | Some(Value::Null) => return Err(DataParseError::missing(field)),
+            Some(Value::String(raw)) if !raw.is_empty() => {}
+            _ => return Err(DataParseError::unparseable(field)),
+        }
+    }
+    if row.get("filters").is_none() {
+        return Err(DataParseError::missing("filters"));
+    }
+    let item: ExchangeSymbol =
+        serde_json::from_value(row).map_err(|_| DataParseError::unparseable("instrument"))?;
+    if market == MarketType::CrossMargin && item.is_margin_trading_allowed.is_none() {
+        return Err(DataParseError::missing("isMarginTradingAllowed"));
+    }
+    if market == MarketType::UsdmFutures && item.contract_type.as_ref().is_none_or(String::is_empty)
+    {
+        return Err(DataParseError::missing("contractType"));
+    }
+    Ok(item)
 }
 
 #[derive(Clone, Copy)]
@@ -412,8 +468,13 @@ fn optional_decimal(
 ) -> Result<Option<Decimal>, ReferenceProtocolError> {
     value
         .get(field)
-        .and_then(Value::as_str)
-        .map(|value| parse_decimal(field, value))
+        .map(|raw| {
+            let text = raw
+                .as_str()
+                .ok_or_else(|| DataParseError::unparseable(field))?;
+            text.parse()
+                .map_err(|_| DataParseError::unparseable(field).into())
+        })
         .transpose()
 }
 
@@ -447,6 +508,8 @@ fn milliseconds_to_nanoseconds(value: i64) -> Result<i64, ReferenceProtocolError
 
 #[derive(Debug, Error)]
 pub(crate) enum ReferenceProtocolError {
+    #[error(transparent)]
+    Data(#[from] DataParseError),
     #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error(transparent)]
@@ -482,6 +545,7 @@ mod tests {
             MarketType::UsdmFutures,
             1_700_000_000_001_000_000,
             "REST /fapi/v1/exchangeInfo",
+            "BTCUSDT",
         )
         .unwrap();
         let ReferenceData::Instrument(item) = &events[0] else {

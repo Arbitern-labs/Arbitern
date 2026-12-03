@@ -4,7 +4,7 @@ import { type EventEnvelope, type Plugin, type PluginContext } from "arbitern:pl
 import { type Channel, channelsFrom, delay, deliver } from "./delivery.ts";
 
 const TYPES = new Set([
-  "card.threshold.triggered", "card.price_alert.triggered", "instrument.halted", "instrument.resumed",
+  "card.threshold.triggered", "card.price_alert.triggered", "instrument.halted", "instrument.resumed", "market.data_anomaly",
 ]);
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS stream_progress (partition TEXT PRIMARY KEY, cursor TEXT NOT NULL)",
@@ -160,7 +160,7 @@ async function processEvent(event: EventEnvelope, worker: Worker, ctx: PluginCon
   const { card_id, symbol } = event.subject;
   const targets = worker.channels.filter((channel) =>
     (event.type.startsWith("card.") && card_id && worker.filter.cards.includes(card_id) && channel.cards.includes(card_id)) ||
-    (event.type.startsWith("instrument.") && symbol && worker.filter.symbols.includes(symbol) && channel.symbols.includes(symbol))
+    ((event.type.startsWith("instrument.") || event.type === "market.data_anomaly") && symbol && worker.filter.symbols.includes(symbol) && channel.symbols.includes(symbol))
   );
   for (const channel of targets) {
     if (signal.aborted) return;

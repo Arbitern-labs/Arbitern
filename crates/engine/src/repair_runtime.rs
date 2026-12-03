@@ -2724,6 +2724,15 @@ mod tests {
         let mut other = repair_record("other");
         other.state.hedging.long = record.state.hedging.long.clone();
         let coordinator = repair_fixture(&[record.clone(), other.clone()]).await;
+        let leg = &record.state.hedging.long;
+        arb_ports::MarketStoreWriter::reject_instrument_metadata(
+            coordinator.markets.as_ref(),
+            leg.venue,
+            leg.market_type,
+            &leg.instrument,
+            arb_domain::data_anomaly::DataParseError::missing("ctVal"),
+        )
+        .await;
         let mut shared = position(
             &record.state.hedging.long,
             PositionSide::Long,

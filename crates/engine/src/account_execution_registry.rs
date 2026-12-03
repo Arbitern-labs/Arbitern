@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use time::OffsetDateTime;
@@ -169,6 +169,7 @@ impl AccountExecutionPorts {
                 let status = health.status.borrow();
                 status.running
                     && status.snapshot_revision > 0
+                    && status.data_anomaly_since.is_none()
                     && status.is_fresh(now_ns, health.maximum_age)
             })
     }
@@ -297,6 +298,7 @@ fn order_result_requires_reconcile(
 
 /// 账户运行时拥有的产品执行路由表；产品停止时同时撤销对应路由。
 pub struct AccountExecutionRegistry {
+    pub(crate) anomalies: OnceLock<Arc<crate::anomaly_tracker::AnomalyTracker>>,
     routes: RwLock<HashMap<ExecutionRoute, AccountExecutionPorts>>,
     updates: watch::Sender<u64>,
 }
@@ -306,12 +308,17 @@ impl Default for AccountExecutionRegistry {
         let (updates, _receiver) = watch::channel(0);
         Self {
             routes: RwLock::new(HashMap::new()),
+            anomalies: OnceLock::new(),
             updates,
         }
     }
 }
 
 impl AccountExecutionRegistry {
+    pub fn install_anomaly_tracker(&self, tracker: Arc<crate::anomaly_tracker::AnomalyTracker>) {
+        let _ = self.anomalies.set(tracker);
+    }
+
     pub async fn register(
         &self,
         account: AccountScope,
@@ -670,6 +677,7 @@ mod tests {
             last_event_received_at_ns: None,
             last_snapshot_error: None,
             last_stream_error: None,
+            data_anomaly_since: None,
         });
         let mut ports = AccountExecutionPorts::from_adapter_with_history(MockExecutionAdapter);
         ports.health = Some(AccountExecutionHealth {
@@ -677,6 +685,10 @@ mod tests {
             maximum_age: Duration::from_nanos(100),
         });
 
+        sender.send_modify(|status| status.data_anomaly_since = Some(Instant::now()));
+        assert!(!ports.allows_opening(1_100, "DOGEUSDT"));
+        assert!(ports.has_initial_positions("DOGEUSDT"));
+        sender.send_modify(|status| status.data_anomaly_since = None);
         assert!(ports.allows_opening(1_100, "DOGEUSDT"));
         assert!(!ports.allows_opening(1_101, "DOGEUSDT"));
         assert!(

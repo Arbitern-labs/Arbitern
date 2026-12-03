@@ -4,7 +4,8 @@
 //! HTTP、不调度轮询，也不持有订阅或连接状态。BBO 由同一行情功能的 WebSocket 协议提供。
 
 use arb_domain::{
-    MarketFrame, MarketFrameError, MarketStats, MarketType, TickType, Venue, market_pair_id,
+    MarketFrame, MarketFrameError, MarketStats, MarketType, TickType, Venue,
+    data_anomaly::DataParseError, market_pair_id,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -331,6 +332,19 @@ pub(crate) enum RestProtocolError {
     OpenInterestOverflow,
     #[error("cannot derive premium index from mark and index prices")]
     PremiumIndexConversion,
+}
+
+impl RestProtocolError {
+    pub(crate) fn data_error(&self) -> DataParseError {
+        match self {
+            Self::Json(_) => DataParseError::unparseable("response"),
+            Self::Frame(_) => DataParseError::unparseable("frame"),
+            Self::InvalidNumber(field, _) => DataParseError::unparseable(field),
+            Self::TimestampOutOfRange(_) => DataParseError::unparseable("timestamp"),
+            Self::OpenInterestOverflow => DataParseError::implausible("quantity"),
+            Self::PremiumIndexConversion => DataParseError::implausible("premium_index"),
+        }
+    }
 }
 
 #[cfg(test)]

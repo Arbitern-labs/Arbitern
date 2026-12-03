@@ -153,8 +153,11 @@ fn normalize_ws_order_ack(
     let immediately_filled = value
         .get("executedQty")
         .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
         .and_then(|value| value.parse().ok())
-        .unwrap_or(Decimal::ZERO);
+        .ok_or_else(|| {
+            OrderExecutionError::indeterminate(order, "success response has invalid executedQty")
+        })?;
     Ok(OrderAcknowledgement {
         venue: Venue::Binance,
         market_type: order.market_type,
@@ -173,18 +176,28 @@ fn parse_ws_order_response(
         .get("status")
         .and_then(Value::as_u64)
         .and_then(|status| u16::try_from(status).ok())
-        .unwrap_or_default();
+        .ok_or_else(|| OrderExecutionError::indeterminate(order, "response has invalid status"))?;
     if !(200..300).contains(&status) {
-        let error = value.get("error");
+        let error = value
+            .get("error")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                OrderExecutionError::indeterminate(order, "rejection response has no error object")
+            })?;
+        let code = error.get("code").and_then(Value::as_i64).ok_or_else(|| {
+            OrderExecutionError::indeterminate(order, "rejection has invalid code")
+        })?;
+        let message = error
+            .get("msg")
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+            .ok_or_else(|| {
+                OrderExecutionError::indeterminate(order, "rejection has invalid message")
+            })?;
         return Err(crate::shared::private::order_rejection(
             status,
-            error
-                .and_then(|value| value.get("code"))
-                .map_or_else(String::new, value_text),
-            error
-                .and_then(|value| value.get("msg"))
-                .and_then(Value::as_str)
-                .unwrap_or("unknown Binance Spot websocket rejection"),
+            code.to_string(),
+            message,
         ));
     }
     value.get("result").cloned().ok_or_else(|| {
@@ -395,17 +408,26 @@ impl BinanceSpotOrderAdapter {
             )
         })?;
         if !(200..300).contains(&status) || value.get("code").is_some() {
+            let code = value.get("code").and_then(Value::as_i64).ok_or_else(|| {
+                OrderExecutionError::indeterminate_locator(
+                    locator,
+                    "recovery response has invalid code",
+                )
+            })?;
+            let message = value
+                .get("msg")
+                .and_then(Value::as_str)
+                .filter(|message| !message.is_empty())
+                .ok_or_else(|| {
+                    OrderExecutionError::indeterminate_locator(
+                        locator,
+                        "recovery response has invalid message",
+                    )
+                })?;
             return Err(crate::shared::private::order_rejection(
                 status,
-                value
-                    .get("code")
-                    .and_then(Value::as_i64)
-                    .unwrap_or_default()
-                    .to_string(),
-                value
-                    .get("msg")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown Binance recovery rejection"),
+                code.to_string(),
+                message,
             ));
         }
         normalize_order_state(locator, &value)
@@ -628,6 +650,36 @@ mod tests {
     }
 
     #[test]
+    fn malformed_websocket_envelopes_are_indeterminate() {
+        let order = market_order("ws-malformed");
+        for response in [
+            serde_json::json!({"result": {"orderId": 42, "executedQty": "0"}}),
+            serde_json::json!({"status": 500}),
+            serde_json::json!({"status": 400, "error": {"code": -2010}}),
+        ] {
+            assert!(matches!(
+                parse_ws_order_response(&response, &order),
+                Err(OrderExecutionError::Indeterminate { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn malformed_ack_quantity_is_indeterminate() {
+        let order = market_order("ws-bad-fill");
+        for executed_qty in [serde_json::Value::Null, serde_json::json!("not-a-number")] {
+            let response = serde_json::json!({
+                "orderId": 42,
+                "executedQty": executed_qty,
+            });
+            assert!(matches!(
+                normalize_ws_order_ack(&response, &order),
+                Err(OrderExecutionError::Indeterminate { .. })
+            ));
+        }
+    }
+
+    #[test]
     fn builds_native_order_place_params_and_signature() {
         let order = market_order("ws-order");
         let (id, frame) =
@@ -696,6 +748,7 @@ mod tests {
             let first_request = next_text(&mut first).await;
             let first_id = first_request["id"].as_str().unwrap().to_owned();
             first.send(success(&first_id, 1)).await.unwrap();
+            first.close(None).await.unwrap();
             drop(first);
 
             let (stream, _) = listener.accept().await.unwrap();

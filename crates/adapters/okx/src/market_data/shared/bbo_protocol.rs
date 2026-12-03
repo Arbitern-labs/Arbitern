@@ -2,8 +2,8 @@
 //! 协议状态仅保存当前产品身份；连接生命周期、订阅差量、心跳发送和队列投递不属于本模块。
 
 use adapter_polling::public_ws::{BboProtocol, bbo_frame};
-use adapter_polling::{SourceError, milliseconds_to_nanoseconds};
-use arb_domain::{MarketFrame, MarketType, Venue};
+use adapter_polling::{PublicDataError, SourceError, milliseconds_to_nanoseconds};
+use arb_domain::{MarketFrame, MarketType, Venue, data_anomaly::DataParseError};
 use async_trait::async_trait;
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -69,7 +69,10 @@ impl BboProtocol for OkxBboProtocol {
         if text.trim() == "pong" {
             return Ok(Vec::new());
         }
-        let root: Value = serde_json::from_str(text)?;
+        let root: Value = serde_json::from_str(text).map_err(|_| PublicDataError {
+            symbol: None,
+            error: DataParseError::unparseable("response"),
+        })?;
         if let Some(event) = root.get("event").and_then(Value::as_str) {
             return match event {
                 "error" => Err(OkxBboProtocolError::Server {
@@ -98,11 +101,19 @@ impl BboProtocol for OkxBboProtocol {
         let instrument = arg
             .get("instId")
             .and_then(Value::as_str)
-            .ok_or(OkxBboProtocolError::MissingField("arg.instId"))?;
+            .ok_or(OkxBboProtocolError::MissingField("arg.instId"))
+            .map_err(|error| error.into_source_error(None))?;
         let data = root
             .get("data")
             .and_then(Value::as_array)
-            .ok_or(OkxBboProtocolError::MissingField("data"))?;
+            .ok_or(OkxBboProtocolError::MissingField("data"))
+            .map_err(|error| error.into_source_error(Some(instrument.to_owned())))?;
+        if data.is_empty() {
+            return Err(Box::new(PublicDataError {
+                symbol: Some(instrument.to_owned()),
+                error: DataParseError::missing("bbo"),
+            }));
+        }
         data.iter()
             .map(|item| self.parse_item(instrument, item, received_timestamp_ns))
             .collect()
@@ -131,14 +142,21 @@ impl OkxBboProtocol {
         item: &Value,
         received_timestamp_ns: i64,
     ) -> Result<(String, MarketFrame), SourceError> {
-        let timestamp_ms = integer(item.get("ts"), "ts")?;
-        let time_ns = milliseconds_to_nanoseconds(timestamp_ms)?;
-        let bid = level(item.get("bids"), "bid")?;
-        let ask = level(item.get("asks"), "ask")?;
+        let timestamp_ms = integer(item.get("ts"), "ts")
+            .map_err(|error| error.into_source_error(Some(instrument.to_owned())))?;
+        let time_ns = milliseconds_to_nanoseconds(timestamp_ms).map_err(|_| PublicDataError {
+            symbol: Some(instrument.to_owned()),
+            error: DataParseError::unparseable("timestamp"),
+        })?;
+        let bid = level(item.get("bids"), "bid")
+            .map_err(|error| error.into_source_error(Some(instrument.to_owned())))?;
+        let ask = level(item.get("asks"), "ask")
+            .map_err(|error| error.into_source_error(Some(instrument.to_owned())))?;
         let sequence = item
             .get("seqId")
             .map(|value| unsigned(value, "seqId"))
-            .transpose()?
+            .transpose()
+            .map_err(|error| error.into_source_error(Some(instrument.to_owned())))?
             .flatten();
         let frame = bbo_frame(
             Venue::Okx,
@@ -148,12 +166,19 @@ impl OkxBboProtocol {
             time_ns,
             received_timestamp_ns,
             [bid.0, bid.1, ask.0, ask.1],
-        )?;
+        )
+        .map_err(|_| PublicDataError {
+            symbol: Some(instrument.to_owned()),
+            error: DataParseError::implausible("bbo"),
+        })?;
         Ok((instrument.to_owned(), frame))
     }
 }
 
-fn level(value: Option<&Value>, side: &'static str) -> Result<(Decimal, Decimal), SourceError> {
+fn level(
+    value: Option<&Value>,
+    side: &'static str,
+) -> Result<(Decimal, Decimal), OkxBboProtocolError> {
     let values = value
         .and_then(Value::as_array)
         .and_then(|levels| levels.first())
@@ -164,32 +189,31 @@ fn level(value: Option<&Value>, side: &'static str) -> Result<(Decimal, Decimal)
             "asks[0]"
         }))?;
     if values.len() < 2 {
-        return Err(OkxBboProtocolError::InvalidLevel(side).into());
+        return Err(OkxBboProtocolError::InvalidLevel(side));
     }
     Ok((decimal(&values[0], side)?, decimal(&values[1], side)?))
 }
 
-fn decimal(value: &Value, field: &'static str) -> Result<Decimal, SourceError> {
+fn decimal(value: &Value, field: &'static str) -> Result<Decimal, OkxBboProtocolError> {
     let raw = value
         .as_str()
         .ok_or(OkxBboProtocolError::MissingField(field))?;
-    Decimal::from_str(raw)
-        .map_err(|_| OkxBboProtocolError::InvalidNumber(field, raw.to_owned()).into())
+    Decimal::from_str(raw).map_err(|_| OkxBboProtocolError::InvalidNumber(field, raw.to_owned()))
 }
 
-fn integer(value: Option<&Value>, field: &'static str) -> Result<i64, SourceError> {
+fn integer(value: Option<&Value>, field: &'static str) -> Result<i64, OkxBboProtocolError> {
     match value {
         Some(Value::Number(value)) => value
             .as_i64()
-            .ok_or(OkxBboProtocolError::InvalidInteger(field).into()),
+            .ok_or(OkxBboProtocolError::InvalidInteger(field)),
         Some(Value::String(value)) => value
             .parse()
-            .map_err(|_| OkxBboProtocolError::InvalidInteger(field).into()),
-        _ => Err(OkxBboProtocolError::MissingField(field).into()),
+            .map_err(|_| OkxBboProtocolError::InvalidInteger(field)),
+        _ => Err(OkxBboProtocolError::MissingField(field)),
     }
 }
 
-fn unsigned(value: &Value, field: &'static str) -> Result<Option<u64>, SourceError> {
+fn unsigned(value: &Value, field: &'static str) -> Result<Option<u64>, OkxBboProtocolError> {
     let parsed = match value {
         Value::Number(value) => value.as_u64(),
         Value::String(value) => value.parse().ok(),
@@ -197,7 +221,24 @@ fn unsigned(value: &Value, field: &'static str) -> Result<Option<u64>, SourceErr
     };
     parsed
         .map(Some)
-        .ok_or(OkxBboProtocolError::InvalidInteger(field).into())
+        .ok_or(OkxBboProtocolError::InvalidInteger(field))
+}
+
+impl OkxBboProtocolError {
+    fn into_source_error(self, symbol: Option<String>) -> SourceError {
+        let error = match &self {
+            Self::MissingField(field) => Some(DataParseError::missing(field)),
+            Self::InvalidLevel(side) => Some(DataParseError::unparseable(side)),
+            Self::InvalidNumber(field, _) | Self::InvalidInteger(field) => {
+                Some(DataParseError::unparseable(field))
+            }
+            Self::EmptyInstrument(_) | Self::Server { .. } => None,
+        };
+        match error {
+            Some(error) => Box::new(PublicDataError { symbol, error }),
+            None => Box::new(self),
+        }
+    }
 }
 
 #[derive(Debug, Error)]

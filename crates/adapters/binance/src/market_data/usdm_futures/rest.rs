@@ -8,9 +8,10 @@ use super::rest_protocol::{
     PremiumFrame, RestProtocolError, parse_funding_info, parse_open_interest, parse_premium_index,
     parse_price_ticker, parse_ticker_24h,
 };
+use crate::market_data::shared::instrument_rules::publish_instrument_rules;
 use crate::market_data::shared::reference_protocol::{
     KlineContext, ReferenceProtocolError, fetch_minute_candles as fetch_binance_minute_candles,
-    parse_exchange_info, parse_funding_rate_history, parse_klines,
+    parse_exchange_info, parse_exchange_info_rows, parse_funding_rate_history, parse_klines,
 };
 use crate::market_data::shared::session::watched_instruments;
 use adapter_polling::{
@@ -90,6 +91,7 @@ pub(crate) async fn fetch_instrument_metadata(
             MarketType::UsdmFutures,
             response.received_timestamp_ns,
             "REST /fapi/v1/exchangeInfo",
+            subscription.instrument.as_str(),
         )?,
         subscription.instrument.as_str(),
     )
@@ -371,7 +373,7 @@ impl UsdmRestPoller {
                             Some(mark_price)
                         }
                         Err(error) => {
-                            self.report_error("premiumIndex", Some(symbol), &error);
+                            self.report_data_anomaly(Some(symbol), error.data_error());
                             None
                         }
                     }
@@ -409,7 +411,7 @@ impl UsdmRestPoller {
                     1
                 }
                 Err(error) => {
-                    self.report_error(endpoint, Some(symbol), &error);
+                    self.report_data_anomaly(Some(symbol), error.data_error());
                     0
                 }
             },
@@ -429,7 +431,7 @@ impl UsdmRestPoller {
                         1
                     }
                     Err(error) => {
-                        self.report_error("fundingInfo", None, &error);
+                        self.report_data_anomaly(None, error.data_error());
                         0
                     }
                 }
@@ -446,29 +448,27 @@ impl UsdmRestPoller {
             .get_with_timeout("/fapi/v1/exchangeInfo", None, METADATA_REQUEST_TIMEOUT)
             .await
         {
-            Ok(response) => match parse_exchange_info(
-                &response.body,
-                MarketType::UsdmFutures,
-                response.received_timestamp_ns,
-                "REST /fapi/v1/exchangeInfo",
-            ) {
-                Ok(events) => {
-                    let watched_events = events
-                        .into_iter()
-                        .filter(|event| {
-                            matches!(event, ReferenceData::Instrument(item) if watched.contains(&item.instrument))
-                        })
-                        .collect::<Vec<_>>();
-                    for event in &watched_events {
-                        if let ReferenceData::Instrument(item) = event {
-                            self.halted.note(item);
-                        }
-                    }
-                    self.send_reference(watched_events).await;
-                    return true;
+            Ok(response) => {
+                let rows = parse_exchange_info_rows(
+                    &response.body,
+                    MarketType::UsdmFutures,
+                    response.received_timestamp_ns,
+                    "REST /fapi/v1/exchangeInfo",
+                    |symbol| watched.contains(symbol),
+                );
+                match publish_instrument_rules(
+                    rows,
+                    watched,
+                    MarketType::UsdmFutures,
+                    self.market_store.as_ref(),
+                    &self.halted,
+                )
+                .await
+                {
+                    Ok(success) => return success,
+                    Err(error) => self.report_error("exchangeInfo", None, &error),
                 }
-                Err(error) => self.report_error("exchangeInfo", None, &error),
-            },
+            }
             Err(error) => self.report_error("exchangeInfo", None, &error),
         }
         false
@@ -583,6 +583,21 @@ impl UsdmRestPoller {
             venue: Venue::Binance,
             market_type: MarketType::UsdmFutures,
             state: AdapterState::ProtocolError(message),
+        });
+    }
+
+    fn report_data_anomaly(
+        &self,
+        symbol: Option<&str>,
+        error: arb_domain::data_anomaly::DataParseError,
+    ) {
+        let _ = self.status.try_send(AdapterStatus {
+            venue: Venue::Binance,
+            market_type: MarketType::UsdmFutures,
+            state: AdapterState::DataAnomaly {
+                symbol: symbol.map(str::to_owned),
+                error,
+            },
         });
     }
 }

@@ -573,6 +573,9 @@ async fn start_domain_services(
         state.shutdown.clone(),
     );
     let account_runtimes = account_runtime.manager();
+    account_runtimes
+        .execution_registry()
+        .install_anomaly_tracker(Arc::clone(state.market_store.anomalies()));
     let account_mirror = account_runtime.mirror();
     account_mirror.restore_owned_order_intents().await;
 
@@ -653,6 +656,10 @@ async fn start_control_services(
         arb_engine_core::core_events::EventDispatcher::start(state.shutdown.child_token())?;
     state
         .runtime_hedgings
+        .install_event_publisher(event_publisher.clone());
+    state
+        .market_store
+        .anomalies()
         .install_event_publisher(event_publisher.clone());
     // 订阅品种停止交易/恢复交易的巡检通过 Core 事件流提供给插件。
     let instrument_status = InstrumentStatusRuntime::start(

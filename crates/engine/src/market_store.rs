@@ -3,7 +3,12 @@
 //! 输入是 Ports 写端提交的统一 `ReferenceData` 与 active `PairId` 集合，输出受上限和排序约束的快照；
 //! REST 轮询、实时 BBO、磁盘持久化、事件历史、订阅 owner 和交易规则决策不属于本模块。
 
-use arb_domain::{HistoricalRateType, InstrumentMetadata, ReferenceData};
+use crate::anomaly_tracker::{AnomalyAction, AnomalyTracker, DataAnomaly};
+use arb_domain::{
+    HistoricalRateType, InstrumentMetadata, InstrumentTradingStatus, MarketType, PairId,
+    ReferenceData, Venue, data_anomaly::DataParseError, market_pair, market_pair_id,
+    parse_market_pair,
+};
 use arb_ports::MarketStoreWriter;
 use async_trait::async_trait;
 use std::{
@@ -63,10 +68,12 @@ impl MarketKey {
 #[derive(Default)]
 struct MarketStoreState {
     active: HashSet<String>,
+    identities: HashMap<PairId, String>,
     latest: HashMap<MarketKey, Arc<ReferenceData>>,
 }
 
 pub struct MarketStore {
+    anomalies: Arc<AnomalyTracker>,
     state: RwLock<MarketStoreState>,
 }
 
@@ -75,13 +82,20 @@ impl MarketStore {
     pub fn new() -> Self {
         Self {
             state: RwLock::new(MarketStoreState::default()),
+            anomalies: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn anomalies(&self) -> &Arc<AnomalyTracker> {
+        &self.anomalies
     }
 
     /// Clears all snapshots and installs the markets accepted after process startup.
     pub async fn reset(&self, active: HashSet<String>) {
         let mut state = self.state.write().await;
         state.latest.clear();
+        state.identities = ids_by_pair(&active);
         state.active = active;
     }
 
@@ -89,6 +103,7 @@ impl MarketStore {
     pub async fn reconcile_active(&self, active: HashSet<String>) {
         let mut state = self.state.write().await;
         state.latest.retain(|key, _| active.contains(key.pair()));
+        state.identities = ids_by_pair(&active);
         state.active = active;
     }
 
@@ -99,7 +114,53 @@ impl MarketStore {
         if !state.active.contains(key.pair()) {
             return;
         }
+        if let ReferenceData::Instrument(metadata) = &event
+            && matches!(metadata.venue, Venue::Binance | Venue::Okx)
+        {
+            self.anomalies.clear_matching(|anomaly| {
+                anomaly.venue == metadata.venue
+                    && anomaly.market == metadata.market_type
+                    && anomaly.symbol.as_deref() == Some(metadata.instrument.as_str())
+                    && anomaly.action == AnomalyAction::Halted
+            });
+        }
         state.latest.insert(key, Arc::new(event));
+    }
+
+    fn halt_metadata(
+        &self,
+        state: &mut MarketStoreState,
+        venue: Venue,
+        market: MarketType,
+        instrument: &str,
+        error: DataParseError,
+    ) {
+        let pair = market_pair(venue, market, instrument);
+        if !state.active.contains(&pair) {
+            return;
+        }
+        let key = MarketKey::Instrument(pair);
+        if let Some(ReferenceData::Instrument(previous)) = state.latest.get(&key).map(AsRef::as_ref)
+        {
+            let mut preserved = previous.clone();
+            preserved.status = "data_anomaly".into();
+            preserved.trading_status = InstrumentTradingStatus::Halted;
+            state
+                .latest
+                .insert(key, Arc::new(ReferenceData::Instrument(preserved)));
+        }
+        self.anomalies.record(DataAnomaly {
+            venue,
+            market,
+            symbol: Some(instrument.into()),
+            field: error.field.into(),
+            kind: error.kind,
+            action: AnomalyAction::Halted,
+        });
+    }
+
+    pub(crate) async fn instrument_name(&self, id: PairId) -> Option<String> {
+        self.state.read().await.identities.get(&id).cloned()
     }
 
     pub async fn snapshot(&self) -> HashMap<MarketKey, Arc<ReferenceData>> {
@@ -139,6 +200,19 @@ impl MarketStore {
     }
 }
 
+fn ids_by_pair(active: &HashSet<String>) -> HashMap<PairId, String> {
+    active
+        .iter()
+        .filter_map(|pair| {
+            let (venue, market, instrument) = parse_market_pair(pair)?;
+            Some((
+                market_pair_id(venue, market, instrument),
+                instrument.to_owned(),
+            ))
+        })
+        .collect()
+}
+
 fn normalize_series(event: &mut ReferenceData) {
     match event {
         ReferenceData::Instrument(_) => {}
@@ -171,6 +245,17 @@ impl MarketStoreWriter for MarketStore {
     async fn write(&self, event: ReferenceData) {
         self.apply(event).await;
     }
+
+    async fn reject_instrument_metadata(
+        &self,
+        venue: Venue,
+        market: MarketType,
+        instrument: &str,
+        error: DataParseError,
+    ) {
+        let mut state = self.state.write().await;
+        self.halt_metadata(&mut state, venue, market, instrument, error);
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +266,41 @@ mod tests {
         KlineSeries, MarketType, RateSemantics, RiskLimitSource, Venue,
     };
     use rust_decimal::Decimal;
+
+    #[tokio::test]
+    async fn bad_reference_row_halts_and_preserves_rules_until_valid_data_returns() {
+        let store = MarketStore::new();
+        let pair = arb_domain::market_pair(Venue::Okx, MarketType::Swap, "BTC-USDT-SWAP");
+        store.reset(HashSet::from([pair.clone()])).await;
+        let ReferenceData::Instrument(mut metadata) = instrument(&pair) else {
+            unreachable!()
+        };
+        metadata.venue = Venue::Okx;
+        metadata.market_type = MarketType::Swap;
+        metadata.instrument = "BTC-USDT-SWAP".into();
+        metadata.quantity_step = Some(Decimal::new(1, 3));
+        store
+            .apply(ReferenceData::Instrument(metadata.clone()))
+            .await;
+        store
+            .reject_instrument_metadata(
+                Venue::Okx,
+                MarketType::Swap,
+                &metadata.instrument,
+                DataParseError::missing("ctVal"),
+            )
+            .await;
+        let halted = store.instrument(&pair).await.unwrap();
+        assert_eq!(halted.trading_status, InstrumentTradingStatus::Halted);
+        assert_eq!(halted.status, "data_anomaly");
+        assert_eq!(halted.quantity_step, metadata.quantity_step);
+        assert_eq!(store.anomalies().counts()[0].counts.halted, 1);
+        store.apply(ReferenceData::Instrument(metadata)).await;
+        assert_eq!(
+            store.instrument(&pair).await.unwrap().trading_status,
+            InstrumentTradingStatus::Trading
+        );
+    }
 
     fn rate_series(
         pair: &str,

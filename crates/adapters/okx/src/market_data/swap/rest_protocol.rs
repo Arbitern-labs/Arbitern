@@ -2,7 +2,8 @@
 //! 本模块只做无状态解析与校验；HTTP 请求调度、退避、订阅管理和参考数据发布由 poller 负责。
 
 use arb_domain::{
-    MarketFrame, MarketFrameError, MarketStats, MarketType, TickType, Venue, market_pair_id,
+    MarketFrame, MarketFrameError, MarketStats, MarketType, TickType, Venue,
+    data_anomaly::DataParseError, market_pair_id,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -13,6 +14,7 @@ use thiserror::Error;
 #[derive(Debug, Deserialize)]
 struct Envelope<T> {
     code: String,
+    // The message is diagnostic text and successful responses may omit it.
     #[serde(default)]
     msg: String,
     data: Vec<T>,
@@ -321,6 +323,18 @@ pub(crate) enum OkxRestProtocolError {
     InvalidNumber(&'static str, String),
     #[error("millisecond timestamp cannot be represented as nanoseconds: {0}")]
     TimestampOutOfRange(i64),
+}
+
+impl OkxRestProtocolError {
+    pub(crate) fn data_error(&self) -> Option<DataParseError> {
+        match self {
+            Self::Json(_) => Some(DataParseError::unparseable("response")),
+            Self::Frame(_) => Some(DataParseError::unparseable("frame")),
+            Self::Server { .. } | Self::ExpectedSingle(_) => None,
+            Self::InvalidNumber(field, _) => Some(DataParseError::unparseable(field)),
+            Self::TimestampOutOfRange(_) => Some(DataParseError::unparseable("timestamp")),
+        }
+    }
 }
 
 #[cfg(test)]

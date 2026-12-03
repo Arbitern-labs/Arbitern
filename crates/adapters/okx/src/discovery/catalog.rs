@@ -155,18 +155,24 @@ fn parse_catalog(
         .ok_or_else(|| PairCatalogError::Protocol("OKX catalog omitted data".into()))?;
     items
         .iter()
-        .filter(|item| {
-            item["state"] == "live"
-                && (market_type != MarketType::Swap || item["ctType"] != "inverse")
+        .filter_map(|item| match required(item, "state") {
+            Ok("live") if market_type == MarketType::Swap => match required(item, "ctType") {
+                Ok("inverse") => None,
+                Ok(_) => Some(Ok(item)),
+                Err(error) => Some(Err(error)),
+            },
+            Ok("live") => Some(Ok(item)),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
         })
         .map(|item| {
+            let item = item?;
             let instrument = required(item, "instId")?;
-            let mut parts = instrument.split('-');
-            let base = optional(item, "baseCcy")
-                .or_else(|| parts.next())
-                .ok_or_else(|| PairCatalogError::Protocol("OKX catalog omitted baseCcy".into()))?;
+            let (native_base, suffix) = instrument.split_once('-').unwrap_or((instrument, ""));
+            let native_quote = suffix.split('-').next().filter(|asset| !asset.is_empty());
+            let base = optional(item, "baseCcy").unwrap_or(native_base);
             let quote = optional(item, "quoteCcy")
-                .or_else(|| parts.next())
+                .or(native_quote)
                 .ok_or_else(|| PairCatalogError::Protocol("OKX catalog omitted quoteCcy".into()))?;
             let mut entry = PairCatalogEntry::new(Venue::Okx, market_type, instrument, base, quote);
             entry.group = match item["instCategory"].as_str() {

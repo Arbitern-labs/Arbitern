@@ -14,7 +14,7 @@ use arb_domain::{
     BalanceKey, ExecutionHistoryPage, ExecutionHistoryQuery, FundingPayment, LiquidityRole,
     OrderStatus, TradeFill,
 };
-use arb_ports::{AccountDataError, AccountEventSink, ExecutionHistoryPort};
+use arb_ports::{AccountDataError, AccountEventSink, ExecutionHistoryPort, MarketStoreWriter};
 use std::{
     future::Future,
     sync::atomic::{AtomicBool, AtomicI64, AtomicU64},
@@ -756,6 +756,31 @@ impl Workflow {
         self.repairs.join().await;
         self.account_system.join().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn invalid_rules_block_the_signal_until_valid_metadata_returns() {
+    let mut flow = Workflow::start().await;
+    let _guard = flow.shutdown.clone().drop_guard();
+    flow.markets
+        .reject_instrument_metadata(
+            flow.long.venue,
+            flow.long.market_type,
+            &flow.long.instrument,
+            arb_domain::data_anomaly::DataParseError::missing("ctVal"),
+        )
+        .await;
+    flow.prices(102, 0).await;
+    flow.no_orders().await;
+    assert_eq!(flow.long_port.prepare_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(flow.short_port.prepare_calls.load(Ordering::SeqCst), 0);
+
+    flow.markets
+        .apply(workflow_metadata(&flow.long, "BTC"))
+        .await;
+    flow.prices(102, 0).await;
+    let _ = flow.pair_orders(false).await;
+    flow.finish().await;
 }
 
 #[tokio::test]

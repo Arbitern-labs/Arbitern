@@ -26,6 +26,7 @@ pub(crate) const CAPACITY: usize = 4096;
 pub enum EventSubject {
     Card { card_id: String },
     Instrument { symbol: String },
+    MarketProduct,
 }
 
 #[derive(Debug)]
@@ -36,6 +37,10 @@ pub enum Judgement {
         unit: FormulaDimension,
     },
     PriceAlert(crate::CardPriceAlertEvent),
+    DataAnomaly {
+        anomaly: crate::anomaly_tracker::DataAnomaly,
+        cleared: bool,
+    },
     Risk {
         block_open: bool,
         force_reduce: bool,

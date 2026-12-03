@@ -3,12 +3,13 @@
 //! 本模块把统一订阅集合编码为 Binance 控制请求，并将 Spot/衍生品 book-ticker JSON 转为统一
 //! `MarketFrame`；它不建立 WebSocket、管理重连状态，也不处理 REST 辅助行情。
 
+use adapter_polling::public_ws::bbo_frame;
 use arb_domain::{
-    MarketChannel, MarketFrame, MarketFrameError, MarketType, Subscription, TickType, Venue,
-    market_pair_id,
+    MarketChannel, MarketFrame, MarketType, Subscription, Venue, data_anomaly::DataParseError,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::str::FromStr;
 use thiserror::Error;
 
@@ -46,6 +47,7 @@ struct Request {
 
 #[derive(Deserialize)]
 struct ControlResponse {
+    // An unsolicited control error can lack an id and successful acknowledgements omit code/msg.
     #[serde(default)]
     id: Option<u64>,
     #[serde(default)]
@@ -98,41 +100,87 @@ pub(crate) fn parse_message(
     received_timestamp_ns: i64,
     market_type: MarketType,
 ) -> Result<Vec<Inbound>, ProtocolError> {
-    let ticker: BookTicker = match serde_json::from_str(text) {
-        Ok(ticker) => ticker,
-        Err(market_error) => return parse_control(text).map_err(|_| market_error.into()),
-    };
+    let value: Value = serde_json::from_str(text).map_err(|_| ProtocolError::Data {
+        symbol: None,
+        error: DataParseError::unparseable("response"),
+    })?;
+    let looks_like_book_ticker = value
+        .get("e")
+        .and_then(Value::as_str)
+        .is_some_and(|event| event == "bookTicker")
+        || ["u", "s", "b", "B", "a", "A"]
+            .iter()
+            .any(|field| value.get(*field).is_some());
+    if !looks_like_book_ticker {
+        return parse_control(text);
+    }
+    for field in ["u", "s", "b", "B", "a", "A"] {
+        if value.get(field).is_none() {
+            return Err(ProtocolError::Data {
+                symbol: value.get("s").and_then(Value::as_str).map(str::to_owned),
+                error: DataParseError::missing(field),
+            });
+        }
+    }
+    let symbol = value.get("s").and_then(Value::as_str).map(str::to_owned);
+    let ticker: BookTicker = serde_json::from_value(value).map_err(|_| ProtocolError::Data {
+        symbol,
+        error: DataParseError::unparseable("bbo"),
+    })?;
+    if market_type == MarketType::UsdmFutures {
+        if ticker.event_timestamp_ms.is_none() {
+            return Err(ProtocolError::Data {
+                symbol: Some(ticker.symbol.clone()),
+                error: DataParseError::missing("E"),
+            });
+        }
+        if ticker.transaction_timestamp_ms.is_none() {
+            return Err(ProtocolError::Data {
+                symbol: Some(ticker.symbol.clone()),
+                error: DataParseError::missing("T"),
+            });
+        }
+    }
     let exchange_timestamp_ns = ticker
         .transaction_timestamp_ms
         .or(ticker.event_timestamp_ms)
         .map(milliseconds_to_nanoseconds)
-        .transpose()?
+        .transpose()
+        .map_err(|_| ProtocolError::Data {
+            symbol: Some(ticker.symbol.clone()),
+            error: DataParseError::unparseable("timestamp"),
+        })?
         .unwrap_or(received_timestamp_ns);
-    let timeliness = received_timestamp_ns.saturating_sub(exchange_timestamp_ns);
-    let frame = MarketFrame::new(
-        market_pair_id(Venue::Binance, market_type, &ticker.symbol),
+    let frame = bbo_frame(
+        Venue::Binance,
+        market_type,
+        &ticker.symbol,
         Some(ticker.update_id),
         exchange_timestamp_ns,
-        timeliness,
+        received_timestamp_ns,
         [
-            (
-                TickType::BidPrice,
-                parse_decimal("bid price", &ticker.bid_price)?,
-            ),
-            (
-                TickType::BidSize,
-                parse_decimal("bid size", &ticker.bid_size)?,
-            ),
-            (
-                TickType::AskPrice,
-                parse_decimal("ask price", &ticker.ask_price)?,
-            ),
-            (
-                TickType::AskSize,
-                parse_decimal("ask size", &ticker.ask_size)?,
-            ),
+            parse_decimal("bid price", &ticker.bid_price).map_err(|error| ProtocolError::Data {
+                symbol: Some(ticker.symbol.clone()),
+                error,
+            })?,
+            parse_decimal("bid size", &ticker.bid_size).map_err(|error| ProtocolError::Data {
+                symbol: Some(ticker.symbol.clone()),
+                error,
+            })?,
+            parse_decimal("ask price", &ticker.ask_price).map_err(|error| ProtocolError::Data {
+                symbol: Some(ticker.symbol.clone()),
+                error,
+            })?,
+            parse_decimal("ask size", &ticker.ask_size).map_err(|error| ProtocolError::Data {
+                symbol: Some(ticker.symbol.clone()),
+                error,
+            })?,
         ],
-    )?;
+    )
+    .map_err(|_| ProtocolError::Data {
+        symbol: Some(ticker.symbol.clone()),
+        error: DataParseError::implausible("bbo"),
+    })?;
     Ok(vec![Inbound::Market(frame)])
 }
 
@@ -165,8 +213,8 @@ fn subscription_to_stream(subscription: &Subscription) -> Result<String, Protoco
     ))
 }
 
-fn parse_decimal(field: &'static str, value: &str) -> Result<Decimal, ProtocolError> {
-    Decimal::from_str(value).map_err(|_| ProtocolError::InvalidNumber(field, value.to_owned()))
+fn parse_decimal(field: &'static str, value: &str) -> Result<Decimal, DataParseError> {
+    Decimal::from_str(value).map_err(|_| DataParseError::unparseable(field))
 }
 
 fn milliseconds_to_nanoseconds(value: i64) -> Result<i64, ProtocolError> {
@@ -179,12 +227,13 @@ fn milliseconds_to_nanoseconds(value: i64) -> Result<i64, ProtocolError> {
 pub(crate) enum ProtocolError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Frame(#[from] MarketFrameError),
+    #[error("Binance public BBO data anomaly for {symbol:?}: {error}")]
+    Data {
+        symbol: Option<String>,
+        error: DataParseError,
+    },
     #[error("missing required field {0}")]
     MissingField(&'static str),
-    #[error("invalid number in {0}: {1}")]
-    InvalidNumber(&'static str, String),
     #[error("millisecond timestamp cannot be represented as nanoseconds: {0}")]
     TimestampOutOfRange(i64),
     #[error("only best-bid-ask subscriptions are supported")]
@@ -197,6 +246,7 @@ pub(crate) enum ProtocolError {
 mod tests {
     use super::*;
     use arb_domain::MarketType;
+    use arb_domain::{TickType, market_pair_id};
     use tokio::sync::mpsc;
 
     fn subscription() -> Subscription {
@@ -293,6 +343,25 @@ mod tests {
     }
 
     #[test]
+    fn requires_exchange_timestamps_on_usdm_book_ticker() {
+        let result = parse_message(
+            r#"{"e":"bookTicker","u":400900217,"E":1568014460893,"s":"BTCUSDT","b":"60123.40","B":"2.5","a":"60123.50","A":"3.75"}"#,
+            1_568_014_460_900_000_000,
+            MarketType::UsdmFutures,
+        );
+        assert!(matches!(
+            result,
+            Err(ProtocolError::Data {
+                symbol: Some(symbol),
+                error: DataParseError {
+                    kind: arb_domain::data_anomaly::DataErrorKind::Missing,
+                    field: "T",
+                },
+            }) if symbol == "BTCUSDT"
+        ));
+    }
+
+    #[test]
     fn preserves_cross_margin_identity_on_the_shared_public_feed() {
         let result = parse_message(
             r#"{"u":400900217,"s":"BTCUSDT","b":"60123.40","B":"2.5","a":"60123.50","A":"3.75"}"#,
@@ -308,6 +377,25 @@ mod tests {
             frame.pair_id,
             market_pair_id(Venue::Binance, MarketType::CrossMargin, "BTCUSDT")
         );
+    }
+
+    #[test]
+    fn rejects_invalid_book_ticker_as_data_anomaly() {
+        let result = parse_message(
+            r#"{"e":"bookTicker","u":400900217,"E":1568014460893,"s":"BTCUSDT","b":"60123.50","B":"0","a":"60123.40","A":"3.75"}"#,
+            1_568_014_460_900_000_000,
+            MarketType::Spot,
+        );
+        assert!(matches!(
+            result,
+            Err(ProtocolError::Data {
+                symbol: Some(symbol),
+                error: DataParseError {
+                    kind: arb_domain::data_anomaly::DataErrorKind::Implausible,
+                    ..
+                },
+            }) if symbol == "BTCUSDT"
+        ));
     }
 
     #[tokio::test]

@@ -4,8 +4,11 @@
 //! 衍生品 `OneWay` 仓位保留原生 `pa` 符号；各市场的快照端点、订单 REST 和运行时重连监督仍由产品模块或上层负责。
 
 use crate::account::usdm_futures::protocol;
-use crate::shared::private::{BinanceCredentials, local_client_order_id, sign, unix_millis};
+use crate::shared::private::{
+    BinanceCredentials, local_client_order_id, sign, unix_millis, unix_nanos,
+};
 use adapter_polling::websocket::send as send_ws;
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountEvent, AccountInstrument, AccountOrderCause, AccountOrderKey,
     AccountOrderUpdate, AccountPosition, AccountRisk, AccountSnapshotRequest,
@@ -247,7 +250,7 @@ async fn dispatch_spot_ws_api_message(
     shutdown: &CancellationToken,
 ) -> Result<(), AccountDataError> {
     let value: Value = serde_json::from_str(text)
-        .map_err(|_| private_transport("Binance Spot private stream sent invalid JSON"))?;
+        .map_err(|_| parse_error(DataParseError::unparseable("response")))?;
     let Some(message) = parse_spot_ws_api_value(&value, request, profile)? else {
         return Ok(());
     };
@@ -259,13 +262,17 @@ fn parse_spot_ws_api_value(
     request: &AccountSnapshotRequest,
     profile: BinancePrivateProfile,
 ) -> Result<Option<PrivateMessage>, AccountDataError> {
-    if let Some(status) = value.get("status").and_then(Value::as_u64) {
+    if let Some(status_value) = value.get("status") {
+        let status = status_value
+            .as_u64()
+            .ok_or_else(|| parse_error(DataParseError::unparseable("status")))?;
         if status == 200 {
             return Ok(None);
         }
         let error = value.get("error").unwrap_or(value);
         return Err(AccountDataError::Rejected {
-            status: u16::try_from(status).unwrap_or(u16::MAX),
+            status: u16::try_from(status)
+                .map_err(|_| parse_error(DataParseError::implausible("status")))?,
             code: error.get("code").map_or_else(String::new, Value::to_string),
             message: "Binance Spot private subscription was rejected".into(),
         });
@@ -325,7 +332,7 @@ async fn create_listen_key(
     let value: Value = response
         .json()
         .await
-        .map_err(|_| private_transport("Binance private listen-key response was invalid"))?;
+        .map_err(|_| parse_error(DataParseError::unparseable("response")))?;
     if !status.is_success() || value.get("code").is_some() {
         return Err(private_rejected(status, &value));
     }
@@ -334,7 +341,7 @@ async fn create_listen_key(
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .map(ToOwned::to_owned)
-        .ok_or_else(|| private_transport("Binance private listen-key response omitted listenKey"))
+        .ok_or_else(|| parse_error(DataParseError::missing("listenKey")))
 }
 
 async fn keepalive_listen_key(
@@ -358,9 +365,10 @@ async fn keepalive_listen_key(
         .await
         .map_err(|_| private_transport("Binance private listen-key renewal failed"))?;
     let status = response.status();
-    let value: Value = response.json().await.map_err(|_| {
-        private_transport("Binance private listen-key renewal response was invalid")
-    })?;
+    let value: Value = response
+        .json()
+        .await
+        .map_err(|_| parse_error(DataParseError::unparseable("response")))?;
     if !status.is_success() || value.get("code").is_some() {
         return Err(private_rejected(status, &value));
     }
@@ -369,6 +377,10 @@ async fn keepalive_listen_key(
 
 fn private_transport(message: &'static str) -> AccountDataError {
     AccountDataError::Transport(message.into())
+}
+
+fn parse_error(error: DataParseError) -> AccountDataError {
+    AccountDataError::from(error)
 }
 
 fn private_rejected(status: StatusCode, value: &Value) -> AccountDataError {
@@ -401,7 +413,7 @@ pub(crate) fn parse_private_message(
     profile: BinancePrivateProfile,
 ) -> Result<PrivateMessage, AccountDataError> {
     let value: Value = serde_json::from_str(text)
-        .map_err(|_| private_transport("Binance private stream sent invalid JSON"))?;
+        .map_err(|_| parse_error(DataParseError::unparseable("response")))?;
     parse_private_value(&value, request, profile)
 }
 
@@ -414,7 +426,7 @@ fn parse_private_value(
         if value.get("code").is_some() {
             private_transport("Binance private stream control message was rejected")
         } else {
-            private_transport("Binance private stream message omitted event type")
+            parse_error(DataParseError::missing("event"))
         }
     })?;
     if event == "listenKeyExpired" {
@@ -468,7 +480,7 @@ fn parse_cash_event(
         | "riskLevelChange"
         | "liabilityChange" => Ok(Vec::new()),
         "eventStreamTerminated" => Err(private_transport("Binance private stream terminated")),
-        _ => Err(private_transport("unsupported Binance cash account event")),
+        _ => Err(parse_error(DataParseError::unparseable("event"))),
     }
 }
 
@@ -478,8 +490,8 @@ fn parse_cash_balances(
     profile: BinancePrivateProfile,
 ) -> Result<Vec<AccountEvent>, AccountDataError> {
     let rows = array_field(value, "B")?;
-    let observed_at_ns = event_timestamp_ns(value, 0);
-    let source_version = value_u64(value, "u").or_else(|| value_u64(value, "E"));
+    let observed_at_ns = required_event_timestamp_ns(value)?;
+    let source_version = optional_u64(value, "u")?.or(optional_u64(value, "E")?);
     let market_type = balance_market_type(request, profile.kind)?;
     let mut events = Vec::with_capacity(rows.len() * 2);
     for row in rows {
@@ -553,11 +565,11 @@ fn parse_derivatives_event(
 ) -> Result<Vec<AccountEvent>, AccountDataError> {
     match event {
         "ACCOUNT_UPDATE" => parse_account_update(value, request, profile),
-        "riskLevelChange" => Ok(parse_portfolio_margin_risk(value, request, profile)),
+        "riskLevelChange" => parse_portfolio_margin_risk(value, request, profile),
         "ORDER_TRADE_UPDATE" | "CONDITIONAL_ORDER_TRADE_UPDATE" => {
             let order = value
                 .get("o")
-                .ok_or_else(|| private_transport("Binance futures order event omitted order"))?;
+                .ok_or_else(|| parse_error(DataParseError::missing("order")))?;
             parse_order_event(order, request, profile, Some(value))
         }
         // Position mode/leverage changes do not carry an account fact understood by the current
@@ -573,9 +585,7 @@ fn parse_derivatives_event(
         | "TRADE_LITE"
         | "ALGO_UPDATE"
         | "POSITION_HISTORY_UPDATE" => Ok(Vec::new()),
-        _ => Err(private_transport(
-            "unsupported Binance futures account event",
-        )),
+        _ => Err(parse_error(DataParseError::unparseable("event"))),
     }
 }
 
@@ -583,11 +593,11 @@ fn parse_portfolio_margin_risk(
     value: &Value,
     request: &AccountSnapshotRequest,
     profile: BinancePrivateProfile,
-) -> Vec<AccountEvent> {
+) -> Result<Vec<AccountEvent>, AccountDataError> {
     if !profile.portfolio_margin || profile.kind != BinancePrivateKind::UsdmFutures {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let observed_at_ns = event_timestamp_ns(value, 0);
+    let observed_at_ns = required_event_timestamp_ns(value)?;
     let metrics = protocol::account_equity_to_maintenance_metric(
         value,
         "u",
@@ -595,17 +605,17 @@ fn parse_portfolio_margin_risk(
         "Binance Portfolio Margin private riskLevelChange u",
     );
     if metrics.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    vec![AccountEvent::Risk(AccountRisk {
+    Ok(vec![AccountEvent::Risk(AccountRisk {
         account: request.account.clone(),
         market_type: MarketType::UsdmFutures,
         liquidation_probability: None,
         risk_metrics: metrics,
-        source_version: value_u64(value, "E").or_else(|| value_u64(value, "T")),
+        source_version: optional_u64(value, "E")?.or(optional_u64(value, "T")?),
         observed_at_ns,
         source: "Binance Portfolio Margin private riskLevelChange".into(),
-    })]
+    })])
 }
 
 fn parse_account_update(
@@ -615,9 +625,10 @@ fn parse_account_update(
 ) -> Result<Vec<AccountEvent>, AccountDataError> {
     let account = value
         .get("a")
-        .ok_or_else(|| private_transport("Binance account update omitted account payload"))?;
-    let observed_at_ns = event_timestamp_ns(value, 0);
-    let source_version = value_u64(value, "E").or_else(|| value_u64(value, "T"));
+        .filter(|value| value.is_object())
+        .ok_or_else(|| parse_error(DataParseError::missing("account")))?;
+    let observed_at_ns = required_event_timestamp_ns(value)?;
+    let source_version = optional_u64(value, "E")?.or(optional_u64(value, "T")?);
     let market_type = balance_market_type(request, profile.kind)?;
     let source = format!("Binance {market_type:?} ACCOUNT_UPDATE");
     let balance_rows =
@@ -627,15 +638,18 @@ fn parse_account_update(
             // unified ACCOUNT_UPDATE wallet into a USDⓈ-M product balance.
             &[]
         } else {
+            // Binance omits unchanged legs from ACCOUNT_UPDATE. Missing B therefore means this
+            // frame has no balance delta; a present but malformed array is still an anomaly.
             optional_array_field(account, "B")?
         };
+    // Position-only ACCOUNT_UPDATE frames are also valid sparse updates.
     let position_rows = optional_array_field(account, "P")?;
     let mut events = Vec::with_capacity(balance_rows.len() + position_rows.len());
 
     for row in balance_rows {
         let asset = required_text(row, "a")?;
         let total = required_decimal(row, "wb")?;
-        let available = optional_decimal(row, "cw").unwrap_or(total);
+        let available = required_decimal(row, "cw")?;
         events.push(AccountEvent::Balance(AccountBalance {
             key: BalanceKey {
                 account: request.account.clone(),
@@ -667,7 +681,7 @@ fn parse_account_update(
             risk_metrics: Vec::new(),
             net_side: None,
             quantity: signed_quantity.abs(),
-            entry_price: optional_nonzero_decimal(row, "ep"),
+            entry_price: optional_nonzero_decimal(row, "ep")?,
             liquidation_price: None,
             leverage: None,
             source_version,
@@ -705,8 +719,7 @@ fn parse_order_event(
         return Ok(Vec::new());
     };
     let venue_order_id = required_id(value, "i")?;
-    let client_order_id =
-        optional_id(value, "c").map(|wire| local_client_order_id(&wire).to_owned());
+    let client_order_id = Some(local_client_order_id(&required_id(value, "c")?).to_owned());
     let cause = order_cause(client_order_id.as_deref());
     let side = parse_order_side(value.get("S").and_then(Value::as_str))?;
     let position_side = if matches!(
@@ -718,18 +731,15 @@ fn parse_order_event(
         parse_position_side(value.get("ps").and_then(Value::as_str))?
     };
     let status = parse_order_status(required_text(value, "X")?)?;
-    let requested_quantity = required_decimal(value, "q")?;
-    let filled_quantity = required_decimal(value, "z")?;
-    let average_fill_price = average_fill_price(value, filled_quantity);
-    let event_version = envelope
-        .and_then(|envelope| value_u64(envelope, "E").or_else(|| value_u64(envelope, "T")))
-        .or_else(|| value_u64(value, "E"))
-        .or_else(|| value_u64(value, "T"))
-        .or_else(|| value_u64(value, "O"));
-    let observed_at_ns = envelope.map_or_else(
-        || event_timestamp_ns(value, 0),
-        |envelope| event_timestamp_ns(envelope, event_timestamp_ns(value, 0)),
-    );
+    let requested_quantity = nonnegative_decimal(value, "q")?;
+    let filled_quantity = nonnegative_decimal(value, "z")?;
+    let average_fill_price = average_fill_price(value, filled_quantity)?;
+    let event_version = if let Some(envelope) = envelope {
+        required_event_version(envelope)?
+    } else {
+        required_event_version(value)?
+    };
+    let observed_at_ns = millis_to_nanos_checked(event_version)?;
     let source = format!(
         "Binance {} private order",
         instrument.key.market_type.as_str()
@@ -750,24 +760,20 @@ fn parse_order_event(
         average_fill_price,
         cause,
         reason: order_reason(value),
-        source_version: event_version,
+        source_version: Some(event_version),
         observed_at_ns,
         source: source.clone(),
     };
     let mut events = vec![AccountEvent::Order(order)];
     if value.get("x").and_then(Value::as_str) == Some("TRADE") {
-        let quantity = required_decimal(value, "l")?;
+        let quantity = nonnegative_decimal(value, "l")?;
         if !quantity.is_zero() {
-            let price = required_decimal(value, "L")?;
+            let price = positive_decimal(value, "L")?;
             let fill_id = required_id(value, "t")?;
             // Binance reports commission as a positive magnitude. The shared account contract uses
             // signed cash-flow semantics: a charged fee is negative and a rebate is positive.
-            let fee = optional_decimal(value, "n").map(|value| -value);
-            let fee_asset = value
-                .get("N")
-                .and_then(Value::as_str)
-                .filter(|asset| !asset.is_empty())
-                .map(ToOwned::to_owned);
+            let fee = optional_decimal(value, "n")?.map(|value| -value);
+            let fee_asset = optional_text(value, "N")?;
             events.push(AccountEvent::Fill(TradeFill {
                 account: request.account.clone(),
                 market_type: instrument.key.market_type,
@@ -788,12 +794,7 @@ fn parse_order_event(
                     LiquidityRole::Taker
                 },
                 cause,
-                timestamp_ns: envelope.map_or_else(
-                    || event_timestamp_ns(value, observed_at_ns),
-                    |envelope| {
-                        event_timestamp_ns(envelope, event_timestamp_ns(value, observed_at_ns))
-                    },
-                ),
+                timestamp_ns: observed_at_ns,
                 source,
             }));
         }
@@ -801,14 +802,107 @@ fn parse_order_event(
     Ok(events)
 }
 
-fn average_fill_price(value: &Value, filled_quantity: Decimal) -> Option<Decimal> {
-    optional_nonzero_decimal(value, "ap").or_else(|| {
-        if filled_quantity.is_zero() {
-            return None;
-        }
-        let quote = optional_decimal(value, "Z")?;
-        (!quote.is_zero()).then_some(quote / filled_quantity)
-    })
+fn average_fill_price(
+    value: &Value,
+    filled_quantity: Decimal,
+) -> Result<Option<Decimal>, AccountDataError> {
+    if let Some(price) = optional_nonzero_decimal(value, "ap")? {
+        return Ok(Some(price));
+    }
+    if filled_quantity.is_zero() {
+        return Ok(None);
+    }
+    let quote = optional_decimal(value, "Z")?;
+    Ok(quote.and_then(|quote| (!quote.is_zero()).then_some(quote / filled_quantity)))
+}
+
+fn optional_decimal(
+    value: &Value,
+    field: &'static str,
+) -> Result<Option<Decimal>, AccountDataError> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) if raw.is_empty() => Ok(None),
+        Some(value) => value.as_str().and_then(|raw| raw.parse().ok()).map_or_else(
+            || Err(parse_error(DataParseError::unparseable(field))),
+            |value: Decimal| {
+                if value.is_sign_negative() {
+                    Err(parse_error(DataParseError::implausible(field)))
+                } else {
+                    Ok((!value.is_zero()).then_some(value))
+                }
+            },
+        ),
+    }
+}
+
+fn optional_nonzero_decimal(
+    value: &Value,
+    field: &'static str,
+) -> Result<Option<Decimal>, AccountDataError> {
+    optional_decimal(value, field)
+}
+
+fn optional_text(value: &Value, field: &'static str) -> Result<Option<String>, AccountDataError> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) if raw.trim().is_empty() => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(ToOwned::to_owned)
+            .filter(|value: &String| !value.trim().is_empty())
+            .map(Some)
+            .ok_or_else(|| parse_error(DataParseError::unparseable(field))),
+    }
+}
+
+fn nonnegative_decimal(value: &Value, field: &'static str) -> Result<Decimal, AccountDataError> {
+    let decimal = required_decimal(value, field)?;
+    if decimal.is_sign_negative() {
+        return Err(parse_error(DataParseError::implausible(field)));
+    }
+    Ok(decimal)
+}
+
+fn positive_decimal(value: &Value, field: &'static str) -> Result<Decimal, AccountDataError> {
+    let decimal = nonnegative_decimal(value, field)?;
+    if decimal.is_zero() {
+        return Err(parse_error(DataParseError::implausible(field)));
+    }
+    Ok(decimal)
+}
+
+fn required_event_version(value: &Value) -> Result<u64, AccountDataError> {
+    optional_u64(value, "E")?
+        .or(optional_u64(value, "T")?)
+        .ok_or_else(|| parse_error(DataParseError::missing("timestamp")))
+}
+
+fn required_event_timestamp_ns(value: &Value) -> Result<i64, AccountDataError> {
+    millis_to_nanos_checked(required_event_version(value)?)
+}
+
+fn millis_to_nanos_checked(value: u64) -> Result<i64, AccountDataError> {
+    let nanos = value
+        .checked_mul(1_000_000)
+        .and_then(|value| i64::try_from(value).ok())
+        .ok_or_else(|| parse_error(DataParseError::implausible("timestamp")))?;
+    let now = unix_nanos().map_err(AccountDataError::Transport)?;
+    if nanos > now.saturating_add(86_400_000_000_000) {
+        return Err(parse_error(DataParseError::implausible("timestamp")));
+    }
+    Ok(nanos)
+}
+
+fn optional_u64(value: &Value, field: &'static str) -> Result<Option<u64>, AccountDataError> {
+    match value.get(field) {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .or_else(|| value.as_str()?.parse().ok())
+            .map(Some)
+            .ok_or_else(|| parse_error(DataParseError::unparseable(field))),
+    }
 }
 
 fn order_cause(client_order_id: Option<&str>) -> AccountOrderCause {
@@ -831,18 +925,18 @@ fn parse_order_side(value: Option<&str>) -> Result<OrderSide, AccountDataError> 
     match value {
         Some("BUY") => Ok(OrderSide::Buy),
         Some("SELL") => Ok(OrderSide::Sell),
-        _ => Err(private_transport("Binance private order has invalid side")),
+        None => Err(parse_error(DataParseError::missing("side"))),
+        Some(_) => Err(parse_error(DataParseError::unparseable("side"))),
     }
 }
 
 fn parse_position_side(value: Option<&str>) -> Result<PositionSide, AccountDataError> {
-    match value.unwrap_or("BOTH") {
-        "BOTH" => Ok(PositionSide::OneWay),
-        "LONG" => Ok(PositionSide::Long),
-        "SHORT" => Ok(PositionSide::Short),
-        _ => Err(private_transport(
-            "Binance private position has invalid side",
-        )),
+    match value {
+        Some("BOTH") => Ok(PositionSide::OneWay),
+        Some("LONG") => Ok(PositionSide::Long),
+        Some("SHORT") => Ok(PositionSide::Short),
+        None => Err(parse_error(DataParseError::missing("positionSide"))),
+        Some(_) => Err(parse_error(DataParseError::unparseable("positionSide"))),
     }
 }
 
@@ -854,9 +948,7 @@ fn parse_order_status(value: &str) -> Result<OrderStatus, AccountDataError> {
         "CANCELED" | "CANCELLED" | "TRADE_PREVENTION" => Ok(OrderStatus::Cancelled),
         "REJECTED" => Ok(OrderStatus::Rejected),
         "EXPIRED" | "EXPIRED_IN_MATCH" | "CALCULATED" => Ok(OrderStatus::Expired),
-        _ => Err(private_transport(
-            "Binance private order has invalid status",
-        )),
+        _ => Err(parse_error(DataParseError::unparseable("status"))),
     }
 }
 
@@ -886,72 +978,49 @@ fn find_instrument<'a>(
         .find(|instrument| instrument.key.instrument.eq_ignore_ascii_case(symbol))
 }
 
-fn array_field<'a>(value: &'a Value, field: &str) -> Result<&'a [Value], AccountDataError> {
-    value
-        .get(field)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .ok_or_else(|| private_transport("Binance private account event has invalid balances"))
+fn array_field<'a>(value: &'a Value, field: &'static str) -> Result<&'a [Value], AccountDataError> {
+    match value.get(field) {
+        None => Err(parse_error(DataParseError::missing(field))),
+        Some(value) => value
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(|| parse_error(DataParseError::unparseable(field))),
+    }
 }
 
 fn optional_array_field<'a>(
     value: &'a Value,
-    field: &str,
+    field: &'static str,
 ) -> Result<&'a [Value], AccountDataError> {
     match value.get(field) {
-        None => Ok(&[]),
+        None | Some(Value::Null) => Ok(&[]),
         Some(value) => value
             .as_array()
             .map(Vec::as_slice)
-            .ok_or_else(|| private_transport("Binance private account event has invalid rows")),
+            .ok_or_else(|| parse_error(DataParseError::unparseable(field))),
     }
 }
 
-fn required_text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> {
+fn required_text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, AccountDataError> {
     value
         .get(field)
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| private_transport("Binance private account event omitted a required field"))
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| parse_error(DataParseError::missing(field)))
 }
 
-fn required_decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {
+fn required_decimal(value: &Value, field: &'static str) -> Result<Decimal, AccountDataError> {
     required_text(value, field)?
         .parse()
-        .map_err(|_| private_transport("Binance private account event has invalid decimal"))
+        .map_err(|_| parse_error(DataParseError::unparseable(field)))
 }
 
-fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.parse().ok())
-}
-
-fn optional_nonzero_decimal(value: &Value, field: &str) -> Option<Decimal> {
-    optional_decimal(value, field).filter(|value| !value.is_zero())
-}
-
-fn value_u64(value: &Value, field: &str) -> Option<u64> {
-    value
-        .get(field)
-        .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
-}
-
-fn required_id(value: &Value, field: &str) -> Result<String, AccountDataError> {
+fn required_id(value: &Value, field: &'static str) -> Result<String, AccountDataError> {
     value
         .get(field)
         .and_then(id_string)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| private_transport("Binance private order omitted an identifier"))
-}
-
-fn optional_id(value: &Value, field: &str) -> Option<String> {
-    value
-        .get(field)
-        .and_then(id_string)
-        .filter(|value| !value.is_empty())
+        .ok_or_else(|| parse_error(DataParseError::missing(field)))
 }
 
 fn id_string(value: &Value) -> Option<String> {
@@ -960,19 +1029,6 @@ fn id_string(value: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
         .or_else(|| value.as_i64().map(|value| value.to_string()))
         .or_else(|| value.as_u64().map(|value| value.to_string()))
-}
-
-fn event_timestamp_ns(value: &Value, fallback: i64) -> i64 {
-    value_u64(value, "E")
-        .or_else(|| value_u64(value, "T"))
-        .map_or(fallback, millis_to_nanos)
-}
-
-fn millis_to_nanos(value: u64) -> i64 {
-    value
-        .checked_mul(1_000_000)
-        .and_then(|value| i64::try_from(value).ok())
-        .unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

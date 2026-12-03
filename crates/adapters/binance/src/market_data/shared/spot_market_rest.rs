@@ -7,10 +7,11 @@
 
 use super::reference_protocol::{
     KlineContext, ReferenceProtocolError, fetch_minute_candles as fetch_binance_minute_candles,
-    parse_exchange_info, parse_klines,
+    parse_exchange_info, parse_exchange_info_rows, parse_klines,
 };
 use super::session::watched_instruments;
 use super::spot_rest_protocol::{SpotRestProtocolError, parse_price_tickers, parse_ticker_24h};
+use crate::market_data::shared::instrument_rules::publish_instrument_rules;
 use adapter_polling::{HaltedInstruments, rest::run_poll_jobs, rest_last_price};
 use arb_domain::{
     InstrumentMetadata, KlinePoint, MarketFrame, MarketType, ReferenceData, Subscription, Venue,
@@ -96,6 +97,7 @@ pub(crate) async fn fetch_instrument_metadata(
             profile.market_type,
             response.received_timestamp_ns,
             "REST /api/v3/exchangeInfo?showPermissionSets=false",
+            subscription.instrument.as_str(),
         )?,
         profile,
         symbol,
@@ -289,29 +291,27 @@ impl SpotMarketRestPoller {
             )
             .await
         {
-            Ok(response) => match parse_exchange_info(
-                &response.body,
-                self.profile.market_type,
-                response.received_timestamp_ns,
-                "REST /api/v3/exchangeInfo?showPermissionSets=false",
-            ) {
-                Ok(events) => {
-                    let watched_events = events
-                        .into_iter()
-                        .filter(|event| {
-                            matches!(event, ReferenceData::Instrument(item) if watched.contains(&item.instrument))
-                        })
-                        .collect::<Vec<_>>();
-                    for event in &watched_events {
-                        if let ReferenceData::Instrument(item) = event {
-                            self.halted.note(item);
-                        }
-                    }
-                    self.send_reference(watched_events).await;
-                    return true;
+            Ok(response) => {
+                let rows = parse_exchange_info_rows(
+                    &response.body,
+                    self.profile.market_type,
+                    response.received_timestamp_ns,
+                    "REST /api/v3/exchangeInfo?showPermissionSets=false",
+                    |symbol| watched.contains(symbol),
+                );
+                match publish_instrument_rules(
+                    rows,
+                    watched,
+                    self.profile.market_type,
+                    self.market_store.as_ref(),
+                    &self.halted,
+                )
+                .await
+                {
+                    Ok(success) => return success,
+                    Err(error) => self.report_error("exchangeInfo", &error),
                 }
-                Err(error) => self.report_error("exchangeInfo", &error),
-            },
+            }
             Err(error) => self.report_error("exchangeInfo", &error),
         }
         false
@@ -366,7 +366,11 @@ impl SpotMarketRestPoller {
                     1
                 }
                 Err(error) => {
-                    self.report_error(endpoint, &error);
+                    if let Some(data_error) = error.data_error() {
+                        self.report_data_anomaly(data_error);
+                    } else {
+                        self.report_error(endpoint, &error);
+                    }
                     0
                 }
             },
@@ -425,6 +429,17 @@ impl SpotMarketRestPoller {
             venue: Venue::Binance,
             market_type: self.profile.market_type,
             state: AdapterState::ProtocolError(message),
+        });
+    }
+
+    fn report_data_anomaly(&self, error: arb_domain::data_anomaly::DataParseError) {
+        let _ = self.status.try_send(AdapterStatus {
+            venue: Venue::Binance,
+            market_type: self.profile.market_type,
+            state: AdapterState::DataAnomaly {
+                symbol: None,
+                error,
+            },
         });
     }
 }

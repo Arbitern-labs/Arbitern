@@ -42,8 +42,8 @@ pub struct OkxSwapMarketDataAdapter {
     // 固定长度 MarketFrame 按值进入有界队列；队列满时生产者等待，不覆盖旧帧。
     // status 用来通知主程序：正在连接、已连接、已订阅或正在重连。
     status: mpsc::Sender<AdapterStatus>,
-    // 订阅前从合约目录取得的 instId → ctVal；BBO 张数据此换算为基础币，跨重连保留。
-    contract_multipliers: Mutex<HashMap<String, Decimal>>,
+    // REST 元数据与 WS 共享已验证的 ctVal，单一品种异常不会中断同产品的其他行情。
+    contract_multipliers: Arc<Mutex<HashMap<String, Decimal>>>,
 }
 //疑问：impl的意思是给类型定义方法，那么这里的哪个是类型 哪个是方法？  pub struct 是什么意思？ 里面的pub是什么意思？
 //解释：OkxSwapMarketDataAdapter 是类型；`struct` 用来定义带字段的数据类型，`pub struct` 表示该类型可以被模块外部使用。
@@ -63,7 +63,7 @@ impl OkxSwapMarketDataAdapter {
             market_tx,
             market_rx: Mutex::new(Some(market_rx)),
             status,
-            contract_multipliers: Mutex::new(HashMap::new()),
+            contract_multipliers: Arc::default(),
         }
     }
 
@@ -106,7 +106,6 @@ impl OkxSwapMarketDataAdapter {
 
         // 如果连接前主程序已经给出了订阅，连接成功后立即发送给 OKX。
         if !desired.is_empty() {
-            self.ensure_contract_multipliers(desired.iter()).await?;
             send_operation(
                 &mut writer,
                 Operation::Subscribe,
@@ -156,7 +155,6 @@ impl OkxSwapMarketDataAdapter {
                         ).await?;
                     }
                     if !added.is_empty() {
-                        self.ensure_contract_multipliers(added.iter()).await?;
                         send_operation(
                             &mut writer,
                             Operation::Subscribe,
@@ -245,8 +243,34 @@ impl OkxSwapMarketDataAdapter {
                 .contract_multipliers
                 .lock()
                 .map_err(|_| OkxError::Protocol("contract multiplier lock poisoned".into()))?;
-            parse_message(text, received_timestamp_ns, &multipliers)
-                .map_err(|error| OkxError::Protocol(error.to_string()))?
+            match parse_message(text, received_timestamp_ns, &multipliers) {
+                Ok(inbound) => inbound,
+                // The REST metadata producer owns this instrument's anomaly and halt. Frames
+                // arriving before the first valid ctVal cannot be converted and are discarded.
+                Err(protocol::ProtocolError::MissingContractMultiplier(_)) => return Ok(()),
+                Err(protocol::ProtocolError::Data { symbol, error }) => {
+                    self.report(AdapterState::DataAnomaly {
+                        symbol: Some(symbol),
+                        error,
+                    });
+                    return Ok(());
+                }
+                Err(protocol::ProtocolError::MissingField(field)) => {
+                    self.report(AdapterState::DataAnomaly {
+                        symbol: None,
+                        error: arb_domain::data_anomaly::DataParseError::missing(field),
+                    });
+                    return Ok(());
+                }
+                Err(protocol::ProtocolError::Json(_)) => {
+                    self.report(AdapterState::DataAnomaly {
+                        symbol: None,
+                        error: arb_domain::data_anomaly::DataParseError::unparseable("response"),
+                    });
+                    return Ok(());
+                }
+                Err(error) => return Err(OkxError::Protocol(error.to_string())),
+            }
         };
         for inbound in inbound {
             match inbound {
@@ -355,8 +379,12 @@ impl MarketDataAdapter for OkxSwapMarketDataAdapter {
         market_store: Arc<dyn MarketStoreWriter>,
         shutdown: CancellationToken,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let reference_poller =
-            OkxReferencePoller::new(self.market_tx.clone(), market_store, self.status.clone())?;
+        let reference_poller = OkxReferencePoller::new(
+            self.market_tx.clone(),
+            market_store,
+            self.status.clone(),
+            Arc::clone(&self.contract_multipliers),
+        )?;
         self.report(AdapterState::ProtocolError(
             "OKX Swap ticker exposes rolling 24h base volume but no rolling 24h quote volume; QuoteVolume remains absent"
                 .into(),
@@ -418,39 +446,6 @@ impl MarketDataAdapter for OkxSwapMarketDataAdapter {
 
 impl OkxSwapMarketDataAdapter {
     /// 订阅前确保每个合约都有 ctVal；缺失时一次拉取完整 SWAP 目录，失败交给外层重连退避。
-    async fn ensure_contract_multipliers<'a>(
-        &self,
-        subscriptions: impl Iterator<Item = &'a Subscription>,
-    ) -> Result<(), OkxError> {
-        let missing = |known: &HashMap<String, Decimal>, items: &[&'a Subscription]| {
-            items
-                .iter()
-                .find(|item| !known.contains_key(&item.instrument))
-                .map(|item| item.instrument.clone())
-        };
-        let items = subscriptions.collect::<Vec<_>>();
-        let lock_error = || OkxError::Protocol("contract multiplier lock poisoned".into());
-        if missing(
-            &*self.contract_multipliers.lock().map_err(|_| lock_error())?,
-            &items,
-        )
-        .is_none()
-        {
-            return Ok(());
-        }
-        let fetched = super::reference::fetch_contract_multipliers()
-            .await
-            .map_err(|error| OkxError::Protocol(format!("OKX Swap ctVal catalog: {error}")))?;
-        let mut known = self.contract_multipliers.lock().map_err(|_| lock_error())?;
-        known.extend(fetched);
-        match missing(&known, &items) {
-            Some(instrument) => Err(OkxError::Protocol(format!(
-                "OKX Swap {instrument} has no ctVal; BBO size cannot be converted to base units"
-            ))),
-            None => Ok(()),
-        }
-    }
-
     async fn run_websocket(
         self: Arc<Self>,
         mut desired_rx: watch::Receiver<HashSet<Subscription>>,

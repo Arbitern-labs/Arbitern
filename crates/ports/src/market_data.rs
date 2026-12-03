@@ -25,11 +25,20 @@ pub enum AdapterCommand {
 #[derive(Debug, Clone)]
 pub enum AdapterState {
     Connecting,
-    Connected { epoch: u64 },
+    Connected {
+        epoch: u64,
+    },
     Subscribed(Subscription),
     Unsubscribed(Subscription),
-    Reconnecting { delay_ns: u64, reason: String },
+    Reconnecting {
+        delay_ns: u64,
+        reason: String,
+    },
     ProtocolError(String),
+    DataAnomaly {
+        symbol: Option<String>,
+        error: arb_domain::data_anomaly::DataParseError,
+    },
     Stopped,
 }
 
@@ -66,6 +75,16 @@ pub struct AdapterStatus {
 #[async_trait]
 pub trait MarketStoreWriter: Send + Sync {
     async fn write(&self, event: ReferenceData);
+
+    /// Rejects malformed trading rules while preserving the last usable spec for reductions.
+    async fn reject_instrument_metadata(
+        &self,
+        _venue: Venue,
+        _market: MarketType,
+        _instrument: &str,
+        _error: arb_domain::data_anomaly::DataParseError,
+    ) {
+    }
 }
 
 #[async_trait]

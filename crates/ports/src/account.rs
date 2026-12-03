@@ -127,7 +127,38 @@ pub enum AccountDataError {
     UnexpectedStreamEnd,
 }
 
+// Keep the existing public error variants exhaustive for venue adapters. Only this conversion
+// creates the internal field marker, and it never copies private wire values.
+const DATA_ERROR_PREFIX: &str = "exchange data anomaly: ";
+
+impl From<arb_domain::data_anomaly::DataParseError> for AccountDataError {
+    fn from(error: arb_domain::data_anomaly::DataParseError) -> Self {
+        Self::Transport(format!(
+            "{DATA_ERROR_PREFIX}{} {}",
+            error.kind.as_str(),
+            error.field
+        ))
+    }
+}
+
 impl AccountDataError {
+    /// Returns the code and field from a typed parser error carried over the account port.
+    #[must_use]
+    pub fn data_anomaly(&self) -> Option<(arb_domain::data_anomaly::DataErrorKind, &str)> {
+        use arb_domain::data_anomaly::DataErrorKind;
+        let Self::Transport(message) = self else {
+            return None;
+        };
+        let (kind, field) = message.strip_prefix(DATA_ERROR_PREFIX)?.split_once(' ')?;
+        let kind = match kind {
+            "missing" => DataErrorKind::Missing,
+            "unparseable" => DataErrorKind::Unparseable,
+            "implausible" => DataErrorKind::Implausible,
+            _ => return None,
+        };
+        Some((kind, field))
+    }
+
     /// Reports whether a read or account-product initialization may be retried with backoff.
     ///
     /// This classification is for queries and initialization only. It never authorizes

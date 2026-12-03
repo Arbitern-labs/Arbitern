@@ -1652,15 +1652,19 @@ impl HedgingStrategyWorker {
         // A delisted, settling or suspended product publishes metadata but must not receive new
         // signal orders. Only the in-memory MarketStore is read here.
         for (role, leg) in [("long", &hedging.long), ("short", &hedging.short)] {
-            if self
+            if let Some(metadata) = self
                 .markets
                 .instrument(&hedging_pair(leg))
                 .await
-                .is_some_and(|metadata| metadata.trading_status == InstrumentTradingStatus::Halted)
+                .filter(|metadata| metadata.trading_status == InstrumentTradingStatus::Halted)
             {
                 return Ok(HedgingTickObservation::InstrumentNotReady {
                     role,
-                    reason: INSTRUMENT_HALTED_REASON,
+                    reason: if metadata.status == "data_anomaly" {
+                        "data-anomaly"
+                    } else {
+                        INSTRUMENT_HALTED_REASON
+                    },
                 });
             }
         }

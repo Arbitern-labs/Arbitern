@@ -255,17 +255,24 @@ impl BinanceUsdmFuturesOrderAdapter {
             OrderExecutionError::Protocol(format!("invalid Binance JSON: {error}"))
         })?;
         if !(200..300).contains(&status) || value.get("code").is_some() {
+            let code = value.get("code").and_then(Value::as_i64).ok_or_else(|| {
+                OrderExecutionError::Protocol(
+                    "Binance preparation rejection omitted a valid code".into(),
+                )
+            })?;
+            let message = value
+                .get("msg")
+                .and_then(Value::as_str)
+                .filter(|message| !message.is_empty())
+                .ok_or_else(|| {
+                    OrderExecutionError::Protocol(
+                        "Binance preparation rejection omitted a valid message".into(),
+                    )
+                })?;
             return Err(crate::shared::private::order_rejection(
                 status,
-                value
-                    .get("code")
-                    .and_then(Value::as_i64)
-                    .unwrap_or_default()
-                    .to_string(),
-                value
-                    .get("msg")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown Binance preparation rejection"),
+                code.to_string(),
+                message,
             ));
         }
         Ok(value)
@@ -546,17 +553,20 @@ fn parse_order_response(
     order: &SubmitOrder,
 ) -> Result<OrderAcknowledgement, OrderExecutionError> {
     if !(200..300).contains(&status) || value.get("code").is_some() {
+        let code = value.get("code").and_then(Value::as_i64).ok_or_else(|| {
+            OrderExecutionError::indeterminate(order, "rejection response has invalid code")
+        })?;
+        let message = value
+            .get("msg")
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+            .ok_or_else(|| {
+                OrderExecutionError::indeterminate(order, "rejection response has invalid message")
+            })?;
         return Err(crate::shared::private::order_rejection(
             status,
-            value
-                .get("code")
-                .and_then(Value::as_i64)
-                .unwrap_or_default()
-                .to_string(),
-            value
-                .get("msg")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown Binance rejection"),
+            code.to_string(),
+            message,
         ));
     }
     let venue_order_id = value
@@ -568,8 +578,11 @@ fn parse_order_response(
     let immediately_filled = value
         .get("executedQty")
         .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
         .and_then(|value| value.parse().ok())
-        .unwrap_or(Decimal::ZERO);
+        .ok_or_else(|| {
+            OrderExecutionError::indeterminate(order, "success response has invalid executedQty")
+        })?;
     Ok(OrderAcknowledgement {
         venue: Venue::Binance,
         market_type: order.market_type,
@@ -706,17 +719,26 @@ impl BinanceUsdmFuturesOrderAdapter {
             )
         })?;
         if !(200..300).contains(&status) || value.get("code").is_some() {
+            let code = value.get("code").and_then(Value::as_i64).ok_or_else(|| {
+                OrderExecutionError::indeterminate_locator(
+                    locator,
+                    "recovery response has invalid code",
+                )
+            })?;
+            let message = value
+                .get("msg")
+                .and_then(Value::as_str)
+                .filter(|message| !message.is_empty())
+                .ok_or_else(|| {
+                    OrderExecutionError::indeterminate_locator(
+                        locator,
+                        "recovery response has invalid message",
+                    )
+                })?;
             return Err(crate::shared::private::order_rejection(
                 status,
-                value
-                    .get("code")
-                    .and_then(Value::as_i64)
-                    .unwrap_or_default()
-                    .to_string(),
-                value
-                    .get("msg")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown Binance recovery rejection"),
+                code.to_string(),
+                message,
             ));
         }
         normalize_order_state(locator, &value)
@@ -942,6 +964,24 @@ mod tests {
             acknowledgement.client_order_id, order.client_order_id,
             "a retry must keep the caller's client id"
         );
+    }
+
+    #[test]
+    fn malformed_order_response_is_indeterminate() {
+        let order = order(MarketType::UsdmFutures);
+        for (status, value) in [
+            (500, serde_json::json!({"message": "gateway failure"})),
+            (400, serde_json::json!({"code": -2010})),
+            (
+                200,
+                serde_json::json!({"orderId": 17, "executedQty": "bad"}),
+            ),
+        ] {
+            assert!(matches!(
+                parse_order_response(status, &value, &order),
+                Err(OrderExecutionError::Indeterminate { .. })
+            ));
+        }
     }
 
     #[test]

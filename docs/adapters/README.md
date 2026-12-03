@@ -1,5 +1,11 @@
 # Adapter 數據契約與計算索引
 
+## Binance 與 OKX 資料驗證
+
+對交易或賬務有影響的欄位須按產品協議解析。有效 BBO 的價格為正，買價不高於賣價，數量不得為負。成交、標記及指數價格均須為正。資金費率的絕對值上限為每期 5%，下次結算時間的允許範圍為目前時間前一天至後九天，行情時間最多可比本機時間快一天。校驗發生在行情寫入前。
+
+交易規格的最小價格變動、數量步長及原生合約乘數須為正。以基礎幣下單的 Binance USDⓈ-M 產品由原生數量直接表示基礎幣，OKX Swap 以 `ctVal` 換算合約張數。OKX 公開品種端點沒有最小名義金額欄位。Binance 現貨 `bookTicker` 並未提供原生時間，沿用接收時間。OKX `balance_and_position.balData` 只提供 `cashBal`，可用餘額由 `account` 頻道與 REST 快照維護。
+
 清理只通過 `fetch_instrument_metadata` 查詢交易規則，不依賴 REST LastPrice，也不因此啓動行情管線。全量賬戶查詢確認沒有資產/訂單時，只保留餘額覆蓋所需的產品標記，不準備交易規則；實際減倉繼續要求 WS 有效盤口。Gate `/futures/usdt/orders?status=open` 使用 `limit=100`，`/futures/usdt/price_orders` 使用 `limit=100`。
 
 ## 價差圖副圖歷史：溢價指數與已結算資金費率（2026-10-19）

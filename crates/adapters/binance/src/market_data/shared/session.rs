@@ -177,9 +177,15 @@ impl BinanceSession {
         pending: &mut HashMap<u64, PendingOperation>,
     ) -> Result<(), BinanceError> {
         let received_timestamp_ns = unix_timestamp_ns()?;
-        for inbound in parse_message(text, received_timestamp_ns, self.profile.market_type)
-            .map_err(|error| BinanceError::Protocol(error.to_string()))?
-        {
+        let inbound = match parse_message(text, received_timestamp_ns, self.profile.market_type) {
+            Ok(inbound) => inbound,
+            Err(book_ticker::ProtocolError::Data { symbol, error }) => {
+                self.report(AdapterState::DataAnomaly { symbol, error });
+                return Ok(());
+            }
+            Err(error) => return Err(BinanceError::Protocol(error.to_string())),
+        };
+        for inbound in inbound {
             match inbound {
                 Inbound::Acknowledged(request_id) => {
                     let Some(operation) = pending.remove(&request_id) else {

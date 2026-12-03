@@ -5,7 +5,9 @@
 
 use adapter_polling::websocket::send as send_ws;
 use adapter_polling::{LifecycleReporter, PollingError, SourceError, frames, unix_timestamp_ns};
-use arb_domain::{MarketFrame, MarketType, Subscription, TickType, Venue};
+use arb_domain::{
+    MarketFrame, MarketType, Subscription, TickType, Venue, data_anomaly::DataParseError,
+};
 use arb_ports::AdapterState;
 use futures_util::{Sink, SinkExt, StreamExt};
 use rust_decimal::Decimal;
@@ -182,9 +184,18 @@ async fn process_text(
                 lifecycle.observed_instrument(&instrument);
             }
         }
-        Err(error) => lifecycle.report(AdapterState::ProtocolError(format!(
-            "Binance Equity websocket: {error}"
-        ))),
+        Err(error) => {
+            if let Some((symbol, data_error)) = error.data_anomaly() {
+                lifecycle.report(AdapterState::DataAnomaly {
+                    symbol,
+                    error: data_error,
+                });
+            } else {
+                lifecycle.report(AdapterState::ProtocolError(format!(
+                    "Binance Equity websocket: {error}"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -217,11 +228,14 @@ fn parse_message(
             if !desired.contains(instrument) {
                 continue;
             }
-            let phase = text_field(rate, "mp")?;
+            let phase = text_field(rate, "mp").map_err(|error| error.with_symbol(instrument))?;
             if phase != "O" {
                 continue;
             }
-            let values = [(TickType::LastPrice, decimal_field(rate, "p")?)];
+            let values = [(
+                TickType::LastPrice,
+                decimal_field(rate, "p").map_err(|error| error.with_symbol(instrument))?,
+            )];
             output.extend(
                 frames(
                     Venue::Binance,
@@ -231,7 +245,8 @@ fn parse_message(
                     received,
                     received,
                     &values,
-                )?
+                )
+                .map_err(|error| BinanceEquityStreamError::from(error).with_symbol(instrument))?
                 .into_iter()
                 .map(|frame| (instrument.to_owned(), frame)),
             );
@@ -240,10 +255,22 @@ fn parse_message(
         let instrument = text_field(data, "s")?;
         if desired.contains(instrument) {
             let values = [
-                (TickType::BidPrice, decimal_field(data, "bp")?),
-                (TickType::BidSize, decimal_field(data, "bs")?),
-                (TickType::AskPrice, decimal_field(data, "ap")?),
-                (TickType::AskSize, decimal_field(data, "as")?),
+                (
+                    TickType::BidPrice,
+                    decimal_field(data, "bp").map_err(|error| error.with_symbol(instrument))?,
+                ),
+                (
+                    TickType::BidSize,
+                    decimal_field(data, "bs").map_err(|error| error.with_symbol(instrument))?,
+                ),
+                (
+                    TickType::AskPrice,
+                    decimal_field(data, "ap").map_err(|error| error.with_symbol(instrument))?,
+                ),
+                (
+                    TickType::AskSize,
+                    decimal_field(data, "as").map_err(|error| error.with_symbol(instrument))?,
+                ),
             ];
             output.extend(
                 frames(
@@ -254,7 +281,8 @@ fn parse_message(
                     received,
                     received,
                     &values,
-                )?
+                )
+                .map_err(|error| BinanceEquityStreamError::from(error).with_symbol(instrument))?
                 .into_iter()
                 .map(|frame| (instrument.to_owned(), frame)),
             );
@@ -351,8 +379,53 @@ enum BinanceEquityStreamError {
     MissingField(&'static str),
     #[error("invalid Binance Equity decimal in {0}: {1}")]
     InvalidNumber(&'static str, String),
+    #[error("Binance Equity data anomaly for {symbol}: {error}")]
+    Data {
+        symbol: String,
+        error: DataParseError,
+    },
     #[error("market frame queue closed")]
     MarketQueueClosed,
+}
+
+impl BinanceEquityStreamError {
+    fn with_symbol(self, symbol: &str) -> Self {
+        let error = match &self {
+            Self::MissingField(field) => Some(DataParseError::missing(field)),
+            Self::InvalidNumber(field, _) => Some(DataParseError::unparseable(field)),
+            Self::Polling(_) => Some(DataParseError::unparseable("frame")),
+            Self::Data { .. }
+            | Self::Json(_)
+            | Self::WebSocket(_)
+            | Self::ConnectTimeout
+            | Self::ConnectionIdle
+            | Self::ConnectionClosed
+            | Self::RemoteClose(_)
+            | Self::Protocol(_)
+            | Self::MarketQueueClosed => None,
+        };
+        error.map_or(self, |error| Self::Data {
+            symbol: symbol.to_owned(),
+            error,
+        })
+    }
+
+    fn data_anomaly(&self) -> Option<(Option<String>, DataParseError)> {
+        match self {
+            Self::Json(_) => Some((None, DataParseError::unparseable("response"))),
+            Self::Polling(_) => Some((None, DataParseError::unparseable("frame"))),
+            Self::MissingField(field) => Some((None, DataParseError::missing(field))),
+            Self::InvalidNumber(field, _) => Some((None, DataParseError::unparseable(field))),
+            Self::Data { symbol, error } => Some((Some(symbol.clone()), *error)),
+            Self::WebSocket(_)
+            | Self::ConnectTimeout
+            | Self::ConnectionIdle
+            | Self::ConnectionClosed
+            | Self::RemoteClose(_)
+            | Self::Protocol(_)
+            | Self::MarketQueueClosed => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -457,5 +530,25 @@ mod tests {
         assert_eq!(quote[0].1.values().len(), 4);
         assert_eq!(quote[0].1.values()[1].kind, TickType::BidSize);
         assert_eq!(quote[0].1.values()[3].kind, TickType::AskSize);
+    }
+
+    #[test]
+    fn classifies_invalid_quote_field_as_data_anomaly() {
+        let desired = HashSet::from(["arbitern".to_owned()]);
+        let result = parse_message(
+            r#"{"stream":"arbitern@quote","data":{"s":"arbitern","bp":"bad","bs":"1","ap":"101","as":"1"}}"#,
+            &desired,
+            1,
+        );
+        let Err(error) = result else {
+            panic!("expected malformed quote to be rejected");
+        };
+        assert_eq!(
+            error.data_anomaly(),
+            Some((
+                Some("arbitern".to_owned()),
+                DataParseError::unparseable("bp"),
+            ))
+        );
     }
 }

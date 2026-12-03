@@ -12,6 +12,7 @@ use crate::shared::private::{
     BinanceCredentials, build_client, parse_derivatives, parse_portfolio_margin_usdm_positions,
     signed_get, unix_nanos, validate_account_request,
 };
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{AccountSnapshot, AccountSnapshotRequest, MarketType};
 use arb_ports::{AccountDataError, AccountEventSink, AccountEventStreamPort, AccountSnapshotPort};
 use async_trait::async_trait;
@@ -260,14 +261,16 @@ impl BinanceUsdmFuturesAccountAdapter {
                 self.recv_window_ms,
             ),
         )?;
-        let hedge_mode = position_mode
-            .get("dualSidePosition")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| {
-                AccountDataError::Transport(
-                    "Binance Portfolio Margin position mode omitted dualSidePosition".into(),
-                )
-            })?;
+        let hedge_mode = match position_mode.get("dualSidePosition") {
+            Some(value) => value.as_bool().ok_or_else(|| {
+                AccountDataError::from(DataParseError::unparseable("dualSidePosition"))
+            })?,
+            None => {
+                return Err(AccountDataError::from(DataParseError::missing(
+                    "dualSidePosition",
+                )));
+            }
+        };
         Ok((positions, hedge_mode))
     }
 }
@@ -328,34 +331,22 @@ impl AccountSnapshotPort for BinanceUsdmFuturesAccountAdapter {
             self.recv_window_ms,
         )
         .await?;
-        let rows = value.as_array().ok_or_else(|| {
-            AccountDataError::Transport(format!("Binance {path} response is not an array"))
-        })?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| AccountDataError::from(DataParseError::unparseable("positionRisk")))?;
         let mut symbols = BTreeSet::new();
         for row in rows {
             let symbol = row
                 .get("symbol")
                 .and_then(serde_json::Value::as_str)
                 .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| {
-                    AccountDataError::Transport(format!(
-                        "Binance {path} position row omitted symbol"
-                    ))
-                })?;
+                .ok_or_else(|| AccountDataError::from(DataParseError::missing("symbol")))?;
             let amount = row
                 .get("positionAmt")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| {
-                    AccountDataError::Transport(format!(
-                        "Binance {path} position row omitted positionAmt"
-                    ))
-                })?
+                .ok_or_else(|| AccountDataError::from(DataParseError::missing("positionAmt")))?
                 .parse::<rust_decimal::Decimal>()
-                .map_err(|_| {
-                    AccountDataError::Transport(format!(
-                        "Binance {path} position row has invalid positionAmt"
-                    ))
-                })?;
+                .map_err(|_| AccountDataError::from(DataParseError::unparseable("positionAmt")))?;
             if !amount.is_zero() {
                 symbols.insert(symbol.to_owned());
             }
