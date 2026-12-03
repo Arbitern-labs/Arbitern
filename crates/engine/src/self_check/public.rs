@@ -1,13 +1,13 @@
 //! Runs read-only public market checks away from the realtime market path.
 //!
-//! Public checks deliberately use the existing one-shot market query port and the already
-//! committed [`crate::TickStore`] snapshot. They do not start subscriptions, write a Store, or
-//! participate in strategy evaluation. The runner owns pacing and timeouts through [`Checks`].
+//! Catalog samples briefly use the same BBO lease ownership as Core market streams.
+//! Probes read committed snapshots and use the one-shot history routes.
 
 use super::{Checks, Outcome, Target};
 use crate::{MarketSnapshot, TickStore, runtime_support::unix_timestamp_ns};
 use arb_domain::{
-    InstrumentMetadata, MarketChannel, MarketType, PairCatalogEntry, Subscription, TickType, Venue,
+    InstrumentMetadata, MarketChannel, MarketStats, MarketType, PairCatalogEntry, Subscription,
+    TickType, Venue,
     data_anomaly::{DataParseError, validate_instrument},
     market_pair_id,
     self_check::Category,
@@ -15,19 +15,30 @@ use arb_domain::{
 use arb_history_service::HistoryService;
 use arb_ports::{
     ControlMarketQuery, PairCatalogError, PairCatalogPort, RateHistoryKind, RateHistoryUnsupported,
+    SubscriptionCoordinator,
+    market_routing::{MARKET_LEASE_TTL, next_market_lease_id, release_market_lease},
 };
 use rust_decimal::Decimal;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::time::Instant;
 
 pub(super) const CATALOG_SPECS: &str = "catalog_specs";
 
+const CATALOG_SAMPLE_LIMIT: usize = 3;
+const REALTIME_WAIT: Duration = Duration::from_secs(12);
+const REALTIME_POLL: Duration = Duration::from_millis(200);
 const HISTORY_WINDOW_NS: i64 = 86_400_000_000_000;
 const FUNDING_FRESHNESS_NS: i64 = 15 * 60 * 1_000_000_000;
 
 /// Public checks for one application installation.
 ///
-/// The query port owns adapter construction and cancellation. The tick store is read only: this
-/// object never changes active subscriptions or any realtime market state.
+/// The query port owns adapter construction and the subscription coordinator owns live admission.
 pub struct PublicChecks {
     query: Arc<dyn ControlMarketQuery>,
     ticks: Arc<TickStore>,
@@ -48,15 +59,14 @@ impl PublicChecks {
         }
     }
 
-    /// Checks a grouped `(venue, market)` product. Empty subscriptions represent an account-only
-    /// route; those routes still get a capability result while instrument checks are explicit
-    /// skips rather than an accidental request with an empty instrument.
+    /// Checks one product with its existing subscriptions and up to three catalog samples.
     pub(super) async fn check(
         &self,
         checks: &mut Checks,
         venue: Venue,
         market: MarketType,
         subscriptions: Vec<Subscription>,
+        coordinator: &dyn SubscriptionCoordinator,
     ) {
         let route_target = Target {
             venue,
@@ -69,28 +79,21 @@ impl PublicChecks {
             .catalog_samples(checks, route_target, venue, market)
             .await;
 
-        // A configured route can have both a BBO and a trade subscription for the same native
-        // instrument. Probe that instrument once, retaining whether BBO is actually subscribed.
-        let mut instruments = HashMap::<String, (Subscription, bool, bool)>::new();
+        let mut instruments = HashMap::<String, bool>::new();
         for subscription in subscriptions {
             let is_bbo = subscription.channel == MarketChannel::BestBidAsk;
-            instruments
-                .entry(subscription.instrument.clone())
-                .and_modify(|(_, has_bbo, _)| *has_bbo |= is_bbo)
-                .or_insert((subscription, is_bbo, true));
+            *instruments.entry(subscription.instrument).or_default() |= is_bbo;
         }
-        let mut added = 0;
-        for subscription in catalog_subscriptions {
-            if instruments.contains_key(&subscription.instrument) {
-                continue;
-            }
-            instruments.insert(
-                subscription.instrument.clone(),
-                (subscription, false, false),
-            );
-            added += 1;
-            if added == 3 {
-                break;
+        let mut samples = 0;
+        for entry in catalog_subscriptions {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                instruments.entry(entry.instrument)
+            {
+                slot.insert(false);
+                samples += 1;
+                if samples == CATALOG_SAMPLE_LIMIT {
+                    break;
+                }
             }
         }
 
@@ -113,15 +116,31 @@ impl PublicChecks {
             return;
         }
 
-        let mut instruments: Vec<_> = instruments.into_values().collect();
-        instruments.sort_by(|left, right| left.0.instrument.cmp(&right.0.instrument));
-        for (subscription, has_bbo, subscribed) in instruments {
-            let target = Target {
-                instrument: Some(subscription.instrument.as_str()),
-                ..route_target
-            };
-            self.check_instrument(checks, target, &subscription, has_bbo, subscribed)
-                .await;
+        let mut instruments: Vec<_> = instruments.into_iter().collect();
+        instruments.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        for batch in instruments.chunks(CATALOG_SAMPLE_LIMIT) {
+            if checks.shutdown.is_cancelled() {
+                break;
+            }
+            let realtime =
+                Self::check_realtime(&self.ticks, checks, route_target, batch, coordinator).await;
+            for ((instrument, _), funding) in batch.iter().zip(realtime) {
+                if checks.shutdown.is_cancelled() {
+                    break;
+                }
+                let target = Target {
+                    instrument: Some(instrument),
+                    ..route_target
+                };
+                let subscription = Subscription {
+                    venue,
+                    market_type: market,
+                    instrument: instrument.clone(),
+                    channel: MarketChannel::BestBidAsk,
+                };
+                self.check_instrument(checks, target, &subscription, funding)
+                    .await;
+            }
         }
     }
 
@@ -148,8 +167,9 @@ impl PublicChecks {
         target: Target<'_>,
         venue: Venue,
         market: MarketType,
-    ) -> Vec<Subscription> {
+    ) -> Vec<PairCatalogEntry> {
         let mut entries = Vec::new();
+        let mut stats = HashMap::new();
         let mut has_scope = false;
         for adapter in self
             .catalogs
@@ -188,7 +208,25 @@ impl PublicChecks {
                         }
                     })
                     .await;
-                if let Some(found) = found_entries {
+                if let Some(found) = found_entries.filter(|entries| !entries.is_empty()) {
+                    let instruments: Vec<_> =
+                        found.iter().map(|entry| entry.instrument.clone()).collect();
+                    checks
+                        .probe(target, "catalog_liquidity", async {
+                            match adapter.fetch_liquidity_stats(scope, &instruments).await {
+                                Ok(rows) if rows.is_empty() => {
+                                    Outcome::Skip("Catalog liquidity summaries are unavailable")
+                                }
+                                Ok(rows) => {
+                                    stats.extend(
+                                        rows.into_iter().map(|row| (row.instrument.clone(), row)),
+                                    );
+                                    Outcome::Pass
+                                }
+                                Err(error) => catalog_error(&error),
+                            }
+                        })
+                        .await;
                     entries.extend(found);
                 }
             }
@@ -201,15 +239,86 @@ impl PublicChecks {
             );
         }
 
-        entries.sort_by(|left, right| left.instrument.cmp(&right.instrument));
+        rank_samples(&mut entries, &stats);
         entries.dedup_by(|left, right| left.instrument == right.instrument);
         entries
-            .into_iter()
-            .map(|entry| Subscription {
-                venue,
-                market_type: market,
-                instrument: entry.instrument,
-                channel: MarketChannel::BestBidAsk,
+    }
+
+    async fn check_realtime(
+        ticks: &TickStore,
+        checks: &mut Checks,
+        route: Target<'_>,
+        batch: &[(String, bool)],
+        coordinator: &dyn SubscriptionCoordinator,
+    ) -> Vec<Option<Decimal>> {
+        let lease_entries: Vec<_> = batch
+            .iter()
+            .filter(|(_, has_bbo)| !has_bbo)
+            .map(|(instrument, _)| {
+                PairCatalogEntry::unclassified(route.venue, route.market, instrument)
+            })
+            .collect();
+        let started = Instant::now();
+        let expires = started + MARKET_LEASE_TTL;
+        let lease_id = next_market_lease_id();
+        // Registry commits must finish even if shutdown or the observation deadline arrives.
+        let leased = !lease_entries.is_empty()
+            && coordinator
+                .replace_bbo_lease(lease_id, &lease_entries)
+                .await
+                .is_ok();
+        let funding_supported = supports_funding(route.market);
+        let mut readings: Vec<_> = batch
+            .iter()
+            .map(|(_, owns_bbo)| {
+                if *owns_bbo || leased {
+                    RealtimeReading::pending(funding_supported)
+                } else {
+                    RealtimeReading::unavailable(funding_supported)
+                }
+            })
+            .collect();
+
+        let deadline = expires.min(Instant::now() + REALTIME_WAIT);
+        loop {
+            for ((instrument, _), reading) in batch.iter().zip(&mut readings) {
+                if !reading.ready() {
+                    let pair = market_pair_id(route.venue, route.market, instrument);
+                    let snapshot = ticks.market_snapshot(pair).await;
+                    reading.observe(snapshot.as_ref(), unix_timestamp_ns().unwrap_or_default());
+                }
+            }
+            if readings.iter().all(RealtimeReading::ready) {
+                break;
+            }
+            tokio::select! {
+                () = checks.shutdown.cancelled() => break,
+                () = tokio::time::sleep_until(deadline) => break,
+                () = tokio::time::sleep(REALTIME_POLL) => {}
+            }
+        }
+        let elapsed = started.elapsed();
+        if leased
+            && let Err(error) = release_market_lease(coordinator, lease_id, &checks.shutdown).await
+        {
+            tracing::warn!(lease_id, %error, "self-check market lease release failed");
+        }
+
+        batch
+            .iter()
+            .zip(readings)
+            .map(|((instrument, _), reading)| {
+                let target = Target {
+                    instrument: Some(instrument),
+                    ..route
+                };
+                checks.record(target, "ws_bbo", reading.bbo, elapsed);
+                let (outcome, rate) = match reading.funding {
+                    Ok(rate) => (Outcome::Pass, Some(rate)),
+                    Err(outcome) => (outcome, None),
+                };
+                checks.record(target, "funding_realtime", outcome, elapsed);
+                rate
             })
             .collect()
     }
@@ -219,8 +328,7 @@ impl PublicChecks {
         checks: &mut Checks,
         target: Target<'_>,
         subscription: &Subscription,
-        has_bbo: bool,
-        subscribed: bool,
+        realtime: Option<Decimal>,
     ) {
         checks
             .probe(target, CATALOG_SPECS, async {
@@ -237,56 +345,6 @@ impl PublicChecks {
             Outcome::Skip("No one-shot REST BBO port"),
         );
 
-        let pair_id = market_pair_id(target.venue, target.market, &subscription.instrument);
-        let bbo = if has_bbo {
-            let snapshot = self.ticks.market_snapshot(pair_id).await;
-            bbo_outcome(snapshot.as_ref(), unix_timestamp_ns().unwrap_or_default())
-        } else if subscribed {
-            Outcome::Skip("Best bid/ask channel is not subscribed")
-        } else {
-            Outcome::Skip("Instrument is not subscribed")
-        };
-        checks.push(target, "ws_bbo", bbo);
-
-        let realtime = if !supports_funding(subscription.market_type) {
-            checks.push(
-                target,
-                "funding_realtime",
-                Outcome::Skip("Product has no funding rate"),
-            );
-            None
-        } else if subscribed {
-            let funding = self.ticks.latest(pair_id, TickType::FundingRateNext).await;
-            let now_ns = unix_timestamp_ns().unwrap_or_default();
-            match funding
-                .map(|quote| fresh_funding_rate(quote, now_ns))
-                .transpose()
-            {
-                Ok(Some(rate)) => {
-                    checks.push(target, "funding_realtime", Outcome::Pass);
-                    Some(rate)
-                }
-                Ok(None) => {
-                    checks.push(
-                        target,
-                        "funding_realtime",
-                        Outcome::failure("missing", "Realtime funding quote is unavailable"),
-                    );
-                    None
-                }
-                Err(outcome) => {
-                    checks.push(target, "funding_realtime", outcome);
-                    None
-                }
-            }
-        } else {
-            checks.push(
-                target,
-                "funding_realtime",
-                Outcome::Skip("Instrument is not subscribed"),
-            );
-            None
-        };
         self.check_funding_history(checks, target, subscription, realtime)
             .await;
         self.check_candle(
@@ -382,6 +440,76 @@ impl PublicChecks {
                 }
             })
             .await;
+    }
+}
+
+/// Missing summaries fall back to a deterministic spread across native symbols.
+fn rank_samples(entries: &mut [PairCatalogEntry], stats: &HashMap<String, MarketStats>) {
+    entries.sort_by_cached_key(|entry| {
+        let mut hash = DefaultHasher::new();
+        entry.instrument.hash(&mut hash);
+        let liquidity = stats.get(&entry.instrument).map_or((None, None), |row| {
+            (
+                row.quote_volume_24h.filter(|value| *value > Decimal::ZERO),
+                row.open_interest_value
+                    .filter(|value| *value > Decimal::ZERO),
+            )
+        });
+        (Reverse(liquidity), hash.finish(), entry.instrument.clone())
+    });
+}
+
+struct RealtimeReading {
+    bbo: Outcome,
+    funding: Result<Decimal, Outcome>,
+    funding_supported: bool,
+    admitted: bool,
+}
+
+impl RealtimeReading {
+    fn pending(funding_supported: bool) -> Self {
+        Self {
+            bbo: Outcome::failure("missing", "Realtime BBO is unavailable"),
+            funding: Err(if funding_supported {
+                Outcome::failure("missing", "Realtime funding quote is unavailable")
+            } else {
+                Outcome::Skip("Product has no funding rate")
+            }),
+            funding_supported,
+            admitted: true,
+        }
+    }
+
+    fn unavailable(funding_supported: bool) -> Self {
+        let mut reading = Self::pending(funding_supported);
+        reading.bbo = Outcome::failure(
+            "subscription_unavailable",
+            "BBO lease could not be acquired",
+        );
+        if funding_supported {
+            reading.funding = Err(Outcome::Skip("BBO lease could not be acquired"));
+        }
+        reading.admitted = false;
+        reading
+    }
+
+    fn ready(&self) -> bool {
+        !self.admitted
+            || (matches!(self.bbo, Outcome::Pass)
+                && (!self.funding_supported || self.funding.is_ok()))
+    }
+
+    fn observe(&mut self, snapshot: Option<&MarketSnapshot>, now_ns: i64) {
+        if !matches!(self.bbo, Outcome::Pass) {
+            self.bbo = bbo_outcome(snapshot, now_ns);
+        }
+        if self.funding_supported
+            && self.funding.is_err()
+            && let Some(quote) =
+                snapshot.and_then(|snapshot| snapshot.latest(TickType::FundingRateNext))
+        {
+            self.funding = fresh_funding_rate(quote, now_ns);
+        }
     }
 }
 
@@ -519,6 +647,148 @@ const fn supports_funding(market: MarketType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arb_domain::self_check::Status::{Fail, Pass};
+
+    #[test]
+    fn ranks_by_quote_turnover_then_open_interest() {
+        let mut entries = ["A", "B", "C", "D"]
+            .map(|symbol| PairCatalogEntry::unclassified(Venue::Okx, MarketType::Swap, symbol));
+        let stats = [("B", 1, 999), ("C", 20, 3), ("D", 20, 4)]
+            .into_iter()
+            .map(|(symbol, volume, oi)| {
+                let stats = MarketStats {
+                    instrument: symbol.into(),
+                    quote_volume_24h: Some(Decimal::from(volume)),
+                    open_interest_value: Some(Decimal::from(oi)),
+                    ..MarketStats::default()
+                };
+                (symbol.into(), stats)
+            })
+            .collect();
+        rank_samples(&mut entries, &stats);
+        assert_eq!(
+            entries.each_ref().map(|entry| entry.instrument.as_str()),
+            ["D", "C", "B", "A"]
+        );
+    }
+
+    struct TestPipeline(Arc<TickStore>);
+
+    #[async_trait::async_trait]
+    impl arb_ports::MarketPipelineControl for TestPipeline {
+        fn supports(&self, route: arb_ports::MarketRoute) -> bool {
+            route == (Venue::Okx, MarketType::Swap)
+        }
+
+        async fn reconcile(
+            &self,
+            route: arb_ports::MarketRoute,
+            desired: std::collections::HashSet<Subscription>,
+        ) -> anyhow::Result<()> {
+            if desired.iter().any(|sub| sub.instrument == "LIQUID") {
+                let pair = market_pair_id(route.0, route.1, "LIQUID");
+                let timestamp = unix_timestamp_ns()?;
+                let frame = arb_domain::MarketFrame::new(
+                    pair,
+                    None,
+                    timestamp,
+                    0,
+                    [
+                        (TickType::BidPrice, Decimal::ONE),
+                        (TickType::AskPrice, Decimal::from(2)),
+                        (TickType::BidSize, Decimal::ONE),
+                        (TickType::AskSize, Decimal::ONE),
+                    ],
+                )
+                .unwrap();
+                assert!(self.0.apply(frame).await.is_some());
+                let funding = arb_domain::MarketFrame::new(
+                    pair,
+                    None,
+                    timestamp,
+                    0,
+                    [(TickType::FundingRateNext, Decimal::new(1, 4))],
+                )
+                .unwrap();
+                assert!(self.0.apply(funding).await.is_some());
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn probes_leased_frames_and_preserves_other_owners_after_timeout() {
+        let ticks = Arc::new(TickStore::new());
+        let route = (Venue::Okx, MarketType::Swap);
+        let registry = crate::SubscriptionRegistry::new(
+            [route],
+            Arc::new(TestPipeline(ticks.clone())),
+            ticks.clone(),
+            Arc::default(),
+            Arc::default(),
+        )
+        .unwrap();
+        let watched = PairCatalogEntry::unclassified(route.0, route.1, "WATCHED");
+        registry.ensure_bbo(&watched).await.unwrap();
+        let target = Target {
+            venue: route.0,
+            market: route.1,
+            category: Category::Public,
+            instrument: None,
+            account: None,
+        };
+        let mut checks = Checks::default();
+        let start = Instant::now();
+        let rates = PublicChecks::check_realtime(
+            &ticks,
+            &mut checks,
+            target,
+            &[("LIQUID".into(), false), ("QUIET".into(), false)],
+            &registry,
+        )
+        .await;
+        assert_eq!(rates, [Some(Decimal::new(1, 4)), None]);
+        assert_eq!(start.elapsed(), REALTIME_WAIT);
+        let statuses: Vec<_> = checks.results.iter().map(|check| check.status).collect();
+        assert_eq!(statuses, [Pass, Pass, Fail, Fail]);
+        let remaining = registry.self_check_subscriptions().await;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].instrument, watched.instrument);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn frees_self_check_lease_when_shutdown_interrupts_observation() {
+        let ticks = Arc::new(TickStore::new());
+        let route = (Venue::Okx, MarketType::Swap);
+        let registry = crate::SubscriptionRegistry::new(
+            [route],
+            Arc::new(TestPipeline(ticks.clone())),
+            ticks.clone(),
+            Arc::default(),
+            Arc::default(),
+        )
+        .unwrap();
+        let target = Target {
+            venue: route.0,
+            market: route.1,
+            category: Category::Public,
+            instrument: None,
+            account: None,
+        };
+        let mut checks = Checks::default();
+        let shutdown = checks.shutdown.clone();
+        let batch = [("QUIET".into(), false)];
+        let probe = PublicChecks::check_realtime(&ticks, &mut checks, target, &batch, &registry);
+        let cancel = async {
+            tokio::time::sleep(REALTIME_POLL).await;
+            assert_eq!(registry.self_check_subscriptions().await.len(), 1);
+            shutdown.cancel();
+        };
+        let start = Instant::now();
+        tokio::join!(probe, cancel);
+        assert_eq!(start.elapsed(), REALTIME_POLL);
+        assert!(registry.self_check_subscriptions().await.is_empty());
+    }
 
     #[test]
     fn funding_unit_comparison_is_inclusive_and_uses_magnitude() {

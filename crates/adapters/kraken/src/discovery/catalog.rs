@@ -107,6 +107,20 @@ impl PairCatalogPort for KrakenPairCatalogAdapter {
         }
     }
 
+    async fn fetch_liquidity_stats(
+        &self,
+        scope: PairCatalogScope,
+        instruments: &[String],
+    ) -> Result<Vec<MarketStats>, PairCatalogError> {
+        if scope.id != "spot" {
+            return self.fetch_market_stats(scope, instruments).await;
+        }
+        self.spot_source
+            .liquidity_stats(&self.client, instruments)
+            .await
+            .map_err(|error| PairCatalogError::Transport(error.to_string()))
+    }
+
     async fn fetch_market_stats(
         &self,
         scope: PairCatalogScope,
@@ -220,6 +234,11 @@ fn parse_futures_catalog(text: &str) -> Result<Vec<PairCatalogEntry>, PairCatalo
     items
         .iter()
         .filter(|item| item["type"] == "flexible_futures" && item["tradeable"] == true)
+        .filter(|item| {
+            item["symbol"]
+                .as_str()
+                .is_none_or(crate::shared::assets::is_supported_future)
+        })
         .map(|item| {
             let base = normalize_asset(required(item, "base")?);
             let quote = normalize_asset(required(item, "quote")?);
@@ -255,7 +274,7 @@ mod tests {
             r#"{"error":[],"result":{"AAPLUSD":{"altname":"AAPLUSD","wsname":"AAPLx/USD","status":"online","aclass_base":"tokenized_asset"}}}"#,
         ).unwrap();
         let futures = parse_futures_catalog(
-            r#"{"instruments":[{"symbol":"PF_XBTUSD","type":"flexible_futures","tradeable":true,"base":"BTC","quote":"USD"}]}"#,
+            r#"{"instruments":[{"symbol":"PF_XBTUSD","type":"flexible_futures","tradeable":true,"base":"BTC","quote":"USD"},{"symbol":"FF_XBTUSD_270326","type":"flexible_futures","tradeable":true,"base":"BTC","quote":"USD"}]}"#,
         )
         .unwrap();
         let crypto = spot
@@ -271,6 +290,8 @@ mod tests {
             tokenized.group,
             PairGroup::equity("AAPL", rust_decimal::Decimal::ONE)
         );
+        assert_eq!(futures.len(), 1);
+        assert_eq!(futures[0].instrument, "PF_XBTUSD");
         assert_eq!(futures[0].market_type, MarketType::Futures);
     }
 }

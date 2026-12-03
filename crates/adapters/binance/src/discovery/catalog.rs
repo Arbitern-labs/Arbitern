@@ -116,6 +116,22 @@ impl PairCatalogPort for BinancePairCatalogAdapter {
         }
     }
 
+    async fn fetch_liquidity_stats(
+        &self,
+        scope: PairCatalogScope,
+        instruments: &[String],
+    ) -> Result<Vec<MarketStats>, PairCatalogError> {
+        self.fetch_market_stats(
+            scope,
+            if scope.id == "usdm_futures" {
+                &[]
+            } else {
+                instruments
+            },
+        )
+        .await
+    }
+
     async fn fetch_market_stats(
         &self,
         scope: PairCatalogScope,

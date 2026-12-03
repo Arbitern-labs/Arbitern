@@ -80,6 +80,7 @@ impl Outcome {
 #[derive(Default)]
 struct Checks {
     results: Vec<Check>,
+    shutdown: CancellationToken,
     next_request: Option<Instant>,
 }
 
@@ -91,13 +92,19 @@ impl Checks {
         future: impl Future<Output = Outcome>,
     ) {
         if let Some(next) = self.next_request {
-            tokio::time::sleep_until(next).await;
+            tokio::select! {
+                () = self.shutdown.cancelled() => return,
+                () = tokio::time::sleep_until(next) => {}
+            }
         }
         let started = Instant::now();
-        self.next_request = Some(started + REQUEST_SPACING);
-        let outcome = tokio::time::timeout(REQUEST_TIMEOUT, future)
-            .await
-            .unwrap_or_else(|_| Outcome::failure("timeout", "Exchange read timed out"));
+        let outcome = tokio::select! {
+            biased;
+            () = self.shutdown.cancelled() => return,
+            result = tokio::time::timeout(REQUEST_TIMEOUT, future) => {
+                result.unwrap_or_else(|_| Outcome::failure("timeout", "Exchange read timed out"))
+            }
+        };
         self.next_request = Some(Instant::now() + REQUEST_SPACING);
         self.record(target, check, outcome, started.elapsed());
     }
@@ -330,11 +337,10 @@ async fn worker(
             }
         };
 
-        let result = tokio::select! {
-            biased;
-            () = shutdown.cancelled() => break,
-            result = execute(&deps, trigger, &baseline) => result,
-        };
+        let result = execute(&deps, trigger, &baseline, &shutdown).await;
+        if shutdown.is_cancelled() {
+            break;
+        }
         if let Ok((run, counts)) = result {
             let mut venues_failed: Vec<_> = run
                 .checks
@@ -368,6 +374,7 @@ async fn execute(
     deps: &Dependencies,
     trigger: Trigger,
     baseline: &[AnomalyCounts],
+    shutdown: &CancellationToken,
 ) -> anyhow::Result<(Run, Vec<AnomalyCounts>)> {
     let id = random_resource_id()?;
     let started_at = OffsetDateTime::now_utc().format(&Rfc3339)?;
@@ -396,10 +403,20 @@ async fn execute(
     }
     let mut routes: Vec<_> = routes.into_iter().collect();
     routes.sort_by_key(|((venue, market), _)| (venue.as_str(), market.as_str()));
-    let mut checks = Checks::default();
+    let mut checks = Checks {
+        shutdown: shutdown.clone(),
+        ..Checks::default()
+    };
     for ((venue, market), subscriptions) in routes {
+        anyhow::ensure!(!shutdown.is_cancelled(), "self-check stopped");
         deps.public
-            .check(&mut checks, venue, market, subscriptions)
+            .check(
+                &mut checks,
+                venue,
+                market,
+                subscriptions,
+                deps.subscriptions.as_ref(),
+            )
             .await;
     }
     let counts: Vec<_> = deps

@@ -124,6 +124,31 @@ impl KrakenSpotSource {
         Ok(aliases)
     }
 
+    // The full public catalog would exceed the URL limit if passed as a pair query.
+    pub(crate) async fn liquidity_stats(
+        &self,
+        client: &Client,
+        instruments: &[String],
+    ) -> Result<Vec<arb_domain::MarketStats>, SourceError> {
+        let aliases = self.aliases(client, false).await?;
+        let regular = Self::tickers(client, None, false).await?;
+        let tokenized = Self::tickers(client, None, true).await?;
+        let received = adapter_polling::unix_timestamp_ns()?;
+        let mut frames = Vec::new();
+        for text in [&regular, &tokenized] {
+            frames.extend(
+                parse_spot_all(text, &aliases.response_key_to_instrument, received)
+                    .map_err(|error| error.into_poll_error(None))?,
+            );
+        }
+        Ok(arb_domain::MarketStats::from_pair_frames(
+            Venue::Kraken,
+            MarketType::Spot,
+            instruments,
+            &frames,
+        ))
+    }
+
     async fn tickers(
         client: &Client,
         pairs: Option<&[String]>,

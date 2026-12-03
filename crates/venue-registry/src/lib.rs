@@ -76,12 +76,38 @@ async fn bounded_history<T>(
     tokio::time::timeout(std::time::Duration::from_secs(30), read)
         .await
         .context("public history timed out")?
-        .map_err(anyhow::Error::from_boxed)
+        .map_err(|error| {
+            let error = match error.downcast::<arb_ports::MinuteCandlesUnsupported>() {
+                Ok(error) => return anyhow::Error::new(*error),
+                Err(error) => error,
+            };
+            match error.downcast::<arb_ports::RateHistoryUnsupported>() {
+                Ok(error) => anyhow::Error::new(*error),
+                Err(error) => anyhow::Error::from_boxed(error),
+            }
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn history_preserves_typed_capability_errors() {
+        let candles = bounded_history(std::future::ready(Err::<(), _>(Box::new(
+            arb_ports::MinuteCandlesUnsupported,
+        ) as _)))
+        .await
+        .unwrap_err();
+        assert!(candles.is::<arb_ports::MinuteCandlesUnsupported>());
+
+        let rates = bounded_history(std::future::ready(Err::<(), _>(Box::new(
+            arb_ports::RateHistoryUnsupported(arb_ports::RateHistoryKind::SettledFunding),
+        ) as _)))
+        .await
+        .unwrap_err();
+        assert!(rates.is::<arb_ports::RateHistoryUnsupported>());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn public_history_timeout_is_bounded() {

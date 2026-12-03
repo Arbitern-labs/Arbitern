@@ -4,7 +4,42 @@
 use anyhow::Result;
 use arb_domain::{MarketFrame, MarketType, PairCatalogEntry, Subscription, Venue};
 use async_trait::async_trait;
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+pub const MARKET_LEASE_TTL: Duration = Duration::from_secs(30);
+pub const MARKET_LEASE_SYMBOL_LIMIT: usize = 64;
+static NEXT_MARKET_LEASE: AtomicU64 = AtomicU64::new(1);
+
+/// Allocates an owner ID shared by Core streams and internal market probes.
+#[must_use]
+pub fn next_market_lease_id() -> u64 {
+    NEXT_MARKET_LEASE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Retries a rolled-back lease release while the market service is running.
+///
+/// # Errors
+/// Returns the last release error if the service is shutting down.
+pub async fn release_market_lease(
+    subscriptions: &dyn SubscriptionCoordinator,
+    id: u64,
+    shutdown: &CancellationToken,
+) -> Result<()> {
+    loop {
+        let Err(error) = subscriptions.release_bbo_lease(id).await else {
+            return Ok(());
+        };
+        tokio::select! {
+            () = shutdown.cancelled() => return Err(error),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
+}
 
 pub type MarketRoute = (Venue, MarketType);
 
