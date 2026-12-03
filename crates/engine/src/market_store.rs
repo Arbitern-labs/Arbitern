@@ -114,9 +114,7 @@ impl MarketStore {
         if !state.active.contains(key.pair()) {
             return;
         }
-        if let ReferenceData::Instrument(metadata) = &event
-            && matches!(metadata.venue, Venue::Binance | Venue::Okx)
-        {
+        if let ReferenceData::Instrument(metadata) = &event {
             self.anomalies.clear_matching(|anomaly| {
                 anomaly.venue == metadata.venue
                     && anomaly.market == metadata.market_type
@@ -269,25 +267,41 @@ mod tests {
 
     #[tokio::test]
     async fn bad_reference_row_halts_and_preserves_rules_until_valid_data_returns() {
+        for (venue, market, symbol) in [
+            (Venue::Okx, MarketType::Swap, "BTC-USDT-SWAP"),
+            (Venue::Bybit, MarketType::Futures, "BTCUSDT"),
+        ] {
+            assert_metadata_recovery(venue, market, symbol).await;
+        }
+    }
+
+    async fn assert_metadata_recovery(venue: Venue, market: MarketType, symbol: &str) {
+        use crate::core_events::{EventDispatcher, Judgement};
+        use tokio_util::sync::CancellationToken;
+
+        let shutdown = CancellationToken::new();
+        let (dispatcher, publisher, stream) = EventDispatcher::start(shutdown.clone()).unwrap();
+        let mut events = stream.subscribe(None).unwrap();
         let store = MarketStore::new();
-        let pair = arb_domain::market_pair(Venue::Okx, MarketType::Swap, "BTC-USDT-SWAP");
+        store.anomalies().install_event_publisher(publisher);
+        let pair = arb_domain::market_pair(venue, market, symbol);
         store.reset(HashSet::from([pair.clone()])).await;
         let ReferenceData::Instrument(mut metadata) = instrument(&pair) else {
             unreachable!()
         };
-        metadata.venue = Venue::Okx;
-        metadata.market_type = MarketType::Swap;
-        metadata.instrument = "BTC-USDT-SWAP".into();
+        metadata.venue = venue;
+        metadata.market_type = market;
+        metadata.instrument = symbol.into();
         metadata.quantity_step = Some(Decimal::new(1, 3));
         store
             .apply(ReferenceData::Instrument(metadata.clone()))
             .await;
         store
             .reject_instrument_metadata(
-                Venue::Okx,
-                MarketType::Swap,
-                &metadata.instrument,
-                DataParseError::missing("ctVal"),
+                venue,
+                market,
+                symbol,
+                DataParseError::missing("contract_size"),
             )
             .await;
         let halted = store.instrument(&pair).await.unwrap();
@@ -300,6 +314,21 @@ mod tests {
             store.instrument(&pair).await.unwrap().trading_status,
             InstrumentTradingStatus::Trading
         );
+        for expected in [false, true] {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(1), events.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                event.judgement,
+                Judgement::DataAnomaly { ref anomaly, cleared } if cleared == expected
+                    && anomaly.venue == venue && anomaly.market == market
+                    && anomaly.symbol.as_deref() == Some(symbol)
+            ));
+        }
+        shutdown.cancel();
+        dispatcher.join().await;
     }
 
     fn rate_series(

@@ -99,7 +99,7 @@ pub(crate) fn execution_failure(
         OrderExecutionError::UnsupportedMarket { .. } => "unsupported_market",
         OrderExecutionError::Authentication(_) => "authentication",
         OrderExecutionError::Transport(_) => "transport",
-        OrderExecutionError::Protocol(_) => "protocol",
+        OrderExecutionError::Protocol(_) | OrderExecutionError::DataParse(_) => "protocol",
         OrderExecutionError::InsufficientFunds { .. } => "insufficient_funds",
         OrderExecutionError::Rejected { .. } => "rejected",
         OrderExecutionError::OrderNotFound { .. } => "order_not_found",

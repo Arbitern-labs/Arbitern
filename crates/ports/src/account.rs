@@ -183,6 +183,7 @@ impl From<OrderExecutionError> for AccountDataError {
     fn from(error: OrderExecutionError) -> Self {
         match error {
             OrderExecutionError::Authentication(message) => Self::Authentication(message),
+            OrderExecutionError::DataParse(error) => error.into(),
             OrderExecutionError::Transport(message) | OrderExecutionError::Protocol(message) => {
                 Self::Transport(message)
             }

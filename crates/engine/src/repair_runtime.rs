@@ -1504,6 +1504,7 @@ mod tests {
         instrument_execution_block: AtomicBool,
         prepare_calls: AtomicU64,
         fill_on_query: bool,
+        malformed_query: AtomicBool,
         allow_cancel: bool,
         terminal_on_cancel: bool,
         cancellations: Mutex<Vec<arb_domain::OrderLocator>>,
@@ -1569,6 +1570,11 @@ mod tests {
             locator: &arb_domain::OrderLocator,
         ) -> Result<arb_domain::OrderState, OrderExecutionError> {
             self.queries.lock().await.push(locator.clone());
+            if self.malformed_query.load(Ordering::SeqCst) {
+                return Err(OrderExecutionError::DataParse(
+                    arb_domain::data_anomaly::DataParseError::missing("filled_quantity"),
+                ));
+            }
             if self.not_found_on_query {
                 return Err(OrderExecutionError::order_not_found(
                     "-2013",
@@ -3084,6 +3090,104 @@ mod tests {
         assert_eq!(port.queries.lock().await.len(), 1);
         assert_eq!(port.queries.lock().await[0].client_order_id, original);
         assert_eq!(port.submissions.lock().await.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn malformed_original_order_preserves_identity_and_degrades_opening() {
+        let mut record = repair_record("malformed-recovery");
+        let short = &mut record.state.hedging.short;
+        short.venue = Venue::Bybit;
+        short.market_type = MarketType::Futures;
+        let short = &record.state.hedging.short;
+        let account = leg_account(short);
+        let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
+        let snapshot = Arc::new(VerificationSnapshot {
+            fail: AtomicBool::new(false),
+            balances: vec![],
+            positions: vec![],
+        });
+        install_manual_close_verification_ports(&coordinator, &record, snapshot.clone()).await;
+        let supervisor = coordinator
+            .execution
+            .resolve(&account, short.market_type)
+            .await
+            .unwrap()
+            .supervisor
+            .unwrap();
+        let mut status = supervisor.subscribe_status();
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn({
+            let supervisor = supervisor.clone();
+            let shutdown = shutdown.clone();
+            async move { supervisor.run(shutdown).await }
+        });
+        status
+            .wait_for(|status| status.snapshot_revision > 0)
+            .await
+            .unwrap();
+
+        let port = Arc::new(PendingPort {
+            malformed_query: AtomicBool::new(true),
+            fill_on_query: true,
+            ..PendingPort::default()
+        });
+        install_pending_port(&coordinator, short, port.clone()).await;
+        let ports = coordinator
+            .execution
+            .resolve(&account, short.market_type)
+            .await
+            .unwrap()
+            .attach_supervisor(supervisor.clone(), status.clone(), Duration::from_secs(60));
+        coordinator
+            .execution
+            .register(account.clone(), short.market_type, ports.clone())
+            .await;
+        let now = unix_timestamp_ns().unwrap();
+        assert!(ports.allows_opening(now, &short.instrument));
+        initial_card_pair(&coordinator, &record).await;
+        let original = port.submissions.lock().await[0].client_order_id.clone();
+        coordinator
+            .runtime_hedgings
+            .remove(&record.state.hedging.id)
+            .await;
+
+        snapshot.fail.store(true, Ordering::SeqCst);
+        tokio::time::advance(CARD_ORDER_CHECK_DELAY).await;
+        coordinator.scan_once().await.unwrap();
+        assert!(!ports.allows_opening(now, &short.instrument));
+        assert!(ports.has_initial_positions(&short.instrument));
+        let pending = coordinator
+            .accounts
+            .pending_orders(&account, short.market_type, &short.instrument)
+            .await;
+        assert!(!pending[0].resolved);
+        assert_eq!(pending[0].locator.client_order_id, original);
+
+        port.malformed_query.store(false, Ordering::SeqCst);
+        tokio::time::advance(CARD_ORDER_CHECK_DELAY).await;
+        coordinator.scan_once().await.unwrap();
+        assert!(!ports.allows_opening(now, &short.instrument));
+        let pending = coordinator
+            .accounts
+            .pending_orders(&account, short.market_type, &short.instrument)
+            .await;
+        assert!(pending[0].resolved);
+        let queries = port.queries.lock().await;
+        assert_eq!(queries.len(), 2);
+        assert_eq!(queries[0], queries[1]);
+        assert_eq!(queries[0].client_order_id, original);
+        drop(queries);
+        assert_eq!(port.submissions.lock().await.len(), 1);
+
+        snapshot.fail.store(false, Ordering::SeqCst);
+        supervisor.request_reconcile();
+        status
+            .wait_for(|status| status.data_anomaly_since.is_none())
+            .await
+            .unwrap();
+        assert!(ports.allows_opening(unix_timestamp_ns().unwrap(), &short.instrument));
+        shutdown.cancel();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]

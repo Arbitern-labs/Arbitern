@@ -24,7 +24,7 @@ pub async fn consume_ticks(
     consume_ticks_inner(receiver, ingestor, routes, shutdown, None).await;
 }
 
-/// Checks live pilot frames before applying native or derived updates to the tick store.
+/// Checks live frames before applying native or derived updates to the tick store.
 pub async fn consume_validated_ticks(
     receiver: mpsc::Receiver<MarketFrame>,
     ingestor: Arc<MarketIngestor>,
@@ -182,6 +182,58 @@ mod tests {
             [(TickType::LastPrice, Decimal::from(price))],
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn non_pilot_frames_are_validated_before_native_or_derived_ingest() {
+        let venue = Venue::Bybit;
+        let market = MarketType::Futures;
+        let symbol = "BTCUSDT";
+        let pair = market_pair_id(venue, market, symbol);
+        let markets = Arc::new(MarketStore::new());
+        markets
+            .reset(HashSet::from([arb_domain::market_pair(
+                venue, market, symbol,
+            )]))
+            .await;
+        let store = Arc::new(TickStore::new());
+        store.reset(HashSet::from([pair])).await;
+        let changes = Arc::new(MarketChangeHub::new());
+        changes.reset(HashSet::from([pair])).await;
+        let mut published = changes.subscribe_frames(pair).await.unwrap();
+        let ingestor = Arc::new(MarketIngestor::new(store.clone(), changes));
+        let (sender, receiver) = mpsc::channel(1);
+        let task = tokio::spawn(consume_validated_ticks(
+            receiver,
+            ingestor,
+            Arc::new(TestRouter),
+            CancellationToken::new(),
+            markets.clone(),
+            venue,
+            market,
+        ));
+
+        sender.send(frame(pair, 0)).await.unwrap();
+        let tracker = markets.anomalies();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while !tracker.has_dropped() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(store.latest(pair, TickType::LastPrice).await.is_none());
+        assert!(published.try_recv().is_err());
+
+        sender.send(frame(pair, 1)).await.unwrap();
+        drop(sender);
+        task.await.unwrap();
+        assert!(!tracker.has_dropped());
+        assert_eq!(tracker.counts()[0].counts.dropped, 1);
+        for price in 1..=3 {
+            assert_eq!(published.try_recv().unwrap().frame(), frame(pair, price));
+        }
+        assert!(published.try_recv().is_err());
     }
 
     #[tokio::test]
