@@ -6,7 +6,7 @@
 
 use arb_domain::{
     LeverageLimits, OrderAcknowledgement, OrderLocator, OrderSide, OrderState, PositionSide,
-    PrepareOrder, SubmitOrder, Venue,
+    PrepareOrder, SubmitOrder, Venue, data_anomaly::DataParseError,
 };
 use async_trait::async_trait;
 use std::borrow::Cow;
@@ -54,6 +54,8 @@ pub trait OrderPreparationPort: Send + Sync {
 }
 
 /// Recovery port required for safe handling of timeouts and accepted-but-unconfirmed orders.
+/// Return a typed parse error when required response data is invalid. Such an error leaves
+/// the original order unconfirmed and degrades opening health for the bound account product.
 #[async_trait]
 pub trait OrderRecoveryPort: Send + Sync {
     /// Enumerates every live order for this bound account product, including orders created
@@ -115,6 +117,10 @@ pub enum OrderExecutionError {
     Transport(String),
     #[error("order protocol response is invalid: {0}")]
     Protocol(String),
+    /// Required recovery response data was invalid. Submit responses with an unknown
+    /// outcome continue to use `Indeterminate`.
+    #[error(transparent)]
+    DataParse(DataParseError),
     /// A documented balance/margin rejection: no order was accepted. Only a submit response
     /// establishes a zero-fill outcome; the same error from query/cancel does not settle an order.
     #[error("insufficient funds (code {code}): {message}")]
@@ -185,7 +191,7 @@ impl OrderExecutionError {
                 client_order_id,
                 detail: tag(detail),
             },
-            unsupported @ Self::UnsupportedMarket { .. } => unsupported,
+            typed @ (Self::UnsupportedMarket { .. } | Self::DataParse(_)) => typed,
         }
     }
 

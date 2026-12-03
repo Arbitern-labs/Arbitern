@@ -9,7 +9,7 @@ use crate::architecture_contract::{PIPELINES, PipelineSpec};
 use adapter_gate::CrossExRouteTable;
 use anyhow::{Context, Result};
 use arb_domain::{InstrumentMetadata, KlinePoint, Subscription, Venue};
-use arb_engine_core::{MarketIngestor, MarketStore, consume_ticks, consume_validated_ticks};
+use arb_engine_core::{MarketIngestor, MarketStore, consume_validated_ticks};
 use arb_ports::{
     AdapterCommand, AdapterStatus, MarketDataAdapter, MarketPipelineControl, MarketRoute as Route,
 };
@@ -275,27 +275,15 @@ async fn start_pipeline(
         Arc::clone(&market_store) as Arc<dyn arb_ports::MarketStoreWriter>,
         shutdown.clone(),
     ));
-    let consumer_task = if matches!(
+    let consumer_task = tokio::spawn(consume_validated_ticks(
+        receiver,
+        market_ingestor,
+        cross_ex_routes,
+        shutdown.clone(),
+        market_store,
         spec.venue,
-        arb_domain::Venue::Binance | arb_domain::Venue::Okx
-    ) {
-        tokio::spawn(consume_validated_ticks(
-            receiver,
-            market_ingestor,
-            cross_ex_routes,
-            shutdown.clone(),
-            market_store,
-            spec.venue,
-            spec.market_type,
-        ))
-    } else {
-        tokio::spawn(consume_ticks(
-            receiver,
-            market_ingestor,
-            cross_ex_routes,
-            shutdown.clone(),
-        ))
-    };
+        spec.market_type,
+    ));
 
     Ok(RunningPipeline {
         spec,

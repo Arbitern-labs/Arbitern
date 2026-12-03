@@ -215,7 +215,7 @@ fn safe_error(error: &OrderExecutionError) -> Value {
         }
         OrderExecutionError::Authentication(_) => "credentials_or_account_discovery",
         OrderExecutionError::Transport(_) => "transport",
-        OrderExecutionError::Protocol(_) => "protocol",
+        OrderExecutionError::Protocol(_) | OrderExecutionError::DataParse(_) => "protocol",
         OrderExecutionError::InsufficientFunds { .. } => "insufficient_funds",
         OrderExecutionError::OrderNotFound { .. } => "order_not_found",
         OrderExecutionError::Rejected { status, code, .. } => {

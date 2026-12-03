@@ -8,7 +8,8 @@ use crate::{
     anomaly_tracker::{AnomalyAction, AnomalyTracker, DataAnomaly},
 };
 use arb_domain::{
-    AccountEvent, AccountScope, AccountSnapshotRequest, MarketType, data_anomaly::DataErrorKind,
+    AccountEvent, AccountScope, AccountSnapshotRequest, MarketType,
+    data_anomaly::{DataErrorKind, DataParseError},
 };
 use arb_ports::{AccountDataError, AccountEventSink, AccountEventStreamPort, AccountSnapshotPort};
 use async_trait::async_trait;
@@ -59,7 +60,7 @@ pub enum AccountSupervisorError {
 /// reconnect. It does not know about opportunities, hedges, targets or order submission.
 pub struct AccountSupervisor {
     anomalies: Option<(MarketType, Arc<AnomalyTracker>)>,
-    manual_anomalies: Mutex<Vec<(DataErrorKind, String)>>,
+    deferred_anomalies: Mutex<Vec<(DataErrorKind, String)>>,
     request: AccountSnapshotRequest,
     snapshot_port: Arc<dyn AccountSnapshotPort>,
     stream_port: Arc<dyn AccountEventStreamPort>,
@@ -95,7 +96,7 @@ impl AccountSupervisor {
         Self {
             request,
             anomalies: None,
-            manual_anomalies: Mutex::default(),
+            deferred_anomalies: Mutex::default(),
             snapshot_port,
             stream_port,
             mirror,
@@ -138,6 +139,20 @@ impl AccountSupervisor {
         self.reconcile_requested.notify_one();
     }
 
+    /// Degrade opening admission immediately and let the background snapshot task publish
+    /// the anomaly. Recovery can run while a combo lock is held.
+    pub(crate) async fn note_recovery_anomaly(&self, error: DataParseError) {
+        {
+            let mut pending = self.deferred_anomalies.lock().await;
+            self.update_status(|status| {
+                pending.push((error.kind, error.field.into()));
+                status.data_anomaly_since = Some(Instant::now());
+            })
+            .await;
+        }
+        self.request_reconcile();
+    }
+
     /// Explicit liquidation awaits a fresh REST fact after checking/cancelling live orders.
     ///
     /// # Errors
@@ -153,7 +168,7 @@ impl AccountSupervisor {
     async fn reconcile_snapshot(&self, background: bool) -> Result<(), AccountDataError> {
         let started = if background {
             let (started, deferred) = {
-                let mut pending = self.manual_anomalies.lock().await;
+                let mut pending = self.deferred_anomalies.lock().await;
                 (Instant::now(), std::mem::take(&mut *pending))
             };
             for (kind, field) in deferred {
@@ -307,7 +322,7 @@ impl AccountSupervisor {
         // diagnostics and clears this gate, even when a manual verification obtains valid data.
         let anomaly = error.data_anomaly();
         let mut pending = if !background && anomaly.is_some() {
-            Some(self.manual_anomalies.lock().await)
+            Some(self.deferred_anomalies.lock().await)
         } else {
             None
         };
@@ -563,8 +578,6 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_stream_requires_a_snapshot_started_after_the_anomaly() {
-        use arb_domain::data_anomaly::DataParseError;
-
         let account = AccountScope {
             venue: Venue::Okx,
             account_id: "main".into(),
@@ -592,6 +605,62 @@ mod tests {
         assert!(status.borrow().data_anomaly_since.is_some());
         supervisor.reconcile_snapshot(true).await.unwrap();
         assert!(status.borrow().data_anomaly_since.is_none());
+    }
+
+    #[tokio::test]
+    async fn recovery_anomaly_is_published_and_cleared_only_by_background_reconcile() {
+        use crate::core_events::{EventDispatcher, Judgement};
+
+        let shutdown = CancellationToken::new();
+        let (dispatcher, publisher, stream) = EventDispatcher::start(shutdown.clone()).unwrap();
+        let mut events = stream.subscribe(None).unwrap();
+        let tracker = Arc::new(AnomalyTracker::default());
+        tracker.install_event_publisher(publisher);
+        let account = AccountScope {
+            venue: Venue::Bybit,
+            account_id: "main".into(),
+        };
+        let (facts, _receiver) = mpsc::channel(4);
+        let mut supervisor = AccountSupervisor::new(
+            AccountSnapshotRequest {
+                account,
+                instruments: Vec::new(),
+            },
+            Arc::new(SnapshotStub),
+            Arc::new(StreamStub),
+            Arc::new(AccountMirror::new(facts)),
+            Duration::from_secs(30),
+        );
+        supervisor.track_anomalies(MarketType::Futures, tracker.clone());
+
+        let started = Instant::now();
+        let status = supervisor.subscribe_status();
+        supervisor
+            .note_recovery_anomaly(DataParseError::missing("filled_quantity"))
+            .await;
+        supervisor.record_snapshot_success(Some(started)).await;
+        supervisor.reconcile_now().await.unwrap();
+        assert!(status.borrow().data_anomaly_since.is_some());
+        assert!(tracker.counts().is_empty());
+
+        supervisor.reconcile_snapshot(true).await.unwrap();
+        assert!(status.borrow().data_anomaly_since.is_none());
+        assert_eq!(tracker.counts()[0].counts.degraded, 1);
+        for expected in [false, true] {
+            let event = tokio::time::timeout(Duration::from_secs(1), events.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                event.judgement,
+                Judgement::DataAnomaly { ref anomaly, cleared } if cleared == expected
+                    && anomaly.venue == Venue::Bybit && anomaly.market == MarketType::Futures
+                    && anomaly.field == "filled_quantity" && anomaly.kind == DataErrorKind::Missing
+            ));
+        }
+        shutdown.cancel();
+        dispatcher.join().await;
     }
 
     #[tokio::test]

@@ -6,7 +6,8 @@
 use crate::latency_metrics::{Counter, Metric, count, record_duration};
 use crate::{AccountRuntimeStatus, AccountSupervisor};
 use arb_domain::{
-    AccountScope, AccountWalletProfile, MarketType, OrderAcknowledgement, SubmitOrder, Venue,
+    AccountScope, AccountWalletProfile, MarketType, OrderAcknowledgement, OrderLocator, OrderState,
+    SubmitOrder, Venue,
 };
 use arb_ports::{
     ExecutionHistoryPort, ExecutionHistoryResolverPort, OrderExecutionError, OrderExecutionPort,
@@ -147,6 +148,12 @@ impl AccountExecutionPorts {
         snapshot_interval: Duration,
     ) -> Self {
         self.supervisor = Some(Arc::clone(&supervisor));
+        if let Some(inner) = self.recovery.take() {
+            self.recovery = Some(Arc::new(ObserveOrderRecovery {
+                inner,
+                supervisor: Arc::clone(&supervisor),
+            }));
+        }
         self.execution = Arc::new(ReconcileAfterOrderFailure {
             inner: Arc::clone(&self.execution),
             supervisor,
@@ -240,9 +247,11 @@ impl OrderExecutionPort for MeasuredOrderExecution {
                 );
                 return result;
             }
-            Err(OrderExecutionError::Transport(_) | OrderExecutionError::Protocol(_)) => {
-                OrderLatencyStatus::Failed
-            }
+            Err(
+                OrderExecutionError::Transport(_)
+                | OrderExecutionError::Protocol(_)
+                | OrderExecutionError::DataParse(_),
+            ) => OrderLatencyStatus::Failed,
         };
         let metric = match status {
             OrderLatencyStatus::Acknowledged => Metric::AckSuccess,
@@ -265,6 +274,62 @@ impl OrderExecutionPort for MeasuredOrderExecution {
             });
         }
         result
+    }
+}
+
+struct ObserveOrderRecovery {
+    inner: Arc<dyn OrderRecoveryPort>,
+    supervisor: Arc<AccountSupervisor>,
+}
+
+impl ObserveOrderRecovery {
+    async fn observe<T>(
+        &self,
+        result: Result<T, OrderExecutionError>,
+    ) -> Result<T, OrderExecutionError> {
+        if let Err(OrderExecutionError::DataParse(error)) = &result {
+            self.supervisor.note_recovery_anomaly(*error).await;
+        }
+        result
+    }
+}
+
+#[async_trait]
+impl OrderRecoveryPort for ObserveOrderRecovery {
+    async fn list_open_orders(
+        &self,
+        instruments: &[String],
+    ) -> Result<Vec<OrderLocator>, OrderExecutionError> {
+        self.observe(self.inner.list_open_orders(instruments).await)
+            .await
+    }
+
+    async fn list_instrument_open_orders(
+        &self,
+        instruments: &[String],
+        instrument: &str,
+    ) -> Result<Vec<OrderLocator>, OrderExecutionError> {
+        self.observe(
+            self.inner
+                .list_instrument_open_orders(instruments, instrument)
+                .await,
+        )
+        .await
+    }
+
+    fn cancel_unfilled_after_query(&self) -> bool {
+        self.inner.cancel_unfilled_after_query()
+    }
+
+    async fn query_order(&self, locator: &OrderLocator) -> Result<OrderState, OrderExecutionError> {
+        self.observe(self.inner.query_order(locator).await).await
+    }
+
+    async fn cancel_order(
+        &self,
+        locator: &OrderLocator,
+    ) -> Result<OrderState, OrderExecutionError> {
+        self.observe(self.inner.cancel_order(locator).await).await
     }
 }
 
