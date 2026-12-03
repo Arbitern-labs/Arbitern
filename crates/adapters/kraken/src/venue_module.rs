@@ -23,6 +23,7 @@ use std::sync::Arc;
 static SCHEMA: CredentialSchema = CredentialSchema::TWO_KEY_PAIRS;
 
 fn credentials(values: &VenueCredentials) -> KrakenCredentials {
+    // Each product can be configured independently; the selected product validates its credentials.
     KrakenCredentials::new(
         values.get("api_key").unwrap_or_default().to_owned(),
         values.get("api_secret").unwrap_or_default().to_owned(),

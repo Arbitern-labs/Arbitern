@@ -4,9 +4,10 @@
 
 use crate::market_data::spot::KrakenSpotSource;
 use adapter_polling::{
-    SourceError,
+    PublicDataError, SourceError,
     public_ws::{BboProtocol, bbo_frame},
 };
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{MarketFrame, MarketType, Venue};
 use async_trait::async_trait;
 use reqwest::Client;
@@ -134,35 +135,32 @@ impl BboProtocol for KrakenBboProtocol<'_> {
             if root["channel"] != "ticker" {
                 return Ok(frames);
             }
-            for item in root["data"]
-                .as_array()
-                .ok_or("Kraken ticker omitted data")?
-            {
-                let symbol = item["symbol"]
-                    .as_str()
-                    .ok_or("Kraken ticker omitted symbol")?;
+            let rows = required_field(&root, "data")
+                .and_then(|value| value.as_array().ok_or(DataParseError::unparseable("data")))
+                .map_err(|error| public_error(None, error))?;
+            for item in rows {
+                let symbol =
+                    required_text(item, "symbol").map_err(|error| public_error(None, error))?;
                 let Some(instrument) = self.instruments_by_symbol.get(symbol) else {
                     continue;
                 };
-                let timestamp = OffsetDateTime::parse(
-                    item["timestamp"]
-                        .as_str()
-                        .ok_or("Kraken ticker omitted timestamp")?,
-                    &Rfc3339,
-                )?;
-                let frame = bbo_frame(
-                    Venue::Kraken,
+                let timestamp = required_text(item, "timestamp")
+                    .and_then(|raw| {
+                        OffsetDateTime::parse(raw, &Rfc3339)
+                            .map_err(|_| DataParseError::unparseable("timestamp"))
+                    })
+                    .and_then(|timestamp| {
+                        i64::try_from(timestamp.unix_timestamp_nanos())
+                            .map_err(|_| DataParseError::implausible("timestamp"))
+                    })
+                    .map_err(|error| public_error(Some(instrument), error))?;
+                let frame = parse_frame(
+                    item,
                     MarketType::Spot,
                     instrument,
-                    None,
-                    i64::try_from(timestamp.unix_timestamp_nanos())?,
+                    timestamp,
                     received,
-                    [
-                        number(&item["bid"])?,
-                        number(&item["bid_qty"])?,
-                        number(&item["ask"])?,
-                        number(&item["ask_qty"])?,
-                    ],
+                    ["bid_qty", "ask_qty"],
                 )?;
                 frames.push((instrument.clone(), frame));
             }
@@ -173,31 +171,26 @@ impl BboProtocol for KrakenBboProtocol<'_> {
             if root["suspended"] == true {
                 return Ok(frames);
             }
-            let instrument = root["product_id"]
-                .as_str()
-                .ok_or("Kraken ticker omitted product_id")?;
+            let instrument =
+                required_text(&root, "product_id").map_err(|error| public_error(None, error))?;
             if !instrument.starts_with("PF_") {
                 return Err("unexpected Kraken futures product".into());
             }
-            // The ticker repeats all fields on every update; sizes for supported PF_ contracts
-            // are base quantities, matching the existing REST ticker boundary.
-            let timestamp = root["time"]
-                .as_i64()
-                .and_then(|time| time.checked_mul(1_000_000))
-                .ok_or("invalid Kraken ticker time")?;
-            let frame = bbo_frame(
-                Venue::Kraken,
+            // PF_ ticker sizes are base quantities, matching the REST ticker boundary.
+            let timestamp = required_field(&root, "time")
+                .and_then(|raw| raw.as_i64().ok_or(DataParseError::unparseable("time")))
+                .and_then(|time| {
+                    time.checked_mul(1_000_000)
+                        .ok_or(DataParseError::implausible("time"))
+                })
+                .map_err(|error| public_error(Some(instrument), error))?;
+            let frame = parse_frame(
+                &root,
                 MarketType::Futures,
                 instrument,
-                None,
                 timestamp,
                 received,
-                [
-                    number(&root["bid"])?,
-                    number(&root["bid_size"])?,
-                    number(&root["ask"])?,
-                    number(&root["ask_size"])?,
-                ],
+                ["bid_size", "ask_size"],
             )?;
             frames.push((instrument.into(), frame));
         }
@@ -205,19 +198,80 @@ impl BboProtocol for KrakenBboProtocol<'_> {
     }
 }
 
-fn number(value: &Value) -> Result<Decimal, SourceError> {
+fn public_error(symbol: Option<&str>, error: DataParseError) -> SourceError {
+    PublicDataError {
+        symbol: symbol.map(str::to_owned),
+        error,
+    }
+    .into()
+}
+
+fn required_field<'a>(item: &'a Value, field: &'static str) -> Result<&'a Value, DataParseError> {
+    item.get(field).ok_or(DataParseError::missing(field))
+}
+
+fn required_text<'a>(item: &'a Value, field: &'static str) -> Result<&'a str, DataParseError> {
+    required_field(item, field)?
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or(DataParseError::unparseable(field))
+}
+
+fn parse_frame(
+    item: &Value,
+    market: MarketType,
+    instrument: &str,
+    timestamp: i64,
+    received: i64,
+    [bid_size, ask_size]: [&'static str; 2],
+) -> Result<MarketFrame, SourceError> {
+    let value = |field| number(item, field).map_err(|error| public_error(Some(instrument), error));
+    bbo_frame(
+        Venue::Kraken,
+        market,
+        instrument,
+        None,
+        timestamp,
+        received,
+        [
+            value("bid")?,
+            value(bid_size)?,
+            value("ask")?,
+            value(ask_size)?,
+        ],
+    )
+    .map_err(|_| public_error(Some(instrument), DataParseError::implausible("bbo")))
+}
+
+fn number(item: &Value, field: &'static str) -> Result<Decimal, DataParseError> {
     // serde_json's arbitrary_precision feature preserves the original JSON number lexeme.
+    let value = required_field(item, field)?;
     let raw = match value {
         Value::Number(number) => number.to_string(),
         Value::String(text) => text.clone(),
-        _ => return Err("Kraken BBO omitted decimal".into()),
+        _ => return Err(DataParseError::unparseable(field)),
     };
-    Ok(Decimal::from_str(&raw).or_else(|_| Decimal::from_scientific(&raw))?)
+    Decimal::from_str(&raw)
+        .or_else(|_| Decimal::from_scientific(&raw))
+        .map_err(|_| DataParseError::unparseable(field))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bbo_parse_problems_carry_the_product_symbol_and_field() {
+        let mut protocol = KrakenBboProtocol::new(None).unwrap();
+        let error = protocol.parse(
+            r#"{"feed":"ticker","product_id":"PF_XBTUSD","time":1700000000123,"bid":"bad","ask":101,"bid_size":1,"ask_size":2}"#,
+            1_700_000_000_124_000_000,
+        ).unwrap_err();
+        let error = error.downcast_ref::<PublicDataError>().unwrap();
+        assert_eq!(error.symbol.as_deref(), Some("PF_XBTUSD"));
+        assert_eq!(error.error, DataParseError::unparseable("bid"));
+    }
+
     use arb_domain::{TickType, market_pair_id};
 
     #[tokio::test]

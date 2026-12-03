@@ -3,11 +3,12 @@
 //! 线协议解析复用相邻 protocol，业务订阅所有权、私有账户与订单执行不属于本模块。
 
 use super::protocol::{
-    MAX_CANDLE_WINDOW_NS, parse_candle_snapshot, parse_contexts_filtered, parse_l2_book,
-    parse_mid_price, parse_recent_price, settlement_frames,
+    MAX_CANDLE_WINDOW_NS, parse_candle_snapshot, parse_context_rows, parse_contexts_filtered,
+    parse_l2_book, parse_mid_price, parse_recent_price, settlement_frames,
 };
 use adapter_polling::websocket::send as send_ws;
 use adapter_polling::{LifecycleReporter, SourceError, unix_timestamp_ns};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{KlinePoint, MarketFrame, MarketType, Subscription};
 use arb_ports::AdapterState;
 use futures_util::{Sink, SinkExt, StreamExt};
@@ -304,7 +305,12 @@ async fn fetch_context(
     let text = post_info(client, info_body(kind, dex)).await?;
     let received = unix_timestamp_ns()?;
     let mut frames = filter_frames(
-        parse_contexts_filtered(&text, market_type, received, allowed)?,
+        parse_context_rows(&text, market_type, received, allowed, |symbol, error| {
+            lifecycle.report(AdapterState::DataAnomaly {
+                symbol: symbol.map(str::to_owned),
+                error,
+            });
+        })?,
         |kind| {
             market_type == MarketType::Futures
                 || matches!(
@@ -493,18 +499,40 @@ async fn process_book_text(
     if channel != "l2Book" {
         return Ok(());
     }
-    let data = root.get("data").ok_or(PublicMarketError::Protocol(
-        "l2Book message omitted data".into(),
-    ))?;
-    let coin = data["coin"].as_str().ok_or(PublicMarketError::Protocol(
-        "l2Book message omitted coin".into(),
-    ))?;
+    let Some(data) = root.get("data") else {
+        lifecycle.report(AdapterState::DataAnomaly {
+            symbol: None,
+            error: DataParseError::missing("data"),
+        });
+        return Ok(());
+    };
+    let Some(coin) = data["coin"].as_str().filter(|coin| !coin.is_empty()) else {
+        lifecycle.report(AdapterState::DataAnomaly {
+            symbol: None,
+            error: if data.get("coin").is_some() {
+                DataParseError::unparseable("coin")
+            } else {
+                DataParseError::missing("coin")
+            },
+        });
+        return Ok(());
+    };
     if !desired.contains(coin) {
         return Ok(());
     }
     let received =
         unix_timestamp_ns().map_err(|error| PublicMarketError::Protocol(error.to_string()))?;
-    for frame in parse_l2_book(&data.to_string(), profile.market_type, received)? {
+    let frames = match parse_l2_book(&data.to_string(), profile.market_type, received) {
+        Ok(frames) => frames,
+        Err(error) => {
+            lifecycle.report(AdapterState::DataAnomaly {
+                symbol: Some(coin.to_owned()),
+                error: error.book_data_error(),
+            });
+            return Ok(());
+        }
+    };
+    for frame in frames {
         market_tx
             .send(frame)
             .await
@@ -572,8 +600,6 @@ enum PublicMarketError {
     WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    ProtocolDecode(#[from] super::protocol::HyperliquidProtocolError),
     #[error("websocket connection timed out")]
     ConnectTimeout,
     #[error("websocket connection became idle")]

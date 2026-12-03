@@ -2,6 +2,7 @@
 //! 校验可交易状态，并从交易所 JSON 转换资产、合约、精度、跳动和费率字段。
 //! 网络访问、行情帧、目录刷新和私有交易调用不属于本模块。
 use crate::shared::assets::normalize_asset;
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     InstrumentKind, InstrumentMetadata, InstrumentTradingStatus, MarketType, RiskLimitSource,
     Venue, market_pair,
@@ -24,14 +25,24 @@ pub(crate) fn parse_futures_metadata(
     if item["type"] != "flexible_futures" || !instrument.starts_with("PF_") {
         return Err(KrakenMetadataError::InactiveInstrument(instrument.into()));
     }
-    let tradeable = item["tradeable"].as_bool() == Some(true);
+    let tradeable = item
+        .get("tradeable")
+        .ok_or(DataParseError::missing("tradeable"))?
+        .as_bool()
+        .ok_or(DataParseError::unparseable("tradeable"))?;
+    // The flag is only sent when the instrument has a post-only restriction.
+    let post_only = item.get("postOnly").map_or(Ok(false), |value| {
+        value
+            .as_bool()
+            .ok_or(DataParseError::unparseable("postOnly"))
+    })?;
     let base = normalize_asset(&string(item, "base")?);
     let quote = normalize_asset(&string(item, "quote")?);
     let multiplier = number_decimal(item, "contractSize")?;
     let quantity_step = decimal_step(u32_field(item, "contractValueTradePrecision")?)?;
     let status = if !tradeable {
         "untradeable"
-    } else if item["postOnly"].as_bool() == Some(true) {
+    } else if post_only {
         "post_only"
     } else {
         "online"
@@ -87,6 +98,18 @@ pub(crate) fn parse_spot_metadata(
         })
         .ok_or_else(|| KrakenMetadataError::MissingInstrument(instrument.into()))?;
     let status = string(item, "status")?;
+    if !matches!(
+        status.as_str(),
+        "online"
+            | "reduce_only"
+            | "cancel_only"
+            | "post_only"
+            | "limit_only"
+            | "maintenance"
+            | "delisted"
+    ) {
+        return Err(DataParseError::unparseable("status").into());
+    }
     // cancel_only, post_only, limit_only, maintenance and delisted all close market orders.
     let trading_status = if matches!(status.as_str(), "online" | "reduce_only") {
         InstrumentTradingStatus::Trading
@@ -127,29 +150,39 @@ pub(crate) fn parse_spot_metadata(
 }
 
 fn string(item: &Value, field: &'static str) -> Result<String, KrakenMetadataError> {
-    item[field]
+    Ok(item
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
         .as_str()
+        .filter(|text| !text.is_empty())
         .map(str::to_owned)
-        .ok_or(KrakenMetadataError::MissingField(field))
+        .ok_or(DataParseError::unparseable(field))?)
 }
 
 fn decimal(item: &Value, field: &'static str) -> Result<Decimal, KrakenMetadataError> {
-    let raw = item[field]
+    let raw = item
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
         .as_str()
-        .ok_or(KrakenMetadataError::MissingField(field))?;
+        .ok_or(DataParseError::unparseable(field))?;
     Decimal::from_str(raw).map_err(|_| KrakenMetadataError::InvalidNumber(field, raw.into()))
 }
 
 fn number_decimal(item: &Value, field: &'static str) -> Result<Decimal, KrakenMetadataError> {
-    let raw = item[field].to_string();
+    let raw = item
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
+        .to_string();
     Decimal::from_str(&raw).map_err(|_| KrakenMetadataError::InvalidNumber(field, raw))
 }
 
 fn u32_field(item: &Value, field: &'static str) -> Result<u32, KrakenMetadataError> {
-    item[field]
+    Ok(item
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
-        .ok_or(KrakenMetadataError::MissingField(field))
+        .ok_or(DataParseError::unparseable(field))?)
 }
 
 fn decimal_step(scale: u32) -> Result<Decimal, KrakenMetadataError> {
@@ -162,6 +195,8 @@ fn decimal_step(scale: u32) -> Result<Decimal, KrakenMetadataError> {
 #[derive(Debug, Error)]
 pub(crate) enum KrakenMetadataError {
     #[error(transparent)]
+    Data(#[from] DataParseError),
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("Kraken server error: {0}")]
     Server(String),
@@ -169,8 +204,6 @@ pub(crate) enum KrakenMetadataError {
     MissingInstrument(String),
     #[error("Kraken instrument is not a supported perpetual product: {0}")]
     InactiveInstrument(String),
-    #[error("Kraken metadata is missing {0}")]
-    MissingField(&'static str),
     #[error("invalid Kraken decimal in {0}: {1}")]
     InvalidNumber(&'static str, String),
     #[error("invalid Kraken decimal scale: {0}")]
@@ -179,9 +212,40 @@ pub(crate) enum KrakenMetadataError {
     InvalidPair(String),
 }
 
+impl KrakenMetadataError {
+    pub(crate) fn into_poll_error(self) -> adapter_polling::SourceError {
+        let error = match self {
+            Self::Data(error) => error,
+            Self::Json(_) => DataParseError::unparseable("metadata"),
+            Self::MissingInstrument(_) => DataParseError::missing("instrument"),
+            Self::InvalidScale(_) => DataParseError::implausible("quantity_step"),
+            Self::InvalidNumber(field, _) => DataParseError::unparseable(field),
+            Self::InvalidPair(_) => DataParseError::unparseable("wsname"),
+            Self::InactiveInstrument(_) => DataParseError::implausible("type"),
+            other @ Self::Server(_) => return other.into(),
+        };
+        error.into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_tradeable_is_a_metadata_anomaly() {
+        let error = parse_futures_metadata(
+            r#"{"instruments":[{"symbol":"PF_XBTUSD","type":"flexible_futures"}]}"#,
+            "PF_XBTUSD",
+            1,
+        )
+        .unwrap_err()
+        .into_poll_error();
+        assert_eq!(
+            error.downcast_ref::<DataParseError>(),
+            Some(&DataParseError::missing("tradeable"))
+        );
+    }
 
     #[test]
     fn parses_futures_catalog_rules() {

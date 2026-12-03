@@ -2,6 +2,7 @@
 //! 输入独立的 Spot/Futures 凭据和账户请求，输出连接诊断或统一余额与仓位。
 //! Futures `openPositions` 的 `side`/`size` 转为 `OneWay` 净方向；私有 WebSocket 事件流和订单执行由同级模块实现。
 use crate::shared::{assets::normalize_asset, credentials::KrakenCredentials};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountPosition, AccountSnapshot, AccountSnapshotRequest, BalanceKey,
     MarketType, PositionKey, PositionSide, RiskMetric, RiskMetricKind, Venue,
@@ -172,15 +173,11 @@ impl KrakenPrivateAccountClient {
             let value = self.spot_balance().await?;
             let rows = value
                 .get("result")
-                .and_then(Value::as_object)
-                .ok_or_else(|| {
-                    AccountDataError::Transport("Kraken Balance has no result".into())
-                })?;
+                .ok_or(DataParseError::missing("result"))?
+                .as_object()
+                .ok_or(DataParseError::unparseable("result"))?;
             for (asset, amount) in rows {
-                let total = amount
-                    .as_str()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(Decimal::ZERO);
+                let total = value_decimal(amount).ok_or(DataParseError::unparseable("balance"))?;
                 balances.push(AccountBalance {
                     key: BalanceKey {
                         account: request.account.clone(),
@@ -232,30 +229,24 @@ impl KrakenPrivateAccountClient {
                 .await?;
             let rows = open_positions
                 .get("openPositions")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    AccountDataError::Transport("Kraken openpositions has no rows".into())
-                })?;
+                .ok_or(DataParseError::missing("openPositions"))?
+                .as_array()
+                .ok_or(DataParseError::unparseable("openPositions"))?;
+            let accounts = account
+                .get("accounts")
+                .ok_or(DataParseError::missing("accounts"))?;
+            let flex = accounts
+                .get("flex")
+                .ok_or(DataParseError::missing("flex"))?;
+            let equity = required_decimal(flex, "marginEquity")?;
+            let maintenance_margin = required_decimal(flex, "maintenanceMargin")?;
             available_margin = Some(arb_domain::RiskMetric::available_margin(
-                account
-                    .pointer("/accounts/flex/availableMargin")
-                    .and_then(value_decimal),
+                Some(required_decimal(flex, "availableMargin")?),
                 "USD",
                 observed_at_ns,
                 "Kraken /api/v3/accounts flex.availableMargin",
             ));
-            let maintenance_margin = account
-                .pointer("/accounts/flex/maintenanceMargin")
-                .and_then(value_decimal);
-            let margin_equity = account
-                .pointer("/accounts/flex/marginEquity")
-                .and_then(value_decimal);
-            let native_ratio = match (margin_equity, maintenance_margin) {
-                (Some(equity), Some(maintenance)) if !maintenance.is_zero() => {
-                    equity.checked_div(maintenance)
-                }
-                _ => None,
-            };
+            let native_ratio = equity.checked_div(maintenance_margin);
             account_metric = account_equity_to_maintenance_metric(
                 &account,
                 native_ratio,
@@ -269,10 +260,6 @@ impl KrakenPrivateAccountClient {
                 .copied()
                 .filter(|market| matches!(market, MarketType::Swap | MarketType::Futures))
             {
-                let equity = account
-                    .pointer("/accounts/flex/marginEquity")
-                    .and_then(value_decimal)
-                    .unwrap_or(Decimal::ZERO);
                 balances.push(AccountBalance {
                     key: BalanceKey {
                         account: request.account.clone(),
@@ -280,11 +267,7 @@ impl KrakenPrivateAccountClient {
                         asset: "USD".into(),
                     },
                     total: equity,
-                    available: equity
-                        - account
-                            .pointer("/accounts/flex/maintenanceMargin")
-                            .and_then(value_decimal)
-                            .unwrap_or(Decimal::ZERO),
+                    available: equity - maintenance_margin,
                     source_version: None,
                     observed_at_ns,
                     source: "REST /api/v3/accounts".into(),
@@ -385,7 +368,7 @@ async fn normalize_spot(response: reqwest::Response) -> Result<Value, AccountDat
     let value: Value = response
         .json()
         .await
-        .map_err(|error| AccountDataError::Transport(format!("invalid JSON: {error}")))?;
+        .map_err(|_| DataParseError::unparseable("response"))?;
     if let Some(error) = crate::shared::response::spot_response_error(status, &value) {
         return Err(error.into());
     }
@@ -397,7 +380,7 @@ async fn normalize_futures(response: reqwest::Response) -> Result<Value, Account
     let value: Value = response
         .json()
         .await
-        .map_err(|error| AccountDataError::Transport(format!("invalid JSON: {error}")))?;
+        .map_err(|_| DataParseError::unparseable("response"))?;
     if !(200..300).contains(&status) || value.get("result").and_then(Value::as_str) == Some("error")
     {
         return Err(AccountDataError::Rejected {
@@ -459,10 +442,11 @@ fn signed_open_position_size(row: &Value, size: Decimal) -> Option<Decimal> {
 }
 
 fn value_decimal(value: &Value) -> Option<Decimal> {
-    value
-        .as_str()
-        .and_then(|value| value.parse().ok())
-        .or_else(|| value.as_f64().and_then(Decimal::from_f64_retain))
+    if let Some(raw) = value.as_str() {
+        raw.parse().ok()
+    } else {
+        value.as_number()?.to_string().parse().ok()
+    }
 }
 
 fn account_equity_to_maintenance_metric(
@@ -485,13 +469,12 @@ fn account_equity_to_maintenance_metric(
     })
 }
 
-fn required_decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {
-    value_decimal(
-        value
-            .get(field)
-            .ok_or_else(|| AccountDataError::Transport(format!("missing Kraken field {field}")))?,
-    )
-    .ok_or_else(|| AccountDataError::Transport(format!("invalid Kraken decimal field {field}")))
+pub(super) fn required_decimal(
+    value: &Value,
+    field: &'static str,
+) -> Result<Decimal, AccountDataError> {
+    let raw = value.get(field).ok_or(DataParseError::missing(field))?;
+    value_decimal(raw).ok_or_else(|| DataParseError::unparseable(field).into())
 }
 
 fn unix_micros() -> Result<u64, AccountDataError> {

@@ -2,6 +2,7 @@
 //! 产品适配器传入统一订单，获得确认、状态、成交、签名和准备结果。
 //! 账户快照、私有事件流和公开行情轮询不属于本模块。
 use crate::shared::credentials::KrakenCredentials;
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     MarketType, OrderAcknowledgement, OrderLocator, OrderSide, OrderState, OrderStatus, OrderType,
     PositionSide, SubmitOrder, TimeInForce, Venue,
@@ -203,18 +204,18 @@ impl KrakenPrivateOrderClient {
                 locator,
             )
             .await?;
-        let row = value
+        let orders = value
             .get("orders")
             .and_then(Value::as_array)
-            .and_then(|rows| rows.first())
-            .and_then(|row| row.get("order").or(Some(row)))
-            .ok_or_else(|| {
-                OrderExecutionError::indeterminate_locator(
-                    locator,
-                    "Kraken Futures order status did not return the requested order",
-                )
-            })?;
-        Ok(normalize_futures_order(locator, row, None))
+            .ok_or_else(|| order_data_error(&value, "orders"))?;
+        let entry = orders.first().ok_or_else(|| {
+            OrderExecutionError::indeterminate_locator(
+                locator,
+                "Kraken Futures order status did not return the requested order",
+            )
+        })?;
+        let row = entry.get("order").unwrap_or(entry);
+        normalize_futures_order(locator, row, Some(futures_recovery_status(entry, row)?))
     }
 
     async fn cancel_futures(
@@ -243,11 +244,7 @@ impl KrakenPrivateOrderClient {
                     "Kraken Futures cancellation has no authoritative order event",
                 )
             })?;
-        Ok(normalize_futures_order(
-            locator,
-            row,
-            Some(OrderStatus::Cancelled),
-        ))
+        normalize_futures_order(locator, row, Some(OrderStatus::Cancelled))
     }
 
     async fn spot_private(
@@ -396,39 +393,7 @@ impl KrakenPrivateOrderClient {
         let value: Value = response.json().await.map_err(|error| {
             OrderExecutionError::indeterminate(&order, format!("invalid JSON response: {error}"))
         })?;
-        let errors = value
-            .get("error")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-        if !(200..300).contains(&status) || !errors.is_empty() {
-            if let Some(error) = crate::shared::response::spot_response_error(status, &value) {
-                return Err(error);
-            }
-            return Err(OrderExecutionError::rejected(
-                status,
-                "kraken_spot",
-                if errors.is_empty() {
-                    "unknown Kraken spot rejection"
-                } else {
-                    &errors
-                },
-            ));
-        }
-        let venue_order_id = value
-            .pointer("/result/txid/0")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                OrderExecutionError::indeterminate(&order, "success response has no txid")
-            })?
-            .to_owned();
-        Ok(ack(order, venue_order_id))
+        normalize_spot_submission(status, &value, order)
     }
 
     async fn submit_futures(
@@ -461,38 +426,128 @@ impl KrakenPrivateOrderClient {
         let value: Value = response.json().await.map_err(|error| {
             OrderExecutionError::indeterminate(&order, format!("invalid JSON response: {error}"))
         })?;
-        let send_status = value
-            .pointer("/sendStatus/status")
-            .or_else(|| value.pointer("/result/sendStatus/status"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let venue_order_id = value
-            .pointer("/sendStatus/order_id")
-            .or_else(|| value.pointer("/result/sendStatus/order_id"))
-            .and_then(Value::as_str);
-        if !(200..300).contains(&status) || (!send_status.is_empty() && send_status != "placed") {
+        normalize_futures_submission(status, &value, order)
+    }
+}
+
+fn normalize_spot_submission(
+    status: u16,
+    value: &Value,
+    order: SubmitOrder,
+) -> Result<OrderAcknowledgement, OrderExecutionError> {
+    let errors = value
+        .get("error")
+        .and_then(Value::as_array)
+        .filter(|items| {
+            items
+                .iter()
+                .all(|item| item.as_str().is_some_and(|message| !message.is_empty()))
+        })
+        .ok_or_else(|| {
+            OrderExecutionError::indeterminate(&order, "invalid Kraken spot error envelope")
+        })?;
+    if let Some(error) = crate::shared::response::spot_response_error(status, value) {
+        return Err(error);
+    }
+    debug_assert!(errors.is_empty());
+    let venue_order_id = value
+        .pointer("/result/txid/0")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            OrderExecutionError::indeterminate(&order, "success response has no txid")
+        })?;
+    Ok(ack(order, venue_order_id.to_owned()))
+}
+
+fn normalize_futures_submission(
+    status: u16,
+    value: &Value,
+    order: SubmitOrder,
+) -> Result<OrderAcknowledgement, OrderExecutionError> {
+    let send_status = value
+        .pointer("/sendStatus/status")
+        .or_else(|| value.pointer("/result/sendStatus/status"))
+        .and_then(Value::as_str)
+        .filter(|status| !status.is_empty());
+    let venue_order_id = value
+        .pointer("/sendStatus/order_id")
+        .or_else(|| value.pointer("/result/sendStatus/order_id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let error = value
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|error| !error.is_empty());
+    if let Some(message) = error.filter(|_| value["result"] == "error") {
+        return Err(futures_submit_rejection(status, "", message));
+    }
+    let send_status = send_status.ok_or_else(|| {
+        OrderExecutionError::indeterminate(&order, "invalid Kraken futures sendStatus.status")
+    })?;
+    match send_status {
+        "placed" | "filled" | "partiallyFilled" if (200..300).contains(&status) => {}
+        // These statuses describe an order the venue declined before execution.
+        "insufficientAvailableFunds"
+        | "marketSuspended"
+        | "marketInactive"
+        | "invalidOrderType"
+        | "invalidSide"
+        | "invalidSize"
+        | "invalidPrice"
+        | "tooManySmallOrders"
+        | "wouldCauseLiquidation"
+        | "clientOrderIdTooBig"
+        | "clientOrderIdTooLong"
+        | "clientOrderIdInvalid"
+        | "maxPositionViolation"
+        | "outsidePriceCollar"
+        | "wouldIncreasePriceDislocation"
+        | "postWouldExecute"
+        | "iocWouldNotExecute"
+        | "selfFill"
+        | "wouldNotReducePosition"
+        | "marketIsPostOnly"
+        | "marketIsCancelOnly"
+        | "tooManyOrders"
+        | "makerProtectionOrderLimitExceeded"
+        | "fixedLeverageTooHigh"
+        | "wouldProcessAfterSpecifiedTime"
+        | "invalidDomainConfiguration" => {
             return Err(futures_submit_rejection(
                 status,
                 send_status,
-                value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Kraken futures did not acknowledge the order"),
+                error.unwrap_or("Kraken futures did not acknowledge the order"),
             ));
         }
-        let venue_order_id = venue_order_id.ok_or_else(|| {
-            OrderExecutionError::indeterminate(
+        _ => {
+            return Err(OrderExecutionError::indeterminate(
                 &order,
-                "Kraken futures success response has no order_id",
-            )
-        })?;
-        let immediately_filled = futures_execution_fill(&value)?;
-        Ok(ack_with_fill(
-            order,
-            venue_order_id.to_owned(),
-            immediately_filled,
-        ))
+                "unexpected Kraken futures submission status",
+            ));
+        }
     }
+    let venue_order_id = venue_order_id.ok_or_else(|| {
+        OrderExecutionError::indeterminate(
+            &order,
+            "Kraken futures success response has no order_id",
+        )
+    })?;
+    let immediately_filled = futures_execution_fill(value)
+        .map_err(|error| OrderExecutionError::indeterminate(&order, error.to_string()))?;
+    if immediately_filled > order.quantity
+        || (matches!(send_status, "filled" | "partiallyFilled") && immediately_filled.is_zero())
+    {
+        return Err(OrderExecutionError::indeterminate(
+            &order,
+            "inconsistent Kraken futures execution quantity",
+        ));
+    }
+    Ok(ack_with_fill(
+        order,
+        venue_order_id.to_owned(),
+        immediately_filled,
+    ))
 }
 
 fn futures_submit_rejection(status: u16, send_status: &str, message: &str) -> OrderExecutionError {
@@ -543,13 +598,19 @@ fn futures_execution_fill(value: &Value) -> Result<Decimal, OrderExecutionError>
             )
         })?;
     events.iter().try_fold(Decimal::ZERO, |filled, event| {
-        if event.get("type").and_then(Value::as_str) != Some("EXECUTION") {
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|kind| !kind.is_empty())
+            .ok_or_else(|| order_data_error(event, "type"))?;
+        if kind != "EXECUTION" {
             return Ok(filled);
         }
-        let amount = decimal(event, "amount").ok_or_else(|| {
-            OrderExecutionError::Protocol("Kraken Futures EXECUTION event omitted amount".into())
-        })?;
-        Ok(filled + amount)
+        let amount = required_quantity(event, "amount")
+            .map_err(|error| OrderExecutionError::Protocol(error.to_string()))?;
+        filled.checked_add(amount).ok_or_else(|| {
+            OrderExecutionError::Protocol("Kraken Futures execution quantity overflow".into())
+        })
     })
 }
 
@@ -701,21 +762,18 @@ fn normalize_spot_order(
     venue_order_id: &str,
     row: &Value,
 ) -> Result<OrderState, OrderExecutionError> {
-    let requested_quantity = decimal(row, "vol").unwrap_or(Decimal::ZERO);
-    let filled_quantity = decimal(row, "vol_exec").unwrap_or(Decimal::ZERO);
+    let requested_quantity = required_quantity(row, "vol")?;
+    let filled_quantity = required_quantity(row, "vol_exec")?;
+    check_fill_quantity(requested_quantity, filled_quantity, "vol_exec")?;
     let average_fill_price = decimal(row, "price").filter(|price| !price.is_zero());
     let status = match row.get("status").and_then(Value::as_str) {
-        Some("pending") | None => OrderStatus::Pending,
+        Some("pending") => OrderStatus::Pending,
         Some("open") if filled_quantity.is_zero() => OrderStatus::Open,
         Some("open") => OrderStatus::PartiallyFilled,
         Some("closed") => OrderStatus::Filled,
         Some("canceled") => OrderStatus::Cancelled,
         Some("expired") => OrderStatus::Expired,
-        Some(other) => {
-            return Err(OrderExecutionError::InvalidOrder(format!(
-                "unknown Kraken Spot order status {other}"
-            )));
-        }
+        _ => return Err(order_data_error(row, "status")),
     };
     Ok(OrderState {
         locator: locator.clone(),
@@ -733,23 +791,20 @@ fn normalize_futures_order(
     locator: &OrderLocator,
     row: &Value,
     forced_status: Option<OrderStatus>,
-) -> OrderState {
-    let requested_quantity = decimal_any(row, &["quantity", "size"]);
-    let filled_quantity = decimal_any(row, &["filled", "filledSize"]);
-    let status = forced_status.unwrap_or_else(|| match row.get("status").and_then(Value::as_str) {
-        Some("cancelled" | "canceled") => OrderStatus::Cancelled,
-        Some("rejected") => OrderStatus::Rejected,
-        Some("expired") => OrderStatus::Expired,
-        Some("filled") => OrderStatus::Filled,
-        Some("partially_filled" | "partiallyFilled") => OrderStatus::PartiallyFilled,
-        Some("untouched" | "open" | "placed") => OrderStatus::Open,
-        _ if requested_quantity > Decimal::ZERO && filled_quantity >= requested_quantity => {
-            OrderStatus::Filled
+) -> Result<OrderState, OrderExecutionError> {
+    let requested_quantity = required_quantity(row, quantity_alias(row, "quantity", "size"))?;
+    let fill_field = quantity_alias(row, "filled", "filledSize");
+    let filled_quantity = required_quantity(row, fill_field)?;
+    check_fill_quantity(requested_quantity, filled_quantity, fill_field)?;
+    let status = match forced_status
+        .unwrap_or(futures_state_from_fill(requested_quantity, filled_quantity))
+    {
+        OrderStatus::Open if filled_quantity > Decimal::ZERO => {
+            futures_state_from_fill(requested_quantity, filled_quantity)
         }
-        _ if filled_quantity > Decimal::ZERO => OrderStatus::PartiallyFilled,
-        _ => OrderStatus::Open,
-    });
-    OrderState {
+        status => status,
+    };
+    Ok(OrderState {
         locator: locator.clone(),
         venue_order_id: row
             .get("orderId")
@@ -762,6 +817,35 @@ fn normalize_futures_order(
         average_fill_price: decimal_any_optional(row, &["avgPrice", "averagePrice"]),
         source_version: None,
         observed_at_ns: unix_nanos(),
+    })
+}
+
+fn futures_recovery_status(entry: &Value, row: &Value) -> Result<OrderStatus, OrderExecutionError> {
+    let source = if entry.get("status").is_some() {
+        entry
+    } else {
+        row
+    };
+    Ok(match source.get("status").and_then(Value::as_str) {
+        Some("CANCELLED" | "CANCELED" | "cancelled" | "canceled") => OrderStatus::Cancelled,
+        Some("REJECTED" | "TRIGGER_ACTIVATION_FAILURE" | "rejected") => OrderStatus::Rejected,
+        Some("EXPIRED" | "expired") => OrderStatus::Expired,
+        Some("FULLY_EXECUTED" | "FILLED" | "filled") => OrderStatus::Filled,
+        Some("partially_filled" | "partiallyFilled") => OrderStatus::PartiallyFilled,
+        Some("ENTERED_BOOK" | "TRIGGER_PLACED" | "untouched" | "open" | "placed") => {
+            OrderStatus::Open
+        }
+        _ => return Err(order_data_error(source, "status")),
+    })
+}
+
+fn futures_state_from_fill(requested: Decimal, filled: Decimal) -> OrderStatus {
+    if filled.is_zero() {
+        OrderStatus::Open
+    } else if filled == requested {
+        OrderStatus::Filled
+    } else {
+        OrderStatus::PartiallyFilled
     }
 }
 
@@ -806,8 +890,43 @@ fn decimal(value: &Value, field: &str) -> Option<Decimal> {
         .ok()
 }
 
-fn decimal_any(value: &Value, fields: &[&str]) -> Decimal {
-    decimal_any_optional(value, fields).unwrap_or(Decimal::ZERO)
+fn quantity_alias(row: &Value, primary: &'static str, alias: &'static str) -> &'static str {
+    if row.get(primary).is_none() && row.get(alias).is_some() {
+        alias
+    } else {
+        primary
+    }
+}
+
+fn order_data_error(row: &Value, field: &'static str) -> OrderExecutionError {
+    OrderExecutionError::DataParse(if row.get(field).is_some() {
+        DataParseError::unparseable(field)
+    } else {
+        DataParseError::missing(field)
+    })
+}
+
+fn required_quantity(row: &Value, field: &'static str) -> Result<Decimal, OrderExecutionError> {
+    let value = decimal(row, field).ok_or_else(|| order_data_error(row, field))?;
+    if value < Decimal::ZERO {
+        return Err(OrderExecutionError::DataParse(DataParseError::implausible(
+            field,
+        )));
+    }
+    Ok(value)
+}
+
+fn check_fill_quantity(
+    requested: Decimal,
+    filled: Decimal,
+    field: &'static str,
+) -> Result<(), OrderExecutionError> {
+    if filled > requested {
+        return Err(OrderExecutionError::DataParse(DataParseError::implausible(
+            field,
+        )));
+    }
+    Ok(())
 }
 
 fn decimal_any_optional(value: &Value, fields: &[&str]) -> Option<Decimal> {
@@ -1049,6 +1168,107 @@ pub(crate) fn unix_micros() -> Result<u64, OrderExecutionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_submissions_preserve_original_locator() {
+        let order = SubmitOrder {
+            venue: Venue::Kraken,
+            market_type: MarketType::Spot,
+            order_type: arb_domain::OrderType::Market,
+            quote_quantity: None,
+            instrument: "TEST".into(),
+            side: OrderSide::Buy,
+            position_side: PositionSide::OneWay,
+            quantity: Decimal::ONE,
+            limit_price: Decimal::ONE,
+            time_in_force: TimeInForce::Ioc,
+            reduce_only: false,
+            client_order_id: arb_domain::ClientOrderId::new("original").unwrap(),
+        };
+        for value in [
+            serde_json::json!({"result":{"txid":["O-1"]}}),
+            serde_json::json!({"error":[false],"result":{"txid":["O-1"]}}),
+        ] {
+            assert!(matches!(
+                normalize_spot_submission(200, &value, order.clone()),
+                Err(OrderExecutionError::Indeterminate { client_order_id, .. }) if client_order_id == "original"
+            ));
+        }
+        let order = SubmitOrder {
+            market_type: MarketType::Futures,
+            ..order
+        };
+        for value in [
+            serde_json::json!({"sendStatus":{"order_id":"O-1","orderEvents":[]}}),
+            serde_json::json!({"sendStatus":{"status":"placed","order_id":"O-1","orderEvents":[{"type":"EXECUTION"}]}}),
+        ] {
+            assert!(matches!(
+                normalize_futures_submission(200, &value, order.clone()),
+                Err(OrderExecutionError::Indeterminate { client_order_id, .. }) if client_order_id == "original"
+            ));
+        }
+    }
+
+    #[test]
+    fn native_futures_recovery_and_ioc_terminal_statuses_are_recognized() {
+        let entry =
+            serde_json::json!({"status":"FULLY_EXECUTED","order":{"quantity":2,"filled":2}});
+        let row = &entry["order"];
+        assert_eq!(
+            futures_recovery_status(&entry, row).unwrap(),
+            OrderStatus::Filled
+        );
+        let order = SubmitOrder {
+            venue: Venue::Kraken,
+            market_type: MarketType::Futures,
+            instrument: "PF_XBTUSD".into(),
+            side: OrderSide::Buy,
+            position_side: PositionSide::OneWay,
+            order_type: arb_domain::OrderType::Market,
+            quote_quantity: None,
+            quantity: Decimal::ONE,
+            limit_price: Decimal::ONE,
+            time_in_force: TimeInForce::Ioc,
+            reduce_only: false,
+            client_order_id: arb_domain::ClientOrderId::new("original").unwrap(),
+        };
+        let rejected =
+            serde_json::json!({"sendStatus":{"status":"iocWouldNotExecute","order_id":"O-1"}});
+        assert!(
+            matches!(normalize_futures_submission(200, &rejected, order.clone()),
+            Err(OrderExecutionError::Rejected { code, .. }) if code == "iocWouldNotExecute")
+        );
+        let filled = serde_json::json!({"sendStatus":{"status":"filled","order_id":"O-2",
+            "orderEvents":[{"type":"EXECUTION","amount":1}]}});
+        assert_eq!(
+            normalize_futures_submission(200, &filled, order)
+                .unwrap()
+                .immediately_filled,
+            Decimal::ONE
+        );
+    }
+
+    #[test]
+    fn recovery_requires_executed_quantity_for_both_products() {
+        let locator = OrderLocator {
+            venue: Venue::Kraken,
+            market_type: MarketType::Spot,
+            instrument: "XBTUSD".into(),
+            venue_order_id: Some("O-1".into()),
+            client_order_id: arb_domain::ClientOrderId::new("original").unwrap(),
+        };
+        let spot = serde_json::json!({"status":"closed","vol":"2"});
+        assert!(matches!(
+            normalize_spot_order(&locator, "O-1", &spot),
+            Err(OrderExecutionError::DataParse(error)) if error == DataParseError::missing("vol_exec")
+        ));
+        let futures = serde_json::json!({"size":2,"filled":"bad","filledSize":1});
+        assert!(matches!(
+            normalize_futures_order(&locator, &futures, None),
+            Err(OrderExecutionError::DataParse(error)) if error == DataParseError::unparseable("filled")
+        ));
+    }
+
     use crate::{KrakenCredentials, KrakenSpotOrderAdapter};
     use arb_domain::{ClientOrderId, OrderSide, SubmitOrder};
     use arb_ports::OrderExecutionPort;
@@ -1244,7 +1464,8 @@ mod tests {
                 "limitPrice": 100
             }),
             Some(OrderStatus::Cancelled),
-        );
+        )
+        .unwrap();
         assert_eq!(state.status, OrderStatus::Cancelled);
         assert_eq!(state.requested_quantity, Decimal::new(5, 0));
         assert_eq!(state.filled_quantity, Decimal::new(2, 0));

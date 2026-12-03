@@ -916,15 +916,13 @@ where
             }
             Err(error) => {
                 failed = true;
-                if let Some(error) =
-                    error.downcast_ref::<arb_domain::data_anomaly::DataParseError>()
-                {
+                if let Some(error) = find_data_parse_error(error.as_ref()) {
                     market_store
                         .reject_instrument_metadata(
                             subscription.venue,
                             subscription.market_type,
                             &subscription.instrument,
-                            *error,
+                            error,
                         )
                         .await;
                     continue;
@@ -950,6 +948,13 @@ where
     } else {
         MetadataAttempt::Succeeded
     }
+}
+
+fn find_data_parse_error(error: &(dyn Error + 'static)) -> Option<DataParseError> {
+    if let Some(error) = error.downcast_ref::<DataParseError>() {
+        return Some(*error);
+    }
+    error.source().and_then(find_data_parse_error)
 }
 
 /// Builds one or more fixed frames while retaining the caller's semantic grouping order.
@@ -1086,7 +1091,7 @@ pub enum PollingError {
 mod tests {
     use super::*;
     use arb_domain::{MarketChannel, TICK_TYPE_COUNT};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::{sync::Notify, time};
 
     fn subscription(instrument: &str) -> Subscription {
@@ -1259,6 +1264,67 @@ mod tests {
         assert!(rest_last_price(&bbo_only, &target).is_err());
     }
 
+    #[derive(Default)]
+    struct MetadataAnomalyStore {
+        writes: AtomicUsize,
+        rejections: Mutex<Vec<(Venue, MarketType, String, DataParseError)>>,
+    }
+
+    #[derive(Debug, Error)]
+    #[error("wrapped metadata anomaly")]
+    struct WrappedMetadataAnomaly(#[source] DataParseError);
+
+    #[async_trait]
+    impl MarketStoreWriter for MetadataAnomalyStore {
+        async fn write(&self, _event: ReferenceData) {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+        }
+
+        async fn reject_instrument_metadata(
+            &self,
+            venue: Venue,
+            market: MarketType,
+            instrument: &str,
+            error: DataParseError,
+        ) {
+            self.rejections
+                .lock()
+                .unwrap()
+                .push((venue, market, instrument.to_owned(), error));
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_data_anomaly_is_rejected_without_publishing_a_bad_spec() {
+        let (status_tx, _status_rx) = mpsc::channel(8);
+        let adapter = PollingAdapter::new(IsolatedSource, status_tx);
+        let store = Arc::new(MetadataAnomalyStore::default());
+        let store_port: Arc<dyn MarketStoreWriter> = store.clone();
+        let target = subscription("BAD_METADATA_USDT");
+        let shutdown = CancellationToken::new();
+
+        let outcome = publish_metadata(
+            &adapter,
+            &Client::new(),
+            &store_port,
+            &HashSet::from([target.clone()]),
+            &shutdown,
+        )
+        .await;
+
+        assert_eq!(outcome, MetadataAttempt::Failed);
+        assert_eq!(store.writes.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            store.rejections.lock().unwrap().as_slice(),
+            &[(
+                target.venue,
+                target.market_type,
+                target.instrument,
+                DataParseError::missing("price_tick"),
+            )]
+        );
+    }
+
     #[async_trait]
     impl PublicMarketSource for IsolatedSource {
         fn venue(&self) -> Venue {
@@ -1307,6 +1373,11 @@ mod tests {
             subscription: &Subscription,
             received: i64,
         ) -> Result<InstrumentMetadata, SourceError> {
+            if subscription.instrument == "BAD_METADATA_USDT" {
+                return Err(Box::new(WrappedMetadataAnomaly(DataParseError::missing(
+                    "price_tick",
+                ))));
+            }
             Ok(InstrumentMetadata {
                 pair: arb_domain::market_pair(
                     Venue::Gate,

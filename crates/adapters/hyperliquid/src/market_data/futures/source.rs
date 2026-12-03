@@ -195,6 +195,7 @@ impl PublicMarketSource for HyperliquidFuturesSource {
         received: i64,
     ) -> Result<InstrumentMetadata, SourceError> {
         let dex = subscription.instrument.split_once(':').map(|(dex, _)| dex);
+        // An empty cache key identifies the native perpetual market.
         let key = dex.unwrap_or_default().to_owned();
         // ponytail: one source-local lock coalesces batch misses; split per DEX only if it blocks refreshes.
         let mut cache = self.metadata.lock().await;
@@ -216,12 +217,8 @@ impl PublicMarketSource for HyperliquidFuturesSource {
         }
         let batch = &cache[&key];
         let (text, spot) = batch.response.as_ref().map_err(Clone::clone)?;
-        Ok(parse_futures_metadata(
-            text,
-            spot,
-            &subscription.instrument,
-            batch.observed_at_ns,
-        )?)
+        parse_futures_metadata(text, spot, &subscription.instrument, batch.observed_at_ns)
+            .map_err(super::super::shared::metadata::HyperliquidMetadataError::into_poll_error)
     }
 }
 

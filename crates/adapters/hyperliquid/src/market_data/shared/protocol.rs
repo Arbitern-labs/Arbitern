@@ -3,6 +3,7 @@
 //! 本模块只处理无状态字段映射和单位语义；网络请求、轮询节奏、订阅和 Store 写入由运行时负责。
 
 use adapter_polling::{PollingError, frames, milliseconds_to_nanoseconds, premium_index};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     FundingRateQuote, HistoricalRatePoint, KlinePoint, MarketFrame, MarketType, TickType, Venue,
 };
@@ -223,6 +224,16 @@ pub(crate) fn parse_contexts_filtered(
     received: i64,
     allowed: &HashSet<String>,
 ) -> Result<Vec<MarketFrame>, HyperliquidProtocolError> {
+    parse_context_rows(text, market_type, received, allowed, |_, _| {})
+}
+
+pub(crate) fn parse_context_rows(
+    text: &str,
+    market_type: MarketType,
+    received: i64,
+    allowed: &HashSet<String>,
+    mut report: impl FnMut(Option<&str>, DataParseError),
+) -> Result<Vec<MarketFrame>, HyperliquidProtocolError> {
     let root: Value = serde_json::from_str(text)?;
     let arrays = root
         .as_array()
@@ -251,9 +262,22 @@ pub(crate) fn parse_contexts_filtered(
         let context = contexts
             .iter()
             .find(|context| context["coin"].as_str() == Some(instrument))
-            .or_else(|| contexts.get(index))
-            .ok_or(HyperliquidProtocolError::InvalidContext)?;
-        output.extend(context_frames(context, market_type, instrument, received)?);
+            .or_else(|| {
+                contexts
+                    .get(index)
+                    .filter(|context| context.get("coin").is_none())
+            });
+        let Some(context) = context else {
+            report(Some(instrument), DataParseError::missing("asset context"));
+            continue;
+        };
+        match context_frames(context, market_type, instrument, received) {
+            Ok(frames) => output.extend(frames),
+            Err(HyperliquidProtocolError::Data(error)) => {
+                report(Some(instrument), error);
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(output)
 }
@@ -280,11 +304,15 @@ pub(crate) fn parse_l2_book(
         .and_then(Value::as_array)
         .and_then(|values| values.first())
         .ok_or(HyperliquidProtocolError::EmptyBook("ask"))?;
-    let time = book["time"]
+    let timestamp = book
+        .get("time")
+        .ok_or(DataParseError::missing("time"))?
         .as_i64()
-        .map(milliseconds_to_nanoseconds)
-        .transpose()?
-        .unwrap_or(received);
+        .ok_or(DataParseError::unparseable("time"))?;
+    if timestamp <= 0 {
+        return Err(DataParseError::implausible("time").into());
+    }
+    let time = milliseconds_to_nanoseconds(timestamp)?;
     Ok(frames(
         Venue::Hyperliquid,
         market_type,
@@ -334,39 +362,44 @@ fn context_frames(
     instrument: &str,
     received: i64,
 ) -> Result<Vec<MarketFrame>, HyperliquidProtocolError> {
-    let mut values = Vec::new();
-    for (field, kind) in [
-        ("markPx", TickType::MarkPrice),
-        ("oraclePx", TickType::IndexPrice),
-    ] {
-        push(&mut values, context, field, kind)?;
-    }
-    if market_type == MarketType::Futures {
-        if context["premium"].is_string() {
-            push(&mut values, context, "premium", TickType::PremiumIndex)?;
-        } else {
-            values.push((
-                TickType::PremiumIndex,
-                premium_index(decimal(context, "markPx")?, decimal(context, "oraclePx")?)?,
-            ));
-        }
-    }
-    for (field, kind) in [
-        ("dayBaseVlm", TickType::BaseVolume),
-        ("dayNtlVlm", TickType::QuoteVolume),
-        ("openInterest", TickType::BaseOpenInterest),
-        ("funding", TickType::FundingRateNext),
-    ] {
-        push(&mut values, context, field, kind)?;
-    }
-    if market_type == MarketType::Futures {
-        let oi = decimal(context, "openInterest")?;
-        let mark = decimal(context, "markPx")?;
+    let mark = context_decimal(context, "markPx")?;
+    let mut values = vec![
+        (TickType::MarkPrice, mark),
+        (
+            TickType::QuoteVolume,
+            context_decimal(context, "dayNtlVlm")?,
+        ),
+    ];
+    // Older contexts do not publish base volume.
+    if context.get("dayBaseVlm").is_some() {
         values.push((
-            TickType::QuoteOpenInterest,
-            oi.checked_mul(mark)
-                .ok_or(HyperliquidProtocolError::DecimalOverflow)?,
+            TickType::BaseVolume,
+            context_decimal(context, "dayBaseVlm")?,
         ));
+    }
+    if market_type == MarketType::Futures {
+        let index = context_decimal(context, "oraclePx")?;
+        let oi = context_decimal(context, "openInterest")?;
+        let rate = context_decimal(context, "funding")?;
+        if index <= Decimal::ZERO {
+            return Err(DataParseError::implausible("oraclePx").into());
+        }
+        let premium = if context.get("premium").is_some_and(|value| !value.is_null()) {
+            context_decimal(context, "premium")?
+        } else {
+            premium_index(mark, index)?
+        };
+        values.extend([
+            (TickType::IndexPrice, index),
+            (TickType::PremiumIndex, premium),
+            (TickType::FundingRateNext, rate),
+            (TickType::BaseOpenInterest, oi),
+            (
+                TickType::QuoteOpenInterest,
+                oi.checked_mul(mark)
+                    .ok_or(DataParseError::implausible("openInterest"))?,
+            ),
+        ]);
         let funding_rate_limit = Decimal::new(4, 2);
         values.push((TickType::FundingRateUpper, funding_rate_limit));
         values.push((TickType::FundingRateLower, -funding_rate_limit));
@@ -382,19 +415,13 @@ fn context_frames(
     )?)
 }
 
-fn push(
-    values: &mut Vec<(TickType, Decimal)>,
-    item: &Value,
-    field: &'static str,
-    kind: TickType,
-) -> Result<(), HyperliquidProtocolError> {
-    if let Some(raw) = item[field].as_str()
-        && !raw.is_empty()
-    {
-        values.push((kind, parse(field, raw)?));
-    }
-    Ok(())
+fn context_decimal(item: &Value, field: &'static str) -> Result<Decimal, DataParseError> {
+    let raw = item.get(field).ok_or(DataParseError::missing(field))?;
+    raw.as_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or(DataParseError::unparseable(field))
 }
+
 fn decimal(item: &Value, field: &'static str) -> Result<Decimal, HyperliquidProtocolError> {
     let raw = item[field]
         .as_str()
@@ -414,6 +441,8 @@ fn positive_decimal(item: &Value, field: &'static str) -> Option<Decimal> {
 
 #[derive(Debug, Error)]
 pub(crate) enum HyperliquidProtocolError {
+    #[error(transparent)]
+    Data(#[from] DataParseError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -436,15 +465,61 @@ pub(crate) enum HyperliquidProtocolError {
     EmptyBook(&'static str),
     #[error("invalid Hyperliquid decimal in {0}: {1}")]
     InvalidNumber(&'static str, String),
-    #[error("Hyperliquid decimal arithmetic overflow")]
-    DecimalOverflow,
     #[error("Hyperliquid timestamp is outside nanosecond range")]
     TimestampOutOfRange,
+}
+
+impl HyperliquidProtocolError {
+    pub(crate) fn book_data_error(&self) -> DataParseError {
+        match self {
+            Self::Data(error) => *error,
+            Self::MissingField(field) | Self::EmptyBook(field) => DataParseError::missing(field),
+            Self::InvalidNumber(field, _) => DataParseError::unparseable(field),
+            Self::TimestampOutOfRange => DataParseError::implausible("time"),
+            _ => DataParseError::unparseable("l2Book"),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn book_requires_native_source_time_for_both_products() {
+        for market in [MarketType::Spot, MarketType::Futures] {
+            for (time, expected) in [
+                ("", DataParseError::missing("time")),
+                (r#""time":"bad","#, DataParseError::unparseable("time")),
+            ] {
+                let text = format!(
+                    r#"{{"coin":"BTC",{time}"levels":[[{{"px":"1","sz":"1"}}],[{{"px":"2","sz":"1"}}]]}}"#
+                );
+                let error = parse_l2_book(&text, market, 1).unwrap_err();
+                assert_eq!(error.book_data_error(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_funding_drops_only_the_bad_context_row() {
+        let mut errors = Vec::new();
+        let frames = parse_context_rows(
+            r#"[{"universe":[{"name":"A"},{"name":"B"}]},[
+                {"markPx":"1","dayNtlVlm":"1","oraclePx":"1","openInterest":"1"},
+                {"markPx":"1","dayNtlVlm":"1","oraclePx":"1","openInterest":"1","funding":"0"}
+            ]]"#,
+            MarketType::Futures,
+            1,
+            &HashSet::from(["A".to_owned(), "B".to_owned()]),
+            |symbol, error| errors.push((symbol.unwrap().to_owned(), error)),
+        )
+        .unwrap();
+        assert_eq!(errors, [("A".into(), DataParseError::missing("funding"))]);
+        assert!(!frames.is_empty());
+        assert!(frames.iter().all(|frame| frame.pair_id
+            == arb_domain::market_pair_id(Venue::Hyperliquid, MarketType::Futures, "B")));
+    }
+
     #[test]
     fn parses_hourly_funding_history_rate_and_premium() {
         // Shape captured from Info `fundingHistory` on 2026-10-19.
@@ -599,7 +674,7 @@ mod tests {
     #[test]
     fn resolves_sparse_spot_context_by_coin_instead_of_array_position() {
         let result = parse_contexts_filtered(
-            r#"[{"universe":[{"name":"@107"}]},[{"coin":"@105","dayBaseVlm":"1","dayNtlVlm":"2"},{"coin":"@107","dayBaseVlm":"3","dayNtlVlm":"4"}]]"#,
+            r#"[{"universe":[{"name":"@107"}]},[{"coin":"@105","markPx":"1","dayBaseVlm":"1","dayNtlVlm":"2"},{"coin":"@107","markPx":"1","dayBaseVlm":"3","dayNtlVlm":"4"}]]"#,
             MarketType::Spot,
             1,
             &HashSet::from(["@107".to_owned()]),

@@ -36,6 +36,7 @@ static SCHEMA: CredentialSchema = CredentialSchema {
 };
 
 fn credentials(values: &VenueCredentials) -> HyperliquidCredentials {
+    // A missing key is handled by the signer credential validator.
     HyperliquidCredentials::new(
         values.get("api_private_key").unwrap_or_default().to_owned(),
         true,
@@ -226,6 +227,7 @@ async fn diagnostics(
 ) -> Result<HyperliquidConnectionDiagnostics, AccountDataError> {
     HyperliquidConnectionDiagnosticsAdapter::new(
         credentials(values),
+        // An empty selection lets diagnostics resolve the signer account.
         values.get("subaccount").unwrap_or_default().to_owned(),
     )?
     .diagnose()

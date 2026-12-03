@@ -78,6 +78,7 @@ impl HyperliquidConnectionDiagnosticsAdapter {
         if requested_account != master {
             let target_role = self.user_role(&requested_account).await?;
             let target_role_name = role_name(&target_role)?;
+            // An absent or malformed master address fails the ownership comparison.
             let target_master = role_address(&target_role, "master")
                 .and_then(normalize_address)
                 .unwrap_or_default();

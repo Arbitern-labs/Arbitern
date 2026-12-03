@@ -243,17 +243,19 @@ fn parse_spot_assets(
                     ))
                 })?;
             let size_decimals = required_u32(base, "szDecimals")?;
+            let size_decimals = u8::try_from(size_decimals).map_err(|_| {
+                OrderExecutionError::Protocol("Hyperliquid spot szDecimals is out of range".into())
+            })?;
+            let max_price_decimals = 8_u8.checked_sub(size_decimals).ok_or_else(|| {
+                OrderExecutionError::Protocol("Hyperliquid spot szDecimals is out of range".into())
+            })?;
             Ok(crate::HyperliquidAssetSpec {
                 instrument,
                 asset_index: SPOT_ASSET_BASE.checked_add(pair_index).ok_or_else(|| {
                     OrderExecutionError::Protocol("Hyperliquid spot asset index overflow".into())
                 })?,
-                size_decimals: u8::try_from(size_decimals).map_err(|_| {
-                    OrderExecutionError::Protocol(
-                        "Hyperliquid spot szDecimals is out of range".into(),
-                    )
-                })?,
-                max_price_decimals: u8::try_from(8_u32.saturating_sub(size_decimals)).unwrap_or(0),
+                size_decimals,
+                max_price_decimals,
             })
         })
         .collect()
