@@ -12,6 +12,19 @@ pub(crate) fn order_identifier(locator: &OrderLocator) -> (&'static str, &str) {
     )
 }
 
+pub(crate) fn submit_response_error(
+    order: &arb_domain::SubmitOrder,
+    error: arb_ports::OrderExecutionError,
+) -> arb_ports::OrderExecutionError {
+    use arb_ports::OrderExecutionError;
+    match error {
+        OrderExecutionError::Transport(detail) | OrderExecutionError::Protocol(detail) => {
+            OrderExecutionError::indeterminate(order, detail)
+        }
+        error => error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

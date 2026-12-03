@@ -306,14 +306,19 @@ impl OrderExecutionPort for AsterFuturesOrderAdapter {
             ORDER_PATH,
             &params,
         )
-        .await?;
+        .await
+        .map_err(|error| crate::execution::shared::submit_response_error(&order, error))?;
+        let venue_order_id = required_id(&value, "orderId")
+            .map_err(|error| crate::execution::shared::submit_response_error(&order, error))?;
+        let immediately_filled = required_decimal(&value, "executedQty")
+            .map_err(|error| crate::execution::shared::submit_response_error(&order, error))?;
         Ok(OrderAcknowledgement {
             venue: Venue::Aster,
             market_type: MarketType::Futures,
             instrument: order.instrument,
-            venue_order_id: required_id(&value, "orderId")?,
+            venue_order_id,
             client_order_id: order.client_order_id,
-            immediately_filled: required_decimal(&value, "executedQty")?,
+            immediately_filled,
         })
     }
 }

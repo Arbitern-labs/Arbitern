@@ -3,6 +3,7 @@
 //! 也集中判断「合约账户尚未激活」这一 Gate 拒绝语义，供发现、权益与快照共用。
 //! 本模块不决定产品路由、交易所响应 schema、账户快照、订单策略或私有 WebSocket 生命周期。
 
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{OrderLocator, OrderState, OrderStatus, SubmitOrder, Venue};
 use arb_ports::{AccountDataError, OrderExecutionError};
 use hmac::{Hmac, Mac};
@@ -259,8 +260,44 @@ pub(crate) fn gate_spot_market_buy(value: &Value) -> bool {
             .is_some_and(|order_type| order_type.eq_ignore_ascii_case("market"))
 }
 
-pub(crate) fn gate_spot_base_fill(value: &Value) -> Option<Decimal> {
-    decimal(value, &["filled_amount", "filled_size", "executed_qty"])
+pub(crate) fn gate_spot_base_fill(value: &Value) -> Result<Option<Decimal>, DataParseError> {
+    optional_decimal(value, &["filled_amount", "filled_size", "executed_qty"])
+}
+
+pub(crate) fn optional_decimal(
+    row: &Value,
+    fields: &[&'static str],
+) -> Result<Option<Decimal>, DataParseError> {
+    for &field in fields {
+        if let Some(value) = row.get(field) {
+            return match value {
+                Value::String(text) => text.parse().ok(),
+                Value::Number(number) => number.to_string().parse().ok(),
+                _ => None,
+            }
+            .map(Some)
+            .ok_or_else(|| DataParseError::unparseable(field));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn required_decimal(
+    row: &Value,
+    fields: &[&'static str],
+) -> Result<Decimal, DataParseError> {
+    optional_decimal(row, fields)?.ok_or_else(|| DataParseError::missing(fields[0]))
+}
+
+pub(crate) fn filled_from_remaining(
+    requested: Decimal,
+    remaining: Decimal,
+) -> Result<Decimal, DataParseError> {
+    let filled = requested.abs() - remaining.abs();
+    if filled < Decimal::ZERO {
+        return Err(DataParseError::implausible("left"));
+    }
+    Ok(filled)
 }
 
 pub(crate) fn normalize_order_state(
@@ -275,38 +312,35 @@ pub(crate) fn normalize_order_state_with_multiplier(
     value: &Value,
     quantity_multiplier: Decimal,
 ) -> Result<OrderState, OrderExecutionError> {
-    let wire_requested_quantity = decimal(value, &["amount", "size", "qty"])
-        .map_or(Decimal::ZERO, |quantity| quantity * quantity_multiplier);
-    let left = decimal(value, &["left", "remaining", "remaining_qty"])
-        .map(|remaining| remaining * quantity_multiplier);
     let quote_market_buy = locator.venue == Venue::Gate
         && locator.market_type == arb_domain::MarketType::Spot
         && gate_spot_market_buy(value);
-    let explicit_filled_quantity = gate_spot_base_fill(value)
-        .map(|filled| filled * quantity_multiplier)
-        .filter(|filled| !filled.is_sign_negative());
-    if quote_market_buy && explicit_filled_quantity.is_none() {
-        return Err(OrderExecutionError::Protocol(
-            "Gate Spot market buy has no explicit base fill quantity".into(),
-        ));
-    }
-    let filled_quantity = explicit_filled_quantity
-        .or_else(|| {
-            (!quote_market_buy).then(|| {
-                left.map_or(Decimal::ZERO, |remaining| {
-                    (wire_requested_quantity.abs() - remaining.abs()).max(Decimal::ZERO)
-                })
-            })
-        })
-        .unwrap_or(Decimal::ZERO);
-    // A quote-unit market buy has no base requested quantity in the response.
-    // Keep the current authoritative base fill as the lower bound instead of
-    // leaking the quote budget into the base-unit field.
-    let requested_quantity = if quote_market_buy {
-        filled_quantity
+    let explicit_filled = gate_spot_base_fill(value).map_err(OrderExecutionError::DataParse)?;
+    let (requested_quantity, filled_quantity) = if quote_market_buy {
+        let filled = explicit_filled.ok_or_else(|| {
+            OrderExecutionError::DataParse(DataParseError::missing("filled_amount"))
+        })? * quantity_multiplier;
+        (filled, filled)
     } else {
-        wire_requested_quantity
+        let requested = required_decimal(value, &["amount", "size", "qty"])
+            .map_err(OrderExecutionError::DataParse)?;
+        let filled = if let Some(filled) = explicit_filled {
+            filled
+        } else {
+            let left = required_decimal(value, &["left", "remaining", "remaining_qty"])
+                .map_err(OrderExecutionError::DataParse)?;
+            filled_from_remaining(requested, left).map_err(OrderExecutionError::DataParse)?
+        };
+        (
+            requested * quantity_multiplier,
+            filled * quantity_multiplier,
+        )
     };
+    if filled_quantity < Decimal::ZERO {
+        return Err(OrderExecutionError::DataParse(DataParseError::implausible(
+            "filled_amount",
+        )));
+    }
     let finish_as = value.get("finish_as").and_then(Value::as_str);
     let status_value = value
         .get("status")
@@ -526,7 +560,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(error, OrderExecutionError::Protocol(message) if message.contains("base fill"))
+            matches!(error, OrderExecutionError::DataParse(error) if error == DataParseError::missing("filled_amount"))
         );
     }
 

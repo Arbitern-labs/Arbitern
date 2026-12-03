@@ -6,8 +6,8 @@
 use crate::latency_metrics::{Counter, Metric, count, record_duration};
 use crate::{AccountRuntimeStatus, AccountSupervisor};
 use arb_domain::{
-    AccountScope, AccountWalletProfile, MarketType, OrderAcknowledgement, OrderLocator, OrderState,
-    SubmitOrder, Venue,
+    AccountScope, AccountWalletProfile, LeverageLimits, MarketType, OrderAcknowledgement,
+    OrderLocator, OrderState, PrepareOrder, SubmitOrder, Venue,
 };
 use arb_ports::{
     ExecutionHistoryPort, ExecutionHistoryResolverPort, OrderExecutionError, OrderExecutionPort,
@@ -17,6 +17,7 @@ use arb_ports::{
 use async_trait::async_trait;
 use serde::Serialize;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
@@ -154,6 +155,10 @@ impl AccountExecutionPorts {
                 supervisor: Arc::clone(&supervisor),
             }));
         }
+        self.preparation = Arc::new(ObserveOrderPreparation {
+            inner: self.preparation,
+            supervisor: Arc::clone(&supervisor),
+        });
         self.execution = Arc::new(ReconcileAfterOrderFailure {
             inner: Arc::clone(&self.execution),
             supervisor,
@@ -277,6 +282,37 @@ impl OrderExecutionPort for MeasuredOrderExecution {
     }
 }
 
+struct ObserveOrderPreparation {
+    inner: Arc<dyn OrderPreparationPort>,
+    supervisor: Arc<AccountSupervisor>,
+}
+
+#[async_trait]
+impl OrderPreparationPort for ObserveOrderPreparation {
+    fn instrument_execution_block(&self, instrument: &str) -> Option<&'static str> {
+        self.inner.instrument_execution_block(instrument)
+    }
+
+    async fn prepare_order(&self, preparation: &PrepareOrder) -> Result<(), OrderExecutionError> {
+        let result = self.inner.prepare_order(preparation).await;
+        if let Err(OrderExecutionError::DataParse(error)) = &result {
+            self.supervisor.note_order_data_anomaly(*error).await;
+        }
+        result
+    }
+
+    async fn leverage_limits(
+        &self,
+        instrument: &str,
+    ) -> Result<LeverageLimits, OrderExecutionError> {
+        self.inner.leverage_limits(instrument).await
+    }
+
+    fn cash_balance_asset<'a>(&self, instrument: &str, asset: &'a str) -> Option<Cow<'a, str>> {
+        self.inner.cash_balance_asset(instrument, asset)
+    }
+}
+
 struct ObserveOrderRecovery {
     inner: Arc<dyn OrderRecoveryPort>,
     supervisor: Arc<AccountSupervisor>,
@@ -288,7 +324,7 @@ impl ObserveOrderRecovery {
         result: Result<T, OrderExecutionError>,
     ) -> Result<T, OrderExecutionError> {
         if let Err(OrderExecutionError::DataParse(error)) = &result {
-            self.supervisor.note_recovery_anomaly(*error).await;
+            self.supervisor.note_order_data_anomaly(*error).await;
         }
         result
     }
@@ -345,7 +381,9 @@ impl OrderExecutionPort for ReconcileAfterOrderFailure {
         order: SubmitOrder,
     ) -> Result<OrderAcknowledgement, OrderExecutionError> {
         let result = self.inner.submit_order(order).await;
-        if order_result_requires_reconcile(&result) {
+        if let Err(OrderExecutionError::DataParse(error)) = &result {
+            self.supervisor.note_order_data_anomaly(*error).await;
+        } else if order_result_requires_reconcile(&result) {
             self.supervisor.request_reconcile();
         }
         result

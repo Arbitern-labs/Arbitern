@@ -10,6 +10,7 @@ use crate::{
     shared::{FUTURES_BASE, SPOT_BASE},
 };
 use adapter_polling::websocket::send as send_ws;
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     FundingRateQuote, HistoricalRatePoint, InstrumentKind, InstrumentMetadata,
     InstrumentTradingStatus, KlinePoint, MarketChannel, MarketFrame, MarketType, ReferenceData,
@@ -117,7 +118,7 @@ pub(crate) async fn fetch_instrument_metadata(
         .timeout(METADATA_REQUEST_TIMEOUT)
         .build()?;
     let metadata = fetch_metadata(profile, &client).await?;
-    select_metadata(metadata, profile, subscription.instrument.as_str())
+    select_metadata(metadata, subscription.instrument.as_str())
 }
 
 fn validate_subscription(
@@ -140,26 +141,29 @@ fn validate_subscription(
 }
 
 fn select_metadata(
-    events: Vec<ReferenceData>,
-    profile: AsterMarketProfile,
+    events: Vec<MetadataRow>,
     instrument: &str,
 ) -> Result<InstrumentMetadata, AsterMarketError> {
     events
         .into_iter()
-        .find_map(|event| match event {
-            ReferenceData::Instrument(metadata)
-                if metadata.venue == Venue::Aster
-                    && metadata.market_type == profile.market_type
-                    && metadata.instrument == instrument =>
-            {
-                Some(*metadata)
+        .find_map(|row| match row {
+            MetadataRow::Valid(metadata) if metadata.instrument == instrument => {
+                Some(Ok(*metadata))
             }
+            MetadataRow::Invalid {
+                instrument: symbol,
+                error,
+            } if symbol == instrument => Some(Err(AsterMarketError::DataAnomaly {
+                symbol: Some(symbol),
+                error,
+            })),
             _ => None,
         })
-        .ok_or_else(|| {
-            AsterMarketError::Protocol(format!(
-                "missing Aster instrument metadata for {instrument}"
-            ))
+        .unwrap_or_else(|| {
+            Err(AsterMarketError::DataAnomaly {
+                symbol: Some(instrument.into()),
+                error: DataParseError::missing("instrument"),
+            })
         })
 }
 
@@ -580,7 +584,14 @@ impl AsterPublicSession {
         active: &mut HashSet<Subscription>,
         pending: &mut HashMap<u64, PendingOperation>,
     ) -> Result<(), AsterMarketError> {
-        match parse_message(text, self.profile.market_type, unix_nanos()?)? {
+        let message = match parse_message(text, self.profile.market_type, unix_nanos()?) {
+            Err(AsterMarketError::DataAnomaly { symbol, error }) => {
+                self.report(AdapterState::DataAnomaly { symbol, error });
+                return Ok(());
+            }
+            result => result?,
+        };
+        match message {
             Inbound::Acknowledged(id) => {
                 let Some(operation) = pending.remove(&id) else {
                     self.report(AdapterState::ProtocolError(format!(
@@ -737,10 +748,6 @@ struct CombinedDepth {
 
 #[derive(Deserialize)]
 struct DepthData {
-    #[serde(rename = "E")]
-    event_time_ms: i64,
-    #[serde(rename = "T", default)]
-    transaction_time_ms: Option<i64>,
     #[serde(rename = "s")]
     symbol: String,
     #[serde(rename = "u")]
@@ -869,38 +876,62 @@ fn parse_message(
             .map(Inbound::Acknowledged)
             .ok_or_else(|| AsterMarketError::Protocol("acknowledgement omitted id".into()));
     }
+    let data = &root["data"];
+    let field = "T";
+    let error = match data.get(field) {
+        None => Some(DataParseError::missing(field)),
+        Some(value) if !value.is_i64() => Some(DataParseError::unparseable(field)),
+        Some(_) => None,
+    };
+    if let Some(error) = error {
+        return Err(AsterMarketError::DataAnomaly {
+            symbol: data["s"].as_str().map(str::to_owned),
+            error,
+        });
+    }
+    let exchange_timestamp_ns = data[field]
+        .as_i64()
+        .and_then(|millis| millis.checked_mul(1_000_000))
+        .filter(|nanos| *nanos > 0)
+        .ok_or_else(|| AsterMarketError::DataAnomaly {
+            symbol: data["s"].as_str().map(str::to_owned),
+            error: DataParseError::implausible(field),
+        })?;
     let event: CombinedDepth = serde_json::from_value(root)?;
     if !event.stream.ends_with("@depth20@100ms") {
         return Err(AsterMarketError::Protocol(
             "unexpected Aster public stream".into(),
         ));
     }
+    let anomaly = |error| AsterMarketError::DataAnomaly {
+        symbol: Some(event.data.symbol.clone()),
+        error,
+    };
     let bid = event
         .data
         .bids
         .first()
-        .ok_or_else(|| AsterMarketError::Protocol("depth update omitted best bid".into()))?;
+        .ok_or_else(|| anomaly(DataParseError::missing("b")))?;
     let ask = event
         .data
         .asks
         .first()
-        .ok_or_else(|| AsterMarketError::Protocol("depth update omitted best ask".into()))?;
-    let exchange_timestamp_ns = event
-        .data
-        .transaction_time_ms
-        .unwrap_or(event.data.event_time_ms)
-        .checked_mul(1_000_000)
-        .ok_or_else(|| AsterMarketError::Protocol("timestamp is out of range".into()))?;
+        .ok_or_else(|| anomaly(DataParseError::missing("a")))?;
+    let depth_decimal = |field, value: &str| {
+        value
+            .parse::<Decimal>()
+            .map_err(|_| anomaly(DataParseError::unparseable(field)))
+    };
     let frame = MarketFrame::new(
         market_pair_id(Venue::Aster, market_type, &event.data.symbol),
         Some(event.data.update_id),
         exchange_timestamp_ns,
         received_timestamp_ns.saturating_sub(exchange_timestamp_ns),
         [
-            (TickType::BidPrice, decimal("bid price", &bid[0])?),
-            (TickType::BidSize, decimal("bid size", &bid[1])?),
-            (TickType::AskPrice, decimal("ask price", &ask[0])?),
-            (TickType::AskSize, decimal("ask size", &ask[1])?),
+            (TickType::BidPrice, depth_decimal("bid_price", &bid[0])?),
+            (TickType::BidSize, depth_decimal("bid_size", &bid[1])?),
+            (TickType::AskPrice, depth_decimal("ask_price", &ask[0])?),
+            (TickType::AskSize, depth_decimal("ask_size", &ask[1])?),
         ],
     )?;
     Ok(Inbound::Market(frame))
@@ -957,12 +988,40 @@ async fn fetch_and_write_metadata(
                 .iter()
                 .map(|item| item.instrument.as_str())
                 .collect::<HashSet<_>>();
-            for event in events.into_iter().filter(|event| {
-                matches!(event, ReferenceData::Instrument(item) if instruments.contains(item.instrument.as_str()))
-            }) {
-                market_store.write(event).await;
+            for row in events {
+                match row {
+                    MetadataRow::Valid(item) if instruments.contains(item.instrument.as_str()) => {
+                        market_store.write(ReferenceData::Instrument(item)).await;
+                    }
+                    MetadataRow::Invalid { instrument, error }
+                        if instruments.contains(instrument.as_str()) =>
+                    {
+                        market_store
+                            .reject_instrument_metadata(
+                                Venue::Aster,
+                                profile.market_type,
+                                &instrument,
+                                error,
+                            )
+                            .await;
+                    }
+                    _ => {}
+                }
             }
             true
+        }
+        Err(AsterMarketError::DataAnomaly { error, .. }) => {
+            for subscription in desired {
+                market_store
+                    .reject_instrument_metadata(
+                        Venue::Aster,
+                        profile.market_type,
+                        &subscription.instrument,
+                        error,
+                    )
+                    .await;
+            }
+            false
         }
         Err(error) => {
             let _ = status.try_send(AdapterStatus {
@@ -978,7 +1037,7 @@ async fn fetch_and_write_metadata(
 async fn fetch_metadata(
     profile: AsterMarketProfile,
     client: &Client,
-) -> Result<Vec<ReferenceData>, AsterMarketError> {
+) -> Result<Vec<MetadataRow>, AsterMarketError> {
     let (text, received_timestamp_ns) = request(
         profile,
         client,
@@ -1008,83 +1067,141 @@ async fn request(
     Ok((text, unix_nanos()?))
 }
 
+enum MetadataRow {
+    Valid(Box<InstrumentMetadata>),
+    Invalid {
+        instrument: String,
+        error: DataParseError,
+    },
+}
+
 fn parse_metadata(
     text: &str,
     market_type: MarketType,
     received_timestamp_ns: i64,
-) -> Result<Vec<ReferenceData>, AsterMarketError> {
-    let root: Value = serde_json::from_str(text)?;
+) -> Result<Vec<MetadataRow>, AsterMarketError> {
+    let anomaly = |error| AsterMarketError::DataAnomaly {
+        symbol: None,
+        error,
+    };
+    let root: Value =
+        serde_json::from_str(text).map_err(|_| anomaly(DataParseError::unparseable("response")))?;
     let exchange_timestamp_ns = root["serverTime"]
         .as_i64()
         .filter(|value| *value > 0)
         .and_then(|value| value.checked_mul(1_000_000))
         .unwrap_or(received_timestamp_ns);
-    let symbols = root["symbols"]
+    let symbols = root
+        .get("symbols")
+        .ok_or_else(|| anomaly(DataParseError::missing("symbols")))?
         .as_array()
-        .ok_or_else(|| AsterMarketError::Protocol("exchangeInfo omitted symbols".into()))?;
+        .ok_or_else(|| anomaly(DataParseError::unparseable("symbols")))?;
     let mut events = Vec::new();
     for item in symbols {
-        if market_type == MarketType::Futures && item["contractType"].as_str() != Some("PERPETUAL")
-        {
-            continue;
-        }
-        // Non-TRADING symbols (SETTLING, PENDING_TRADING, ...) still publish as halted metadata.
-        let status = item["status"].as_str().unwrap_or("UNKNOWN");
-        let filters = item["filters"]
-            .as_array()
-            .ok_or_else(|| AsterMarketError::Protocol("symbol omitted filters".into()))?;
-        let instrument = string_field(item, "symbol")?;
-        if market_type == MarketType::Spot && instrument.starts_with("TEST") {
-            continue;
-        }
-        let metadata = InstrumentMetadata {
-            pair: market_pair(Venue::Aster, market_type, instrument),
-            venue: Venue::Aster,
-            market_type,
-            instrument: instrument.into(),
-            base_asset: string_field(item, "baseAsset")?.into(),
-            quote_asset: string_field(item, "quoteAsset")?.into(),
-            settle_asset: (market_type == MarketType::Futures)
-                .then(|| item["marginAsset"].as_str().map(str::to_owned))
-                .flatten(),
-            instrument_kind: if market_type == MarketType::Futures {
-                InstrumentKind::Perpetual
-            } else {
-                InstrumentKind::Spot
-            },
-            contract_multiplier: None,
-            contract_multiplier_asset: None,
-            price_tick: filter_decimal(filters, "PRICE_FILTER", "tickSize"),
-            quantity_step: filter_decimal(filters, "LOT_SIZE", "stepSize"),
-            min_quantity: filter_decimal(filters, "LOT_SIZE", "minQty"),
-            max_market_quantity: filter_decimal(filters, "MARKET_LOT_SIZE", "maxQty"),
-            min_notional: notional_filter(filters),
-            status: status.into(),
-            trading_status: if status == "TRADING" {
-                InstrumentTradingStatus::Trading
-            } else {
-                InstrumentTradingStatus::Halted
-            },
-            maintenance_margin_tiers: None,
-            risk_limit_source: if market_type == MarketType::Futures {
-                RiskLimitSource::ExchangeFiltersFallback
-            } else {
-                RiskLimitSource::NotApplicable
-            },
-            time: exchange_timestamp_ns,
-            timeliness: received_timestamp_ns.saturating_sub(exchange_timestamp_ns),
-            source: format!(
-                "REST {}",
-                if market_type == MarketType::Futures {
-                    "/fapi/v3/exchangeInfo"
-                } else {
-                    "/api/v3/exchangeInfo"
-                }
-            ),
+        let instrument = metadata_text(item, "symbol").map_err(anomaly)?;
+        let row = if market_type == MarketType::Futures {
+            match metadata_text(item, "contractType") {
+                Ok("PERPETUAL") => parse_metadata_row(
+                    item,
+                    market_type,
+                    instrument,
+                    exchange_timestamp_ns,
+                    received_timestamp_ns,
+                ),
+                Ok(_) => continue,
+                Err(error) => Err(error),
+            }
+        } else {
+            if instrument.starts_with("TEST") {
+                continue;
+            }
+            parse_metadata_row(
+                item,
+                market_type,
+                instrument,
+                exchange_timestamp_ns,
+                received_timestamp_ns,
+            )
         };
-        events.push(ReferenceData::Instrument(Box::new(metadata)));
+        events.push(match row {
+            Ok(metadata) => MetadataRow::Valid(Box::new(metadata)),
+            Err(error) => MetadataRow::Invalid {
+                instrument: instrument.into(),
+                error,
+            },
+        });
     }
     Ok(events)
+}
+
+fn metadata_text<'a>(row: &'a Value, field: &'static str) -> Result<&'a str, DataParseError> {
+    row.get(field)
+        .ok_or_else(|| DataParseError::missing(field))?
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| DataParseError::unparseable(field))
+}
+
+fn parse_metadata_row(
+    item: &Value,
+    market_type: MarketType,
+    instrument: &str,
+    exchange_timestamp_ns: i64,
+    received_timestamp_ns: i64,
+) -> Result<InstrumentMetadata, DataParseError> {
+    let status = metadata_text(item, "status")?;
+    let filters = item
+        .get("filters")
+        .ok_or_else(|| DataParseError::missing("filters"))?
+        .as_array()
+        .ok_or_else(|| DataParseError::unparseable("filters"))?;
+    let metadata = InstrumentMetadata {
+        pair: market_pair(Venue::Aster, market_type, instrument),
+        venue: Venue::Aster,
+        market_type,
+        instrument: instrument.into(),
+        base_asset: metadata_text(item, "baseAsset")?.into(),
+        quote_asset: metadata_text(item, "quoteAsset")?.into(),
+        settle_asset: (market_type == MarketType::Futures)
+            .then(|| metadata_text(item, "marginAsset").map(str::to_owned))
+            .transpose()?,
+        instrument_kind: if market_type == MarketType::Futures {
+            InstrumentKind::Perpetual
+        } else {
+            InstrumentKind::Spot
+        },
+        contract_multiplier: None,
+        contract_multiplier_asset: None,
+        price_tick: filter_decimal(filters, "PRICE_FILTER", "tickSize"),
+        quantity_step: filter_decimal(filters, "LOT_SIZE", "stepSize"),
+        min_quantity: filter_decimal(filters, "LOT_SIZE", "minQty"),
+        max_market_quantity: filter_decimal(filters, "MARKET_LOT_SIZE", "maxQty"),
+        min_notional: notional_filter(filters),
+        status: status.into(),
+        trading_status: if status == "TRADING" {
+            InstrumentTradingStatus::Trading
+        } else {
+            InstrumentTradingStatus::Halted
+        },
+        maintenance_margin_tiers: None,
+        risk_limit_source: if market_type == MarketType::Futures {
+            RiskLimitSource::ExchangeFiltersFallback
+        } else {
+            RiskLimitSource::NotApplicable
+        },
+        time: exchange_timestamp_ns,
+        timeliness: received_timestamp_ns.saturating_sub(exchange_timestamp_ns),
+        source: format!(
+            "REST {}",
+            if market_type == MarketType::Futures {
+                "/fapi/v3/exchangeInfo"
+            } else {
+                "/api/v3/exchangeInfo"
+            }
+        ),
+    };
+    arb_domain::data_anomaly::validate_instrument(&metadata)?;
+    Ok(metadata)
 }
 
 fn string_field<'a>(item: &'a Value, field: &'static str) -> Result<&'a str, AsterMarketError> {
@@ -1175,6 +1292,11 @@ pub(crate) async fn run_adapter(
 
 #[derive(Debug, Error)]
 pub(crate) enum AsterMarketError {
+    #[error("{error}")]
+    DataAnomaly {
+        symbol: Option<String>,
+        error: DataParseError,
+    },
     #[error("invalid subscription: {0}")]
     InvalidSubscription(String),
     #[error("Aster protocol error: {0}")]
@@ -1202,6 +1324,25 @@ pub(crate) enum AsterMarketError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depth_rejects_missing_and_malformed_transaction_time() {
+        for market in [MarketType::Spot, MarketType::Futures] {
+            for (timestamp, expected) in [
+                ("", DataParseError::missing("T")),
+                (r#","T":"invalid""#, DataParseError::unparseable("T")),
+            ] {
+                let text = format!(
+                    r#"{{"stream":"btcusdt@depth20@100ms","data":{{"s":"BTCUSDT","E":1720000000000{timestamp}}}}}"#
+                );
+                assert!(
+                    matches!(parse_message(&text, market, 1_720_000_000_000_000_000),
+                    Err(AsterMarketError::DataAnomaly { symbol: Some(symbol), error })
+                        if symbol == "BTCUSDT" && error == expected)
+                );
+            }
+        }
+    }
 
     #[test]
     fn parses_settled_funding_points() {
@@ -1368,6 +1509,18 @@ mod tests {
     }
 
     #[test]
+    fn invalid_metadata_row_retains_instrument_identity_for_halting() {
+        let events = parse_metadata(
+            r#"{"symbols":[{"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT","filters":[{"filterType":"PRICE_FILTER","tickSize":"0"},{"filterType":"LOT_SIZE","minQty":"0.001","stepSize":"0.001"}]}]}"#,
+            MarketType::Spot, 1,
+        ).unwrap();
+        assert!(
+            matches!(&events[0], MetadataRow::Invalid { instrument, error }
+            if instrument == "BTCUSDT" && *error == DataParseError::implausible("price_tick"))
+        );
+    }
+
+    #[test]
     fn parses_aster_exchange_info_into_domain_metadata() {
         let events = parse_metadata(
             r#"{"serverTime":1720000000000,"symbols":[{"symbol":"BTCUSDT","contractType":"PERPETUAL","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT","marginAsset":"USDT","filters":[{"filterType":"PRICE_FILTER","tickSize":"0.1"},{"filterType":"LOT_SIZE","minQty":"0.001","stepSize":"0.001"},{"filterType":"MIN_NOTIONAL","notional":"5"}]}]}"#,
@@ -1375,7 +1528,7 @@ mod tests {
             1_720_000_000_001_000_000,
         )
         .unwrap();
-        let ReferenceData::Instrument(metadata) = &events[0] else {
+        let MetadataRow::Valid(metadata) = &events[0] else {
             panic!("expected instrument metadata");
         };
         assert_eq!(metadata.venue, Venue::Aster);

@@ -10,6 +10,7 @@ use crate::{
     market_data::cross_ex::router::{CrossExBusiness, parse_cross_ex_symbol},
 };
 use adapter_polling::websocket::{IDLE_TIMEOUT, send as send_ws};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountEvent, AccountOrderCause, AccountOrderKey, AccountOrderUpdate,
     AccountPosition, AccountSnapshotRequest, BalanceKey, LiquidityRole, MarketType, OrderSide,
@@ -280,33 +281,9 @@ fn parse_order(
         return Ok(None);
     };
     let (requested, filled) = (requested * multiplier, filled * multiplier);
-    let state = first_optional_text(row, &["status", "state"]).unwrap_or("open");
-    let finish_as = optional_text(row, "finish_as").unwrap_or_default();
-    let status = match state {
-        "open" | "put" | "OPEN" | "NEW" => {
-            if filled.is_zero() {
-                OrderStatus::Open
-            } else {
-                OrderStatus::PartiallyFilled
-            }
-        }
-        "closed" | "finished" => {
-            if finish_as == "filled" || (!quote_market_buy && filled >= requested) {
-                OrderStatus::Filled
-            } else {
-                OrderStatus::Cancelled
-            }
-        }
-        "cancelled" | "canceled" | "CANCELLED" | "CANCELED" => OrderStatus::Cancelled,
-        "PARTIALLY_FILLED" => OrderStatus::PartiallyFilled,
-        "FILLED" => OrderStatus::Filled,
-        "REJECT" | "REJECTED" | "FAIL" => OrderStatus::Rejected,
-        other => {
-            return Err(AccountDataError::Transport(format!(
-                "unknown Gate order status {other}"
-            )));
-        }
-    };
+    let (status, reason) =
+        order_status(row, plane, market_type, requested, filled, quote_market_buy)?;
+    // Regular orders can omit source annotations.
     let attribute = first_optional_text(row, &["attribute", "finish_as", "text"])
         .unwrap_or_default()
         .to_ascii_uppercase();
@@ -349,11 +326,74 @@ fn parse_order(
             &["fill_price", "avg_deal_price", "avg_price"],
         ),
         cause,
-        reason: (!finish_as.is_empty()).then(|| finish_as.into()),
+        reason,
         source_version: first_u64(row, &["update_id", "update_time_ms", "update_time"]),
         observed_at_ns,
         source: "Gate private WS order".into(),
     }))
+}
+
+fn order_status(
+    row: &Value,
+    plane: StreamPlane,
+    market_type: MarketType,
+    requested: Decimal,
+    filled: Decimal,
+    quote_market_buy: bool,
+) -> Result<(OrderStatus, Option<String>), AccountDataError> {
+    // Native spot order pushes carry an event where REST and derivatives carry status.
+    let state = if plane == StreamPlane::Gate
+        && matches!(market_type, MarketType::Spot | MarketType::CrossMargin)
+    {
+        first_text(row, &["status", "state", "event"])?
+    } else {
+        first_text(row, &["status", "state"])?
+    };
+    let finish_as = match row.get("finish_as") {
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| DataParseError::unparseable("finish_as"))?,
+        ),
+        // Open orders and terminal states such as FILLED need no separate finish reason.
+        None => None,
+    };
+    let status = match state {
+        "open" | "put" | "update" | "OPEN" | "NEW" => {
+            if filled.is_zero() {
+                OrderStatus::Open
+            } else {
+                OrderStatus::PartiallyFilled
+            }
+        }
+        "closed" | "finished" | "finish" => {
+            if finish_as == Some("filled") || (!quote_market_buy && filled >= requested) {
+                OrderStatus::Filled
+            } else {
+                finish_as
+                    .filter(|reason| !reason.is_empty())
+                    .ok_or_else(|| {
+                        if row.get("finish_as").is_some() {
+                            DataParseError::unparseable("finish_as")
+                        } else {
+                            DataParseError::missing("finish_as")
+                        }
+                    })?;
+                OrderStatus::Cancelled
+            }
+        }
+        "cancelled" | "canceled" | "CANCELLED" | "CANCELED" => OrderStatus::Cancelled,
+        "PARTIALLY_FILLED" => OrderStatus::PartiallyFilled,
+        "FILLED" => OrderStatus::Filled,
+        "REJECT" | "REJECTED" | "FAIL" => OrderStatus::Rejected,
+        _ => return Err(DataParseError::unparseable("status").into()),
+    };
+    Ok((
+        status,
+        finish_as
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned),
+    ))
 }
 
 fn gate_order_quantities(
@@ -364,21 +404,22 @@ fn gate_order_quantities(
     let quote_market_buy =
         plane == StreamPlane::Gate && market_type == MarketType::Spot && gate_spot_market_buy(row);
     let requested_wire = first_decimal(row, &["size", "amount", "qty"])?.abs();
-    let explicit_filled = gate_spot_base_fill(row).map(|value| value.abs());
+    let explicit_filled = gate_spot_base_fill(row)?;
     if quote_market_buy && explicit_filled.is_none() {
         // Gate Spot order notifications can expose only quote left; usertrades
         // remains the independent base-unit fill source.
         return Ok(None);
     }
-    let filled = explicit_filled
-        .or_else(|| {
-            (!quote_market_buy).then(|| {
-                first_optional_decimal(row, &["left"]).map_or(Decimal::ZERO, |left| {
-                    (requested_wire - left.abs()).max(Decimal::ZERO)
-                })
-            })
-        })
-        .unwrap_or(Decimal::ZERO);
+    let filled = match explicit_filled {
+        Some(filled) if filled >= Decimal::ZERO => filled,
+        Some(_) => {
+            return Err(DataParseError::implausible("filled_amount").into());
+        }
+        None => crate::shared::private::filled_from_remaining(
+            requested_wire,
+            first_decimal(row, &["left", "remaining", "remaining_qty"])?,
+        )?,
+    };
     let requested = if quote_market_buy {
         filled
     } else {
@@ -527,8 +568,7 @@ fn parse_balance(
     let exchange = (plane == StreamPlane::CrossEx)
         .then(|| first_text(row, &["exchange_type"]))
         .transpose()?;
-    let available = first_optional_decimal(row, &["available", "available_balance", "balance"])
-        .unwrap_or(Decimal::ZERO);
+    let available = first_decimal(row, &["available", "available_balance", "balance"])?;
     let total = first_optional_decimal(row, &["total", "equity", "balance"]).unwrap_or(available);
     let version = first_u64(row, &["time_ms", "update_time", "uTime"]);
     events.push(AccountEvent::Balance(AccountBalance {
@@ -647,10 +687,8 @@ fn contract_multiplier(
 fn optional_text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
 }
-fn first_decimal(value: &Value, fields: &[&str]) -> Result<Decimal, AccountDataError> {
-    first_optional_decimal(value, fields).ok_or_else(|| {
-        AccountDataError::Transport(format!("invalid Gate private decimal {fields:?}"))
-    })
+fn first_decimal(value: &Value, fields: &[&'static str]) -> Result<Decimal, AccountDataError> {
+    Ok(crate::shared::private::required_decimal(value, fields)?)
 }
 fn first_optional_decimal(value: &Value, fields: &[&str]) -> Option<Decimal> {
     fields.iter().find_map(|field| {
@@ -714,6 +752,27 @@ mod tests {
     }
 
     /// 没有受管币对的账户仍要同步余额：空品种列表不能让私有流反复被拒并重连。
+    #[test]
+    fn private_spot_event_uses_base_remaining_and_reports_invalid_data() {
+        use arb_domain::data_anomaly::DataErrorKind;
+
+        for (row, expected) in [
+            (json!({"amount":"2"}), DataErrorKind::Missing),
+            (
+                json!({"amount":"2", "left":"unknown"}),
+                DataErrorKind::Unparseable,
+            ),
+            (
+                json!({"amount":"2", "left":"3"}),
+                DataErrorKind::Implausible,
+            ),
+        ] {
+            let error =
+                gate_order_quantities(&row, StreamPlane::Gate, MarketType::Spot).unwrap_err();
+            assert_eq!(error.data_anomaly(), Some((expected, "left")));
+        }
+    }
+
     #[test]
     fn accepts_an_account_without_managed_instruments() {
         let mut empty = request();

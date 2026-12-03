@@ -140,8 +140,8 @@ impl AccountSupervisor {
     }
 
     /// Degrade opening admission immediately and let the background snapshot task publish
-    /// the anomaly. Recovery can run while a combo lock is held.
-    pub(crate) async fn note_recovery_anomaly(&self, error: DataParseError) {
+    /// the anomaly. Execution and recovery can run while a combo lock is held.
+    pub(crate) async fn note_order_data_anomaly(&self, error: DataParseError) {
         {
             let mut pending = self.deferred_anomalies.lock().await;
             self.update_status(|status| {
@@ -636,7 +636,7 @@ mod tests {
         let started = Instant::now();
         let status = supervisor.subscribe_status();
         supervisor
-            .note_recovery_anomaly(DataParseError::missing("filled_quantity"))
+            .note_order_data_anomaly(DataParseError::missing("filled_quantity"))
             .await;
         supervisor.record_snapshot_success(Some(started)).await;
         supervisor.reconcile_now().await.unwrap();

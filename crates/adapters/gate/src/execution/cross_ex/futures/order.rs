@@ -204,9 +204,46 @@ impl GateCrossExFuturesOrderAdapter {
             serializer.append_pair("symbol", symbol);
             serializer.finish()
         };
-        let value = self.signed_get(POSITIONS_PATH, &query).await?;
-        array_or_data(&value)
+        let value = self
+            .signed_get(POSITIONS_PATH, &query)
+            .await
+            .map_err(|error| match error {
+                OrderExecutionError::Protocol(_) => OrderExecutionError::DataParse(
+                    arb_domain::data_anomaly::DataParseError::unparseable("positions"),
+                ),
+                error => error,
+            })?;
+        array_or_data(&value).map_err(|_| {
+            OrderExecutionError::DataParse(arb_domain::data_anomaly::DataParseError::unparseable(
+                "positions",
+            ))
+        })
     }
+}
+
+fn reducible_position_quantity(
+    rows: &[Value],
+    position_side: &str,
+) -> Result<Decimal, OrderExecutionError> {
+    use arb_domain::data_anomaly::DataParseError;
+    for row in rows {
+        let side = row.get("position_side").ok_or_else(|| {
+            OrderExecutionError::DataParse(DataParseError::missing("position_side"))
+        })?;
+        let side = side
+            .as_str()
+            .filter(|side| matches!(*side, "SINGLE" | "LONG" | "SHORT"))
+            .ok_or_else(|| {
+                OrderExecutionError::DataParse(DataParseError::unparseable("position_side"))
+            })?;
+        if side == position_side {
+            return crate::shared::private::required_decimal(row, &["position_qty"])
+                .map(|quantity| quantity.abs())
+                .map_err(OrderExecutionError::DataParse);
+        }
+    }
+    // A complete response can omit a side with no position.
+    Ok(Decimal::ZERO)
 }
 
 fn order_body(
@@ -240,12 +277,7 @@ impl OrderExecutionPort for GateCrossExFuturesOrderAdapter {
             && below_minimum(spec, order.quantity, order.limit_price)
         {
             let rows = self.position_rows(&order.instrument).await?;
-            let position_quantity = rows
-                .iter()
-                .find(|row| row.get("position_side").and_then(Value::as_str) == Some(position_side))
-                .and_then(|row| decimal(row, "position_qty"))
-                .unwrap_or(Decimal::ZERO)
-                .abs();
+            let position_quantity = reducible_position_quantity(&rows, position_side)?;
             if !position_quantity.is_zero()
                 && order.quantity >= position_quantity
                 && below_minimum(spec, position_quantity, order.limit_price)
@@ -545,7 +577,9 @@ fn indeterminate_from_error(
     error: OrderExecutionError,
 ) -> OrderExecutionError {
     match error {
-        OrderExecutionError::Transport(detail) => OrderExecutionError::indeterminate(order, detail),
+        OrderExecutionError::Transport(detail) | OrderExecutionError::Protocol(detail) => {
+            OrderExecutionError::indeterminate(order, detail)
+        }
         error => error,
     }
 }
@@ -794,6 +828,38 @@ mod tests {
             order.position_side = PositionSide::OneWay;
             assert!(validate(&order, MarketType::Futures).is_err());
         }
+    }
+
+    #[test]
+    fn dust_reduction_requires_a_valid_matching_position_quantity() {
+        use arb_domain::data_anomaly::DataParseError;
+        use serde_json::json;
+
+        for (row, expected) in [
+            (
+                json!({"position_side": "LONG"}),
+                DataParseError::missing("position_qty"),
+            ),
+            (
+                json!({"position_side": "LONG", "position_qty": "unavailable"}),
+                DataParseError::unparseable("position_qty"),
+            ),
+        ] {
+            assert!(matches!(reducible_position_quantity(&[row], "LONG"),
+                Err(OrderExecutionError::DataParse(error)) if error == expected));
+        }
+        assert_eq!(
+            reducible_position_quantity(&[], "LONG").unwrap(),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            reducible_position_quantity(
+                &[json!({"position_side": "SHORT", "position_qty": "-0.002"})],
+                "SHORT"
+            )
+            .unwrap(),
+            Decimal::new(2, 3)
+        );
     }
 
     #[test]

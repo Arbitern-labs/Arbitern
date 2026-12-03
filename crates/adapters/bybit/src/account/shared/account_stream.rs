@@ -323,6 +323,7 @@ fn parse_order(
             )));
         }
     };
+    // Regular order updates may omit the creation reason.
     let create_type = optional_text(row, "createType").unwrap_or_default();
     let normalized_type = create_type.to_ascii_lowercase();
     let cause = if normalized_type.contains("adl") {
@@ -369,20 +370,24 @@ fn parse_execution(
     if instrument(request, market_type, symbol).is_none() {
         return Ok(());
     }
-    if optional_text(row, "execType") == Some("Funding") {
+    let execution_type = text(row, "execType")?;
+    if execution_type == "Funding" {
         events.push(AccountEvent::Funding(FundingPayment {
             account: request.account.clone(),
             market_type,
             instrument: symbol.into(),
             payment_id: text(row, "execId")?.into(),
-            asset: optional_text(row, "feeCurrency").unwrap_or_default().into(),
+            asset: text(row, "feeCurrency")?.into(),
             amount: -decimal(row, "execFee")?,
             timestamp_ns: event_time(row, observed_at_ns),
             source: "Bybit private WS funding execution".into(),
         }));
         return Ok(());
     }
-    let quantity = decimal(row, "execQty")?.abs();
+    let quantity = decimal(row, "execQty")?;
+    if quantity < Decimal::ZERO {
+        return Err(arb_domain::data_anomaly::DataParseError::implausible("execQty").into());
+    }
     if quantity.is_zero() {
         return Ok(());
     }
@@ -402,26 +407,24 @@ fn parse_execution(
             -quantity
         },
         price: decimal(row, "execPrice")?,
-        fee_asset: optional_text(row, "feeCurrency").map(str::to_owned),
+        fee_asset: Some(text(row, "feeCurrency")?.into()),
         // Bybit `execFee` is a positive charge magnitude in private executions. Normalize it to
         // the signed account-fact convention used by history ingestion and Episode accounting.
-        fee: optional_decimal(row, "execFee").map(|value| -value),
+        fee: Some(-decimal(row, "execFee")?),
         liquidity: match row.get("isMaker").and_then(Value::as_bool) {
             Some(true) => LiquidityRole::Maker,
             Some(false) => LiquidityRole::Taker,
             None => LiquidityRole::Unknown,
         },
-        cause: execution_cause(row),
+        cause: execution_cause(execution_type),
         timestamp_ns: event_time(row, observed_at_ns),
         source: "Bybit private WS execution".into(),
     }));
     Ok(())
 }
 
-fn execution_cause(row: &Value) -> AccountOrderCause {
-    let execution_type = optional_text(row, "execType")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+fn execution_cause(execution_type: &str) -> AccountOrderCause {
+    let execution_type = execution_type.to_ascii_lowercase();
     if execution_type.contains("adl") {
         AccountOrderCause::AutoDeleveraging
     } else if execution_type.contains("bust") || execution_type.contains("liquidat") {
@@ -489,16 +492,21 @@ fn order_side(value: &str) -> Result<OrderSide, AccountDataError> {
     }
 }
 
-fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> {
-    optional_text(value, field)
-        .ok_or_else(|| AccountDataError::Transport(format!("missing Bybit private field {field}")))
+fn text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, AccountDataError> {
+    use arb_domain::data_anomaly::DataParseError;
+    let value = value
+        .get(field)
+        .ok_or_else(|| DataParseError::missing(field))?;
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| DataParseError::unparseable(field).into())
 }
 fn optional_text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
 }
-fn decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {
-    optional_decimal(value, field)
-        .ok_or_else(|| AccountDataError::Transport(format!("invalid Bybit decimal field {field}")))
+fn decimal(value: &Value, field: &'static str) -> Result<Decimal, AccountDataError> {
+    Ok(crate::shared::private::required_decimal(value, field)?)
 }
 fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
     optional_text(value, field)
@@ -619,6 +627,32 @@ mod tests {
         };
         assert_eq!(order.status, OrderStatus::PartiallyFilled);
         assert_eq!(order.cause, AccountOrderCause::Liquidation);
+    }
+
+    #[test]
+    fn required_wallet_and_execution_fields_produce_private_anomalies() {
+        use arb_domain::data_anomaly::DataErrorKind;
+
+        for (frame, field, kind) in [
+            (
+                json!({"topic":"wallet","data":[{"coin":[{"coin":"USDT"}]}]}),
+                "walletBalance",
+                DataErrorKind::Missing,
+            ),
+            (
+                json!({"topic":"execution","data":[{"symbol":"BTCUSDT","execType":7}]}),
+                "execType",
+                DataErrorKind::Unparseable,
+            ),
+            (
+                json!({"topic":"execution","data":[{"symbol":"BTCUSDT","execType":"Funding","execId":"f1","execFee":"1"}]}),
+                "feeCurrency",
+                DataErrorKind::Missing,
+            ),
+        ] {
+            let error = parse(&frame, &request(), MarketType::UsdmFutures).unwrap_err();
+            assert_eq!(error.data_anomaly(), Some((kind, field)));
+        }
     }
 
     #[test]

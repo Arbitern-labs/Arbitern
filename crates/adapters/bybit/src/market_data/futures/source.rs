@@ -125,7 +125,8 @@ impl PublicMarketSource for BybitFuturesSource {
             MarketType::Futures,
             &subscription.instrument,
             received,
-        )?;
+        )
+        .map_err(crate::market_data::shared::metadata::BybitMetadataError::into_source_error)?;
         metadata.maintenance_margin_tiers = if let Ok(result) = tokio::time::timeout(
             RISK_LIMIT_TIMEOUT,
             fetch_risk_limit_tiers(client, &subscription.instrument),

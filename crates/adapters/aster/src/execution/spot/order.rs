@@ -103,12 +103,15 @@ impl OrderExecutionPort for AsterSpotOrderAdapter {
             ORDER_PATH,
             &params,
         )
-        .await?;
+        .await
+        .map_err(|error| crate::execution::shared::submit_response_error(&order, error))?;
+        let venue_order_id = required_id(&value, "orderId")
+            .map_err(|error| crate::execution::shared::submit_response_error(&order, error))?;
         Ok(OrderAcknowledgement {
             venue: Venue::Aster,
             market_type: MarketType::Spot,
             instrument: order.instrument,
-            venue_order_id: required_id(&value, "orderId")?,
+            venue_order_id,
             client_order_id: order.client_order_id,
             immediately_filled: Decimal::ZERO,
         })

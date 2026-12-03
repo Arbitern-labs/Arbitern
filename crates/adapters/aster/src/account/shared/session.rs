@@ -9,6 +9,7 @@ use crate::shared::{
     AsterCredentials, FUTURES_BASE, SPOT_BASE, client, signed_request, unix_nanos,
 };
 use adapter_polling::websocket::send as send_ws;
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountEvent, AccountInstrument, AccountOrderCause, AccountOrderKey,
     AccountOrderUpdate, AccountPosition, AccountSnapshot, AccountSnapshotRequest, BalanceKey,
@@ -367,7 +368,12 @@ fn parse_stream_events(
     value: &Value,
     request: &AccountSnapshotRequest,
 ) -> Result<Vec<AccountEvent>, AccountDataError> {
-    let event = value.get("e").and_then(Value::as_str).unwrap_or_default();
+    let event = value
+        .get("e")
+        .ok_or_else(|| DataParseError::missing("e"))?
+        .as_str()
+        .filter(|event| !event.is_empty())
+        .ok_or_else(|| DataParseError::unparseable("e"))?;
     match (profile, event) {
         (StreamProfile::Futures, "ACCOUNT_UPDATE") => futures_account_events(value, request),
         (StreamProfile::Futures, "ORDER_TRADE_UPDATE") => {
@@ -884,6 +890,7 @@ fn order_status(value: &str) -> Result<OrderStatus, AccountDataError> {
 }
 
 fn order_cause(client_order_id: Option<&str>) -> AccountOrderCause {
+    // External orders may omit a client order identifier.
     let client_order_id = client_order_id.unwrap_or_default();
     if client_order_id.starts_with("autoclose-") {
         AccountOrderCause::Liquidation
@@ -913,6 +920,25 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::{accept_async, connect_async, tungstenite::Message};
+
+    #[test]
+    fn missing_or_invalid_private_event_type_degrades_account_data() {
+        use arb_domain::data_anomaly::DataErrorKind;
+
+        for (profile, market) in [
+            (StreamProfile::Spot, MarketType::Spot),
+            (StreamProfile::Futures, MarketType::Futures),
+        ] {
+            let request = account_snapshot_request(Venue::Aster, market);
+            for (row, kind) in [
+                (serde_json::json!({}), DataErrorKind::Missing),
+                (serde_json::json!({"e": 0}), DataErrorKind::Unparseable),
+            ] {
+                let error = parse_stream_events(profile, &row, &request).unwrap_err();
+                assert_eq!(error.data_anomaly(), Some((kind, "e")));
+            }
+        }
+    }
 
     #[test]
     fn empty_futures_scope_does_not_emit_uncovered_positions() {

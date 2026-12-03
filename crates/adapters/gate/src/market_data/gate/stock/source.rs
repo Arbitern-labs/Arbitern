@@ -91,10 +91,7 @@ impl PublicMarketSource for GateStockSource {
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_stock_metadata(
-            &text,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_stock_metadata(&text, &subscription.instrument, received)
+            .map_err(crate::market_data::shared::metadata::GateMetadataError::into_source_error)
     }
 }

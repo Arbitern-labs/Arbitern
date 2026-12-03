@@ -6,11 +6,13 @@
 //! HTTP 请求状态中归一为确定错误；其余错误保留原始拒绝状态，避免把限流、超时和服务错误误判。
 
 use crate::shared::broker::{BITGET_CHANNEL_API_CODE, BITGET_CHANNEL_HEADER};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{OrderLocator, SubmitOrder};
 use arb_ports::{AccountDataError, OrderExecutionError};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
 use reqwest::Method;
+use rust_decimal::Decimal;
 use serde_json::Value;
 use sha2::Sha256;
 use std::{fmt, time::Duration};
@@ -174,11 +176,7 @@ impl BitgetPrivateResponse {
         self,
         default_rejection: &'static str,
     ) -> Result<Value, BitgetPrivateRestError> {
-        let code = self
-            .value
-            .get("code")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let code = response_code(&self.value).map_err(BitgetPrivateRestError::DataParse)?;
         if (200..300).contains(&self.status) && code == "00000" {
             return Ok(self.value);
         }
@@ -195,11 +193,54 @@ impl BitgetPrivateResponse {
     }
 }
 
+pub(crate) fn response_code(row: &Value) -> Result<&str, DataParseError> {
+    row.get("code")
+        .ok_or_else(|| DataParseError::missing("code"))?
+        .as_str()
+        .filter(|code| !code.is_empty())
+        .ok_or_else(|| DataParseError::unparseable("code"))
+}
+
+pub(crate) fn optional_decimal(
+    row: &Value,
+    fields: &[&'static str],
+) -> Result<Option<Decimal>, DataParseError> {
+    for &field in fields {
+        if let Some(value) = row.get(field) {
+            return value
+                .as_str()
+                .and_then(|text| text.parse().ok())
+                .map(Some)
+                .ok_or_else(|| DataParseError::unparseable(field));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn required_decimal(
+    row: &Value,
+    fields: &[&'static str],
+) -> Result<Decimal, DataParseError> {
+    optional_decimal(row, fields)?.ok_or_else(|| DataParseError::missing(fields[0]))
+}
+
+pub(crate) fn order_quantity(
+    row: &Value,
+    fields: &[&'static str],
+) -> Result<Decimal, DataParseError> {
+    let quantity = required_decimal(row, fields)?;
+    if quantity < Decimal::ZERO {
+        return Err(DataParseError::implausible(fields[0]));
+    }
+    Ok(quantity)
+}
+
 #[derive(Debug)]
 pub(crate) enum BitgetPrivateRestError {
     Authentication(String),
     Transport(String),
     InvalidJson(String),
+    DataParse(DataParseError),
     Rejected {
         status: u16,
         code: String,
@@ -210,6 +251,7 @@ pub(crate) enum BitgetPrivateRestError {
 impl BitgetPrivateRestError {
     pub(crate) fn into_account(self) -> AccountDataError {
         match self {
+            Self::DataParse(error) => error.into(),
             Self::Authentication(detail) => AccountDataError::Authentication(detail),
             Self::Transport(detail) => AccountDataError::Transport(detail),
             Self::InvalidJson(detail) => {
@@ -225,6 +267,7 @@ impl BitgetPrivateRestError {
 
     pub(crate) fn into_order(self) -> OrderExecutionError {
         match self {
+            Self::DataParse(error) => OrderExecutionError::DataParse(error),
             Self::Authentication(detail) => OrderExecutionError::Authentication(detail),
             Self::Transport(detail) => OrderExecutionError::Transport(detail),
             Self::InvalidJson(detail) => {
@@ -240,6 +283,7 @@ impl BitgetPrivateRestError {
 
     pub(crate) fn into_submit(self, order: &SubmitOrder) -> OrderExecutionError {
         match self {
+            Self::DataParse(error) => OrderExecutionError::indeterminate(order, error.to_string()),
             Self::Authentication(detail) => OrderExecutionError::Authentication(detail),
             Self::Transport(detail) => OrderExecutionError::indeterminate(order, detail),
             Self::InvalidJson(detail) => OrderExecutionError::indeterminate(
@@ -256,6 +300,7 @@ impl BitgetPrivateRestError {
 
     pub(crate) fn into_recovery(self, locator: &OrderLocator) -> OrderExecutionError {
         match self {
+            Self::DataParse(error) => OrderExecutionError::DataParse(error),
             Self::Authentication(detail) => OrderExecutionError::Authentication(detail),
             Self::Transport(detail) => OrderExecutionError::indeterminate_locator(locator, detail),
             Self::InvalidJson(detail) => OrderExecutionError::indeterminate_locator(
@@ -348,7 +393,6 @@ mod tests {
     use super::*;
     use arb_adapter_testkit::{assert_header_present, assert_header_value, install_tls_provider};
     use arb_domain::{MarketType, Venue};
-    use rust_decimal::Decimal;
 
     fn test_order(client_order_id: &str) -> SubmitOrder {
         let mut order = arb_adapter_testkit::submit_order_with_client_order_id(
@@ -367,6 +411,25 @@ mod tests {
             instrument: order.instrument.clone(),
             venue_order_id: None,
             client_order_id: order.client_order_id.clone(),
+        }
+    }
+
+    #[test]
+    fn invalid_placement_envelope_preserves_the_original_locator() {
+        let order = test_order("malformed-ack");
+        for (value, expected) in [
+            (serde_json::json!({}), DataParseError::missing("code")),
+            (
+                serde_json::json!({"code": 0}),
+                DataParseError::unparseable("code"),
+            ),
+        ] {
+            let error = BitgetPrivateResponse { status: 200, value }
+                .into_value("rejected")
+                .unwrap_err();
+            assert!(matches!(error, BitgetPrivateRestError::DataParse(error) if error == expected));
+            assert!(matches!(error.into_submit(&order),
+                OrderExecutionError::Indeterminate { client_order_id, .. } if client_order_id == order.client_order_id.as_str()));
         }
     }
 

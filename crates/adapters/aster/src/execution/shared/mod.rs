@@ -6,4 +6,4 @@
 pub(crate) mod open_orders;
 mod protocol;
 
-pub(crate) use protocol::order_identifier;
+pub(crate) use protocol::{order_identifier, submit_response_error};

@@ -237,8 +237,14 @@ impl AccountSnapshotPort for BitgetFuturesAccountAdapter {
                                     market_type,
                                     asset: text(row, "marginCoin")?.into(),
                                 },
-                                total: decimal_or_zero(row, "accountEquity"),
-                                available: decimal_or_zero(row, "available"),
+                                total: crate::shared::private::required_decimal(
+                                    row,
+                                    &["accountEquity"],
+                                )?,
+                                available: crate::shared::private::required_decimal(
+                                    row,
+                                    &["available"],
+                                )?,
                                 source_version: account_value
                                     .get("requestTime")
                                     .and_then(Value::as_u64),
@@ -248,11 +254,10 @@ impl AccountSnapshotPort for BitgetFuturesAccountAdapter {
                         }
                     }
                     BitgetAccountMode::Unified => {
-                        let total = account_value
-                            .pointer("/data/usdtEquity")
-                            .and_then(Value::as_str)
-                            .and_then(|value| value.parse().ok())
-                            .unwrap_or(Decimal::ZERO);
+                        let total = crate::shared::private::required_decimal(
+                            &account_value["data"],
+                            &["usdtEquity"],
+                        )?;
                         balances.push(AccountBalance {
                             key: BalanceKey {
                                 account: request.account.clone(),
@@ -511,10 +516,6 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> 
         .ok_or_else(|| AccountDataError::Transport(format!("missing Bitget field {field}")))
 }
 
-fn decimal_or_zero(value: &Value, field: &str) -> Decimal {
-    optional_decimal(value, field).unwrap_or(Decimal::ZERO)
-}
-
 fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
     value
         .get(field)
@@ -596,7 +597,10 @@ mod tests {
         });
         let rows = data_list_rows(&value).unwrap();
         assert_eq!(text(&rows[0], "symbol").unwrap(), "BTCUSDT");
-        assert_eq!(decimal_or_zero(&rows[0], "total"), Decimal::ONE);
+        assert_eq!(
+            crate::shared::private::required_decimal(&rows[0], &["total"]).unwrap(),
+            Decimal::ONE
+        );
     }
 
     #[test]
@@ -638,7 +642,10 @@ mod tests {
         });
         assert_eq!(protocol::uta_position_side(&short), PositionSide::OneWay);
         assert_eq!(
-            protocol::signed_uta_quantity(decimal_or_zero(&short, "total"), &short),
+            protocol::signed_uta_quantity(
+                crate::shared::private::required_decimal(&short, &["total"]).unwrap(),
+                &short
+            ),
             Decimal::from(-2)
         );
 
@@ -647,7 +654,10 @@ mod tests {
         });
         assert_eq!(protocol::uta_position_side(&long), PositionSide::OneWay);
         assert_eq!(
-            protocol::signed_uta_quantity(decimal_or_zero(&long, "total"), &long),
+            protocol::signed_uta_quantity(
+                crate::shared::private::required_decimal(&long, &["total"]).unwrap(),
+                &long
+            ),
             Decimal::from(2)
         );
 
@@ -655,7 +665,10 @@ mod tests {
             "holdMode":"one_way_mode", "posSide":"long", "total":"0"
         });
         assert_eq!(
-            protocol::signed_uta_quantity(decimal_or_zero(&zero, "total"), &zero),
+            protocol::signed_uta_quantity(
+                crate::shared::private::required_decimal(&zero, &["total"]).unwrap(),
+                &zero
+            ),
             Decimal::ZERO
         );
 
@@ -664,7 +677,10 @@ mod tests {
         });
         assert_eq!(protocol::uta_position_side(&net), PositionSide::OneWay);
         assert_eq!(
-            protocol::signed_uta_quantity(decimal_or_zero(&net, "total"), &net),
+            protocol::signed_uta_quantity(
+                crate::shared::private::required_decimal(&net, &["total"]).unwrap(),
+                &net
+            ),
             Decimal::from(-2)
         );
         assert!(protocol::uta_has_explicit_one_way_mode(&net));

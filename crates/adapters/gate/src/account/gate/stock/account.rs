@@ -7,7 +7,7 @@
 
 use crate::execution::gate::stock::GateStockOrderAdapter;
 use crate::{
-    account::shared::account::{first_decimal, first_u64, position},
+    account::shared::account::{first_required_decimal, first_u64, position},
     execution::shared::history::map_order_error,
     shared::private::{GateCredentials, GatePrivateRestError, private_client, signed_request},
 };
@@ -102,7 +102,9 @@ impl AccountSnapshotPort for GateStockAccountAdapter {
                 request,
                 instrument,
                 PositionSide::OneWay,
-                row.map_or(Decimal::ZERO, |row| first_decimal(row, &["volume"])),
+                row.map(|row| first_required_decimal(row, &["volume"]))
+                    .transpose()?
+                    .unwrap_or(Decimal::ZERO),
                 None,
                 None,
                 None,
@@ -111,7 +113,7 @@ impl AccountSnapshotPort for GateStockAccountAdapter {
                 "REST /stock/positions",
             ));
         }
-        let equity = first_decimal(&assets, &["equity"]);
+        let equity = first_required_decimal(&assets, &["equity"])?;
         Ok(AccountSnapshot {
             account: request.account.clone(),
             covered_positions: request

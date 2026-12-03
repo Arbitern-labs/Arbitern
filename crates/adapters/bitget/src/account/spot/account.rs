@@ -105,13 +105,18 @@ impl AccountSnapshotPort for BitgetSpotAccountAdapter {
             for row in rows {
                 let (total, available) = match account_mode {
                     BitgetAccountMode::Classic => {
-                        let available = decimal_or_zero(row, "available");
-                        let frozen = decimal_or_zero(row, "frozen");
-                        let locked = decimal_or_zero(row, "locked");
+                        let available =
+                            crate::shared::private::required_decimal(row, &["available"])?;
+                        let frozen = crate::shared::private::required_decimal(row, &["frozen"])?;
+                        let locked = crate::shared::private::required_decimal(row, &["locked"])?;
                         (available + frozen + locked, available)
                     }
                     BitgetAccountMode::Unified => {
-                        let net = decimal_or_zero(row, "balance") - decimal_or_zero(row, "debt");
+                        let balance = crate::shared::private::required_decimal(row, &["balance"])?;
+                        // Debt is applicable only to margin orders.
+                        let debt = crate::shared::private::optional_decimal(row, &["debt"])?
+                            .unwrap_or(Decimal::ZERO);
+                        let net = balance - debt;
                         (net, net)
                     }
                 };
@@ -278,10 +283,6 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> 
         .ok_or_else(|| AccountDataError::Transport(format!("missing Bitget field {field}")))
 }
 
-fn decimal_or_zero(value: &Value, field: &str) -> Decimal {
-    optional_decimal(value, field).unwrap_or(Decimal::ZERO)
-}
-
 fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
     value
         .get(field)
@@ -349,7 +350,8 @@ mod tests {
         let rows = data_asset_rows(&value).unwrap();
         assert_eq!(text(&rows[0], "coin").unwrap(), "BTC");
         assert_eq!(
-            decimal_or_zero(&rows[0], "balance") - decimal_or_zero(&rows[0], "debt"),
+            crate::shared::private::required_decimal(&rows[0], &["balance"]).unwrap()
+                - crate::shared::private::required_decimal(&rows[0], &["debt"]).unwrap(),
             Decimal::new(15, 1)
         );
     }

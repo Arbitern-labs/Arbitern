@@ -606,14 +606,26 @@ impl OrderExecutionPort for BitgetFuturesOrderAdapter {
             }
         };
         crate::execution::shared::protocol::apply_order_style(&mut body, &order);
-        let value = self.signed_post(path, &body).await?;
-        let venue_order_id = data_object(&value, "Bitget place order")?
-            .get("orderId")
+        let value = self
+            .rest
+            .signed_request(
+                Method::POST,
+                path,
+                "",
+                &body.to_string(),
+                &[("locale", "en-US")],
+            )
+            .await
+            .and_then(|response| response.into_value("unknown Bitget rejection"))
+            .map_err(|error| error.into_submit(&order))?;
+        let venue_order_id = value
+            .pointer("/data/orderId")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
-                OrderExecutionError::Protocol(
-                    "Bitget accepted the request without a queryable orderId".into(),
+                OrderExecutionError::indeterminate(
+                    &order,
+                    "accepted response has no orderId; reconcile by clientOid",
                 )
             })?
             .to_owned();
@@ -1379,8 +1391,10 @@ fn normalize_order_state(
         locator: locator.clone(),
         venue_order_id: text(row, "orderId").map(str::to_owned),
         status,
-        requested_quantity: decimal(row, &["qty", "size"]).unwrap_or(Decimal::ZERO),
-        filled_quantity: decimal(row, &["cumExecQty", "baseVolume"]).unwrap_or(Decimal::ZERO),
+        requested_quantity: crate::shared::private::order_quantity(row, &["qty", "size"])
+            .map_err(OrderExecutionError::DataParse)?,
+        filled_quantity: crate::shared::private::order_quantity(row, &["cumExecQty", "baseVolume"])
+            .map_err(OrderExecutionError::DataParse)?,
         average_fill_price: decimal(row, &["avgPrice", "priceAvg", "fillPrice"])
             .filter(|price| !price.is_zero()),
         source_version: row

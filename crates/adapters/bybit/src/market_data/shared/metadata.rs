@@ -2,6 +2,7 @@
 //! 校验线性 Futures/Spot 交易品种状态，并从 JSON 转换交易所精度、合约和费率字段。
 //! HTTP 轮询、行情帧、目录发现和私有交易调用不属于本模块。
 use adapter_polling::{PollingError, milliseconds_to_nanoseconds};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     InstrumentKind, InstrumentMetadata, InstrumentTradingStatus, MarketType, RiskLimitSource,
     Venue, market_pair,
@@ -45,14 +46,14 @@ pub(crate) fn parse_metadata(
             instrument_kind(item, market_type)?,
             Some(string(item, "settleCoin")?),
             decimal(lot, "qtyStep")?,
-            optional_decimal(lot, "minNotionalValue")?,
+            Some(decimal(lot, "minNotionalValue")?),
             None,
         ),
         MarketType::Spot => (
             InstrumentKind::Spot,
             None,
             decimal(lot, "basePrecision")?,
-            optional_decimal(lot, "minOrderAmt")?,
+            Some(decimal(lot, "minOrderAmt")?),
             None,
         ),
         _ => return Err(BybitMetadataError::UnsupportedMarketType),
@@ -74,7 +75,12 @@ pub(crate) fn parse_metadata(
             .transpose()?,
         price_tick: Some(decimal(&item["priceFilter"], "tickSize")?),
         quantity_step: Some(quantity_step),
-        min_quantity: optional_decimal(lot, "minOrderQty")?,
+        // Spot's minOrderQty is deprecated. The quote minimum applies to Spot.
+        min_quantity: if market_type == MarketType::Futures {
+            Some(decimal(lot, "minOrderQty")?)
+        } else {
+            optional_decimal(lot, "minOrderQty")?
+        },
         max_market_quantity,
         min_notional,
         status,
@@ -154,6 +160,18 @@ pub(crate) enum BybitMetadataError {
     UnsupportedMarketType,
 }
 
+impl BybitMetadataError {
+    pub(crate) fn into_source_error(self) -> adapter_polling::SourceError {
+        match self {
+            Self::MissingField(field) => DataParseError::missing(field).into(),
+            Self::InvalidNumber(field, _) => DataParseError::unparseable(field).into(),
+            Self::MissingInstrument(_) => DataParseError::missing("instrument").into(),
+            Self::Json(_) => DataParseError::unparseable("response").into(),
+            error => error.into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,7 +199,7 @@ mod tests {
     #[test]
     fn non_trading_symbol_publishes_halted_metadata() {
         let metadata = parse_metadata(
-            r#"{"retCode":0,"result":{"list":[{"symbol":"BTCUSDT","contractType":"LinearPerpetual","status":"Closed","baseCoin":"BTC","quoteCoin":"USDT","settleCoin":"USDT","priceFilter":{"tickSize":"0.10"},"lotSizeFilter":{"minOrderQty":"0.001","qtyStep":"0.001"}}]}}"#,
+            r#"{"retCode":0,"result":{"list":[{"symbol":"BTCUSDT","contractType":"LinearPerpetual","status":"Closed","baseCoin":"BTC","quoteCoin":"USDT","settleCoin":"USDT","priceFilter":{"tickSize":"0.10"},"lotSizeFilter":{"minOrderQty":"0.001","qtyStep":"0.001","minNotionalValue":"5"}}]}}"#,
             MarketType::Futures,
             "BTCUSDT",
             1,

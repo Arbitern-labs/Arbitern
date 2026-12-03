@@ -134,12 +134,13 @@ impl PublicMarketSource for BitgetFuturesSource {
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_metadata(
+        parse_metadata(
             &text,
             MarketType::Futures,
             &subscription.instrument,
             received,
-        )?)
+        )
+        .map_err(crate::market_data::shared::metadata::BitgetMetadataError::into_source_error)
     }
 
     async fn fetch_minute_candles(

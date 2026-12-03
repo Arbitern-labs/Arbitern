@@ -214,10 +214,7 @@ impl PublicMarketSource for GateFuturesSource {
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_futures_metadata(
-            &text,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_futures_metadata(&text, &subscription.instrument, received)
+            .map_err(crate::market_data::shared::metadata::GateMetadataError::into_source_error)
     }
 }

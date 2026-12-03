@@ -596,6 +596,16 @@ pub enum LegExecutionResult {
     SubmitFailed(OrderExecutionError),
 }
 
+impl LegExecutionResult {
+    pub(crate) fn is_order_data_anomaly(&self) -> bool {
+        matches!(
+            self,
+            Self::PreparationFailed(OrderExecutionError::DataParse(_))
+                | Self::SubmitFailed(OrderExecutionError::DataParse(_))
+        )
+    }
+}
+
 #[derive(Debug)]
 pub struct PairExecutionReport {
     pub first: LegExecutionResult,

@@ -570,13 +570,10 @@ fn gate_stock_fill(
         AccountDataError::Transport("Gate Stock time_done is out of range".into())
     })?;
     let observed_at_ns = crate::execution::shared::history::millis_to_nanos(timestamp_ms)?;
-    let price = row
-        .get("avg_fill_price")
-        .filter(|value| !value.is_null())
-        .map(|_| required_decimal(row, "avg_fill_price"))
-        .transpose()
-        .map_err(map_order_error)?
-        .unwrap_or_default();
+    let price = crate::shared::private::required_decimal(row, &["avg_fill_price"])?;
+    if price <= Decimal::ZERO {
+        return Err(arb_domain::data_anomaly::DataParseError::implausible("avg_fill_price").into());
+    }
     let signed_quantity = if required_u32(row, "side").map_err(map_order_error)? == 1 {
         -filled
     } else {
