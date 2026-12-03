@@ -6,6 +6,8 @@
 //! 表、不解析交易所协议，也不向浏览器暴露内部 `watch`、Store 锁、凭据或 Adapter 私有载荷。
 
 mod auth;
+mod control_api_update;
+mod self_update;
 
 use anyhow::{Context, Result};
 use arb_domain::{
@@ -334,6 +336,7 @@ pub struct RunningControlApi {
     pub address: SocketAddr,
     server_task: JoinHandle<Result<()>>,
     plugin_server_task: Option<JoinHandle<Result<()>>>,
+    update_task: Option<JoinHandle<()>>,
     projection_task: Option<JoinHandle<()>>,
     opportunity_runtime: Arc<OpportunityRuntime>,
 }
@@ -383,6 +386,9 @@ impl RunningControlApi {
             Ok(())
         };
         self.opportunity_runtime.join().await;
+        if let Some(task) = self.update_task {
+            task.await.context("update poller task panicked")?;
+        }
         plugin_server?;
         projection?;
         server?
@@ -390,15 +396,16 @@ impl RunningControlApi {
 }
 
 pub struct ControlApiMonitoring {
+    update: Option<Arc<self_update::SelfUpdate>>,
     projection: Arc<ControlProjection>,
     opportunity_runtime: Arc<OpportunityRuntime>,
     projection_task: Option<JoinHandle<()>>,
 }
 
-/// Restore monitoring and start its projection before Apps start the trading workers.
+/// Restore update receipts and monitoring before Apps start the hedging workers.
 ///
 /// # Errors
-/// Returns an error if initial resource counts or saved monitoring definitions cannot be loaded.
+/// Returns an error if update recovery, initial resource counts or monitoring restoration fails.
 pub async fn restore_control_monitoring(
     descriptor: Option<FixedPairStrategyDescriptor>,
     strategy_state: Option<watch::Receiver<PairStrategyState>>,
@@ -406,6 +413,12 @@ pub async fn restore_control_monitoring(
     dependencies: &ControlApiDependencies,
     shutdown: &CancellationToken,
 ) -> Result<ControlApiMonitoring> {
+    let update = self_update::SelfUpdate::from_env(&dependencies.control_directory).map(Arc::new);
+    if let Some(update) = &update {
+        update
+            .resume(dependencies.control_state.as_ref(), None)
+            .await?;
+    }
     let initial_opportunity_id = descriptor
         .as_ref()
         .map(|descriptor| descriptor.opportunity_id.clone());
@@ -454,6 +467,7 @@ pub async fn restore_control_monitoring(
             })
         });
     Ok(ControlApiMonitoring {
+        update,
         projection,
         opportunity_runtime,
         projection_task,
@@ -482,6 +496,7 @@ pub async fn start_control_api(
     // Apps 已完成后台恢复。这里加载 HTTP 设置并绑定端口。共享取消停止接收请求，
     // 取消升级后的行情流，并在服务退出后等待各会话释放租约。
     let ControlApiMonitoring {
+        update,
         projection,
         opportunity_runtime,
         projection_task,
@@ -560,13 +575,18 @@ pub async fn start_control_api(
         None
     };
     let router = build_router(
-        state,
+        state.clone(),
         control_ui_directory(),
         streams.clone(),
         plugins
             .as_ref()
             .map(|plugin_api| plugin_api.control.clone()),
     );
+    let router = if let Some(update) = &update {
+        router.layer(Extension(update.clone()))
+    } else {
+        router
+    };
     let address = control_bind_address()?;
     let listener = TcpListener::bind(address)
         .await
@@ -583,11 +603,13 @@ pub async fn start_control_api(
                 .context("plugin Core API server failed")
         })
     });
+    let update_task = update.map(|update| update.start(state, shutdown.child_token()));
     let server_task = tokio::spawn(serve_control_api(listener, router, streams, shutdown));
     Ok(RunningControlApi {
         address,
         server_task,
         plugin_server_task,
+        update_task,
         projection_task,
         opportunity_runtime,
     })
@@ -843,6 +865,14 @@ fn build_router(
         .route(
             "/api/v1/hedgings/{id}/profits/{profit_id}",
             axum::routing::delete(card_api::delete_profit),
+        )
+        .route(
+            "/api/v1/update",
+            get(control_api_update::status).put(control_api_update::save_settings),
+        )
+        .route(
+            "/api/v1/update/confirm",
+            axum::routing::post(control_api_update::confirm),
         )
         .route("/api/v1/health", get(health));
     let core = build_core_router(&state, streams);

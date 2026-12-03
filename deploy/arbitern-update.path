@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for online update requests
+
+[Path]
+PathExists=/var/lib/arbitern/update/request
+
+[Install]
+WantedBy=multi-user.target

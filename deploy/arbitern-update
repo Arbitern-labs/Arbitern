@@ -1,0 +1,438 @@
+#!/usr/bin/env bash
+# Root host updater. The container receives no Docker socket: it can only write
+# a plain version request in UPDATE_DIR. Every request is opened without
+# following symlinks and is checked before a release image is pulled.
+set -Eeuo pipefail
+
+ROOT=/opt/arbitern
+STATE=/var/lib/arbitern
+DATA=$STATE/data
+CONTROL=$DATA/control
+UPDATE_DIR=$STATE/update
+BACKUPS=$STATE/backups
+ENV_FILE=/etc/arbitern/arbitern.env
+COMPOSE_FILE=$ROOT/docker-compose.yml
+HEALTH_URL=http://127.0.0.1:8888/api/v1/health
+HEALTH_TIMEOUT_SECS=180
+DEFAULT_MANIFEST_URL=https://github.com/Arbitern-labs/Arbitern/releases/latest/download/latest.json
+REQUEST_ACCEPTED=0
+TEMP_ENV_FILE=
+TEMP_MANIFEST_FILE=
+
+log() { echo "[arbitern] $*"; }
+
+compose() {
+  env -u ARBITERN_VERSION docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+}
+
+safe_unlink_request() {
+  python3 - "$UPDATE_DIR" <<'PY'
+import os, sys
+
+directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    try:
+        os.unlink("request", dir_fd=directory)
+    except FileNotFoundError:
+        pass
+finally:
+    os.close(directory)
+PY
+}
+
+cleanup_request() {
+  if [ "$REQUEST_ACCEPTED" -eq 1 ]; then
+    safe_unlink_request || true
+  fi
+}
+
+cleanup() {
+  [ -z "$TEMP_ENV_FILE" ] || rm -f -- "$TEMP_ENV_FILE"
+  [ -z "$TEMP_MANIFEST_FILE" ] || rm -f -- "$TEMP_MANIFEST_FILE"
+  cleanup_request
+}
+trap cleanup EXIT
+
+write_status() {
+  local phase=$1 message=$2 version=${3:-}
+  if ! python3 - "$UPDATE_DIR" "$phase" "$message" "$version" <<'PY'
+import json, os, sys, tempfile
+
+directory, phase, message, version = sys.argv[1:]
+descriptor, temporary = tempfile.mkstemp(prefix=".status.", dir=directory)
+try:
+    os.fchmod(descriptor, 0o644)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump({"phase": phase, "message": message, "version": version}, stream, ensure_ascii=False)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, os.path.join(directory, "status.json"))
+finally:
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+PY
+  then
+    log "WARNING: could not write update status (${phase})"
+    return 0
+  fi
+  log "update: $phase${version:+ ($version)}"
+}
+
+read_request() {
+  # The update directory is writable by uid 10001. O_NOFOLLOW and fstat make
+  # a symlink or a replaced non-regular file fail closed before it is parsed.
+  python3 - "$UPDATE_DIR" <<'PY'
+import os, re, stat, sys
+
+directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    descriptor = os.open("request", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=directory)
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_uid != 10001:
+            raise SystemExit("request must be a regular file owned by uid 10001")
+        raw = os.read(descriptor, 128)
+        if len(raw) == 128 or raw.count(b"\n") != 1 or not raw.endswith(b"\n"):
+            raise SystemExit("request must contain one version followed by a newline")
+        version = raw[:-1].decode("ascii")
+        if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+            raise SystemExit("request version is not a release semver")
+        print(version)
+    finally:
+        os.close(descriptor)
+finally:
+    os.close(directory)
+PY
+}
+
+manifest_url() {
+  local value
+  value=${ARBITERN_RELEASE_MANIFEST_URL:-}
+  if [ -z "$value" ] && [ -f "$ENV_FILE" ]; then
+    value=$(sed -n 's/^ARBITERN_RELEASE_MANIFEST_URL=//p' "$ENV_FILE" | tail -n1)
+  fi
+  printf '%s\n' "${value:-$DEFAULT_MANIFEST_URL}"
+}
+
+fetch_target() {
+  local target=$1 manifest=$2 url separator='?'
+  url=$(manifest_url)
+  case "$url" in *\?*) separator='&';; esac
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -H 'Cache-Control: no-cache' \
+    "${url}${separator}t=$(date +%s)" -o "$manifest"
+  python3 - "$manifest" "$target" <<'PY'
+import json, re, sys
+
+try:
+    document = json.load(open(sys.argv[1], encoding="utf-8"))
+    version = document["version"]
+    image = document["image"]
+except (OSError, ValueError, KeyError, TypeError) as error:
+    raise SystemExit(f"invalid release manifest: {error}")
+target = sys.argv[2]
+if version != target or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+    raise SystemExit("release manifest does not contain the requested current version")
+expected = f"ghcr.io/arbitern-labs/arbitern:v{target}"
+if image != expected:
+    raise SystemExit("release manifest image does not match its version")
+print(image)
+PY
+}
+
+current_version() {
+  local value
+  value=$(sed -n 's/^ARBITERN_VERSION=//p' "$ENV_FILE" | tail -n1)
+  value=${value#v}
+  printf '%s\n' "$value"
+}
+
+version_is_newer() {
+  python3 - "$1" "$2" <<'PY'
+import re, sys
+
+left, right = sys.argv[1:]
+if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", left) or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", right):
+    raise SystemExit(1)
+raise SystemExit(0 if tuple(map(int, left.split("."))) > tuple(map(int, right.split("."))) else 1)
+PY
+}
+
+set_image_version() {
+  python3 - "$ENV_FILE" "v$1" <<'PY'
+import os, pathlib, sys, tempfile
+
+path = pathlib.Path(sys.argv[1])
+version = sys.argv[2]
+lines = path.read_text(encoding="utf-8").splitlines()
+output, replaced = [], False
+for line in lines:
+    if line.startswith("ARBITERN_VERSION="):
+        if not replaced:
+            output.append(f"ARBITERN_VERSION={version}")
+            replaced = True
+    else:
+        output.append(line)
+if not replaced:
+    output.append(f"ARBITERN_VERSION={version}")
+content = "\n".join(output).rstrip("\n") + "\n"
+fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+finally:
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+PY
+}
+
+wait_healthy() {
+  local deadline=$((SECONDS + HEALTH_TIMEOUT_SECS))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if curl -fsS -o /dev/null --max-time 5 "$HEALTH_URL" 2>/dev/null; then
+      return 0
+    fi
+    sleep 3
+  done
+  return 1
+}
+
+restart_existing() {
+  # A receipt is written before the request. Restarting the old image on every
+  # pre-backup failure lets startup consume that receipt and restore cards.
+  compose restart --timeout 60 >/dev/null 2>&1 || compose up -d >/dev/null 2>&1 || return 1
+  wait_healthy
+}
+
+report_pre_backup_failure() {
+  local message=$1 current=$2
+  if restart_existing; then
+    write_status failed "${message}; restored ${current}" "$current"
+  else
+    write_status failed "${message}; failed to restore ${current}" "$current"
+  fi
+}
+
+restore_env() {
+  if [ -f "$1" ]; then
+    install -m 0600 "$1" "$ENV_FILE"
+  fi
+}
+
+rollback() {
+  local current=$1 backup=$2 old_env=$3 target=$4
+  write_status rolling_back "${target} failed health checks; restoring ${current}" "$target"
+  if ! compose stop >/dev/null 2>&1; then
+    write_status failed "could not stop ${target}; backup preserved and the running data was not replaced" "$current"
+    return 1
+  fi
+  if ! restore_env "$old_env"; then
+    write_status failed "could not restore the previous environment; the container remains stopped" "$current"
+    return 1
+  fi
+  if [ -d "$backup" ]; then
+    if ! rm -rf -- "$DATA" || ! cp -a --reflink=auto "$backup" "$DATA"; then
+      write_status failed "could not restore the data backup; the container remains stopped" "$current"
+      return 1
+    fi
+    chown 10001:10001 "$DATA"
+  fi
+  compose up -d >/dev/null 2>&1 || true
+  if wait_healthy; then
+    write_status failed "${target} failed health checks; restored ${current}" "$current"
+  else
+    write_status failed "${target} failed and the restored version is not healthy" "$current"
+  fi
+}
+
+prune_images() {
+  local keep_current="ghcr.io/arbitern-labs/arbitern:v$1" keep_previous="ghcr.io/arbitern-labs/arbitern:v$2" image
+  docker image ls --format '{{.Repository}}:{{.Tag}}' 'ghcr.io/arbitern-labs/arbitern:*' 2>/dev/null |
+    while IFS= read -r image; do
+      [ "$image" = "$keep_current" ] || [ "$image" = "$keep_previous" ] || docker image rm "$image" >/dev/null 2>&1 || true
+    done
+}
+
+cmd_update() {
+  exec 9>/run/arbitern-update.lock
+  flock 9
+  local target current image backup
+  target=$(read_request 2>/dev/null) || {
+    log "ignoring an invalid update request"
+    safe_unlink_request || true
+    return 1
+  }
+  REQUEST_ACCEPTED=1
+  if ! current=$(current_version); then
+    report_pre_backup_failure "could not read the current version" "unknown"
+    return 1
+  fi
+  if ! TEMP_ENV_FILE=$(mktemp) || ! cp -p "$ENV_FILE" "$TEMP_ENV_FILE"; then
+    report_pre_backup_failure "could not save the current environment" "$current"
+    return 1
+  fi
+  if ! TEMP_MANIFEST_FILE=$(mktemp); then
+    report_pre_backup_failure "could not create a manifest workspace" "$current"
+    return 1
+  fi
+
+  write_status downloading "fetching the release manifest" "$target"
+  if ! image=$(fetch_target "$target" "$TEMP_MANIFEST_FILE"); then
+    report_pre_backup_failure "could not validate the requested release" "$current"
+    return 1
+  fi
+  if ! version_is_newer "$target" "$current"; then
+    if compose up -d >/dev/null 2>&1 && wait_healthy; then
+      write_status "done" "already running ${current}" "$current"
+      return 0
+    fi
+    write_status failed "already running ${current}; failed to restore it" "$current"
+    return 1
+  fi
+
+  write_status downloading "pulling ${target}" "$target"
+  if ! docker pull "$image" >/dev/null; then
+    report_pre_backup_failure "could not download ${target}" "$current"
+    return 1
+  fi
+
+  write_status installing "stopping the engine and backing up data" "$target"
+  if ! compose stop >/dev/null 2>&1; then
+    report_pre_backup_failure "could not stop the current container" "$current"
+    return 1
+  fi
+  backup="$BACKUPS/$current"
+  if ! rm -rf -- "${BACKUPS:?}"/* || ! cp -a --reflink=auto "$DATA" "$backup"; then
+    restore_env "$TEMP_ENV_FILE" || true
+    report_pre_backup_failure "could not back up data" "$current"
+    return 1
+  fi
+  if ! set_image_version "$target"; then
+    restore_env "$TEMP_ENV_FILE" || true
+    report_pre_backup_failure "could not select ${target}" "$current"
+    return 1
+  fi
+
+  write_status restarting "starting ${target}" "$target"
+  if ! compose up -d >/dev/null 2>&1; then
+    rollback "$current" "$backup" "$TEMP_ENV_FILE" "$target"
+    return 1
+  fi
+  if wait_healthy; then
+    prune_images "$target" "$current" || log "WARNING: could not prune old images"
+    write_status "done" "updated to ${target}" "$target"
+    return 0
+  fi
+  rollback "$current" "$backup" "$TEMP_ENV_FILE" "$target"
+  return 1
+}
+
+read_setup_code() {
+  python3 - "$DATA" <<'PY'
+import os, re, stat, sys
+
+data = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    control = os.open("control", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=data)
+    try:
+        descriptor = os.open("setup-code.txt", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=control)
+        try:
+            metadata = os.fstat(descriptor)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_uid != 10001 or metadata.st_mode & 0o077:
+                raise SystemExit("setup code file is not a private application-owned file")
+            value = os.read(descriptor, 64).decode("ascii")
+            if not re.fullmatch(r"[A-Z2-9]{4}-[A-Z2-9]{4}", value):
+                raise SystemExit("setup code file has an invalid format")
+            print(value)
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(control)
+finally:
+    os.close(data)
+PY
+}
+
+cmd_reset_auth() {
+  compose stop
+  if ! python3 - "$DATA" <<'PY'
+import os, sys
+
+data = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    control = os.open("control", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=data)
+    try:
+        for name in ("auth.json", "setup-code.txt"):
+            try:
+                os.unlink(name, dir_fd=control)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(control)
+finally:
+    os.close(data)
+PY
+  then
+    compose up -d >/dev/null 2>&1 || true
+    log "could not remove the authentication state" >&2
+    return 1
+  fi
+  compose up -d
+  if ! wait_healthy; then
+    log "the engine did not become healthy; see: journalctl -u arbitern-update"
+    return 1
+  fi
+  local setup_code
+  for _ in $(seq 1 20); do
+    if setup_code=$(read_setup_code 2>/dev/null); then
+      log "Authenticator and all login sessions cleared."
+      log "Setup code: ${setup_code}"
+      return 0
+    fi
+    sleep 1
+  done
+  log "could not read the new setup code at $CONTROL/setup-code.txt" >&2
+  return 1
+}
+
+read_status() {
+  python3 - "$UPDATE_DIR" <<'PY'
+import os, stat, sys
+
+directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    try:
+        descriptor = os.open("status.json", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=directory)
+    except FileNotFoundError:
+        print('{"phase":"idle"}')
+    else:
+        try:
+            metadata = os.fstat(descriptor)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise SystemExit("status is not a regular file")
+            sys.stdout.write(os.read(descriptor, 65536).decode("utf-8"))
+        finally:
+            os.close(descriptor)
+finally:
+    os.close(directory)
+PY
+}
+
+case "${1:-update}" in
+  update) cmd_update ;;
+  reset-auth)
+    exec 9>/run/arbitern-update.lock
+    flock 9
+    cmd_reset_auth
+    ;;
+  status) read_status ;;
+  *) echo "usage: arbitern-update [status|reset-auth]" >&2; exit 2 ;;
+esac

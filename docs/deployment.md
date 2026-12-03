@@ -11,9 +11,9 @@
 - `MAJOR`：只在有不兼容變更並明確決定時遞增，`dev` 目標改爲 `2.0.0-dev.N`。
 - 發佈失敗後修復重推沿用同一發佈版本號。
 
-版本隨前端靜態資源構建，瀏覽器顯示舊版本說明當前頁面仍在運行舊前端。
+發布工作流把同一版本注入最終鏡像。源碼構建的後端版本默認為 `dev`。
 
-項目使用單個 Docker 鏡像和單個容器：Rust `arb-engine`、控制 API 和編譯後的 PWA 一起發佈。PWA 仍是獨立的前端構建產物；Cloudflare Access 是默認身份邊界，應用進程只管理可選 TOTP 及綁定後的 Session 與 CSRF，行情、賬戶、策略、Hedging、下單和賬本繼續由 Engine 運行時負責。
+項目使用單個 Docker 鏡像和單個容器：Rust `arb-engine`、控制 API 和編譯後的 PWA 一起發佈。PWA 仍是獨立的前端構建產物；Cloudflare 模式以 Cloudflare Access 為身份邊界，應用管理可選 TOTP 及綁定後的會話與 CSRF。獨立安裝版要求首次綁定 TOTP，後續使用應用會話登入。行情、賬戶、策略、Hedging、下單和賬本由 Engine 運行時負責。
 
 鏡像構建從 `package-lock.json` 的公共 npm registry 固定地址安裝 PWA 依賴，Rust release 的 Cargo 並行數在構建時按構建節點自動確定：取 CPU 核數與“可用內存（同時參考 cgroup 內存上限）÷ 2 GiB”中較小者，至少 1；2 GB 級節點仍爲單 job，專用的 16 核 / 64 GB 編譯服務器爲 16 job。需要固定時用構建參數 `CARGO_BUILD_JOBS=N` 覆蓋；默認值 `auto` 不變，計算結果不進入緩存鍵，切換構建機不會因此使 Rust 層失效。構建日誌的 `cargo jobs:` 行記錄實際取值。Dockerfile 使用 BuildKit cache mount 跨部署複用 npm、Cargo registry/git 與 release `target`，且前端產物不進入 Rust builder；因此純界面修改不會再觸發 Rust 編譯，Rust 源碼修改也會複用未變化的依賴產物。首次構建或構建緩存被清理後仍需完整編譯。這些 cache mount 保存在執行構建的那臺機器的 BuildKit 本地緩存裏，不隨代碼或鏡像遷移：換用新的構建服務器（如 Dokploy 的 Build Server）後第一次構建一定是冷構建，之後在同一臺構建服務器上纔會複用。
 
@@ -29,7 +29,7 @@ Rust builder 使用與倉庫工具鏈相同的 1.99.1。Rust 輸入僅複製 `Ca
 
 同長度內容修改、舊時間戳回退、源碼刪除和 target 保留的小型校驗通過；獨立 Docker 上下文實驗確認根目錄及嵌套 `node_modules/target` 均被排除。`docker build --check .` 仍對既有布爾開關 `ARBITERN_AUTH_REQUIRED=true` 報 `SecretsUsedInArgOrEnv`，未發現真實祕密；僅在驗證命令中跳過該規則後其餘檢查通過，Dockerfile 未全局禁用檢查。本次未觸發 Dokploy 部署或替換運行服務。後續緩存驗收應同時檢查重複構建的 `CACHED`、純 UI 修改跳過 Rust、重新 checkout 後僅重編譯受影響模塊，不能只比較總耗時。
 
-默認 Compose 只把容器端口綁定到宿主機 loopback（容器內仍監聽 8787）：
+源碼部署的根目錄 Compose 只把容器端口綁定到宿主機 loopback（容器內仍監聽 8787）：
 
 ```text
 http://127.0.0.1:8888
@@ -37,17 +37,31 @@ http://127.0.0.1:8888
 
 這是隻供 Cloudflare Tunnel 在本機回源的 HTTP 端口，不提供 TLS。生產域名必須先配置 Cloudflare Access 應用與 Allow Policy，並讓 Tunnel 在回源前驗證 Access Token；直接公開此端口既會傳輸明文 Session/控制請求，也會繞過 Cloudflare 身份准入。
 
-## 全新機器部署
+## 一鍵安裝與在線更新
 
-每個 `v<版本>` 標籤由 GitHub Actions 構建 `linux/amd64` 鏡像並推送到 `ghcr.io/arbitern-labs/arbitern:<標籤>` 與 `:latest`，同時在 GitHub Release 附上 [deploy/docker-compose.yml](../deploy/docker-compose.yml)。全新機器只需安裝 Docker Engine 與 Compose 插件，不需要源碼或構建工具：
+在使用 systemd 的 Debian 或 Ubuntu（amd64）執行：
 
 ```bash
-mkdir arbitern && cd arbitern
-curl -fsSLO https://github.com/Arbitern-labs/Arbitern/releases/latest/download/docker-compose.yml
-docker compose up -d
+curl -fsSL https://github.com/Arbitern-labs/Arbitern/releases/latest/download/install.sh | sudo bash
 ```
 
-控制檯發佈在宿主機 `127.0.0.1:8888`，數據保存在卷 `arbitern-data`。用 `ARBITERN_VERSION=1.2.0 docker compose up -d` 固定版本；升級時先備份數據卷，再 `docker compose pull && docker compose up -d`。從其他機器訪問須經 SSH 隧道（`ssh -L 8888:127.0.0.1:8888 <主機>`）或帶身份校驗的隧道/反向代理，見[端口邊界](#端口邊界)。
+安裝器在需要時安裝 Docker Engine 和 Compose 插件，啓動服務並等候健康檢查。打開輸出的 `http://<主機>:8888`，用輸出的初始化碼綁定 TOTP。初始化碼只在首次綁定前存在於 `/var/lib/arbitern/data/control/setup-code.txt`。控制檯預設使用明文 HTTP。用 TLS 反向代理提供加密訪問，關閉交易所 API Key 的提現權限，並在交易所配置 API Key 的 IP 白名單。
+
+- Compose 在 `/opt/arbitern/docker-compose.yml`，環境文件在 `/etc/arbitern/arbitern.env`。安裝版使用 `ARBITERN_AUTH_MODE=standalone` 和 `ARBITERN_UPDATE_DIR=/update`，環境文件中的 `ARBITERN_VERSION` 是完整鏡像標籤（例如 `v1.3.0`）。
+- 主機資料在 `/var/lib/arbitern/data`，更新訊息在 `/var/lib/arbitern/update`，升級備份在 `/var/lib/arbitern/backups`。重跑安裝器會安裝最新發布版本並保留資料。
+- 控制檯右上角有更新時會顯示徽標。確認後暫停正在運行的策略卡片，風險強減繼續運作至容器停止。主機拉取鏡像、停止舊容器、備份資料，再啓動新版並等待最長 180 秒的健康檢查。啓動時在策略 Worker 運行前恢復卡片。升級失敗時由主機嘗試用原鏡像及資料回滾。控制檯顯示更新進度，「匯出與關於」顯示最近五個版本的更新記錄。
+- 設置 → 匯出與關於的「自動更新」預設關閉，僅在啓用在線更新的部署中顯示，設定在重啓後保留。開啓後，每次成功輪詢發布清單時，只在有新版、沒有運行中的卡片且沒有更新正在進行時自動交接。自動更新失敗的版本會留存記錄，可在控制檯手動重試。
+
+排查與帳號恢復：
+
+```bash
+sudo arbitern-update status
+sudo journalctl -u arbitern-update
+sudo docker compose --env-file /etc/arbitern/arbitern.env -f /opt/arbitern/docker-compose.yml logs
+sudo arbitern-update reset-auth
+```
+
+`reset-auth` 重啓容器、重置 TOTP 綁定並打印新初始化碼，保留認證密鑰。每個正式發布提供 `latest.json`、`install.sh`、`docker-compose.yml`、宿主機更新器與 systemd 單元。標籤、控制檯套件版本和 `release/changelog.json` 的首筆版本必須一致。鏡像內的 `ARBITERN_VERSION` 由發布工作流注入最終構建階段，默認為 `dev`。控制服務只在設置 `ARBITERN_UPDATE_DIR` 後輪詢發布清單，間隔 10 分鐘，可用 `ARBITERN_RELEASE_MANIFEST_URL` 指定清單來源。主機更新器獨立校驗正式發布清單和鏡像標籤，容器無 Docker socket。
 
 ## 從源碼啓動
 
@@ -134,8 +148,9 @@ ARBITERN_AUTH_MASTER_KEY
 
 ## 端口邊界
 
+以下是源碼部署（Cloudflare 模式）的端口配置。獨立安裝版的宿主機端口綁定為 `0.0.0.0:8888`，使用強制 TOTP。
 
-默認配置：
+源碼部署默認配置：
 
 ```yaml
 ports:

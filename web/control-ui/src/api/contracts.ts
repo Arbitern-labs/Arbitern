@@ -313,6 +313,44 @@ export interface IssuedAccessTokenView {
   token: string;
 }
 
+/** One user-facing entry in the release manifest changelog. */
+export interface ReleaseChange {
+  level: string;
+  zh: string;
+  en: string;
+}
+
+/** A release and its user-facing changes, newest first in the manifest. */
+export interface ReleaseHistoryEntry {
+  version: string;
+  changes: ReleaseChange[];
+}
+
+export interface UpdateManifest {
+  version: string;
+  image: string;
+  changes: ReleaseChange[];
+  history: ReleaseHistoryEntry[];
+  notes: string;
+}
+
+export interface UpdateProgress {
+  phase: string;
+  message?: string;
+  version?: string;
+}
+
+/** Online-update status returned by the control API. */
+export interface UpdateStatus {
+  enabled: boolean;
+  autoUpdate: boolean;
+  current_version: string;
+  latest: UpdateManifest | null;
+  status: UpdateProgress | null;
+  available: boolean;
+  pending: boolean;
+}
+
 export interface AccountView {
   id: string;
   venue: Venue;

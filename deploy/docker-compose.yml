@@ -1,13 +1,14 @@
-# Runs a released image on a fresh machine. See docs/deployment.md#全新機器部署.
+# Compose file installed by deploy/install.sh. The update service supplies
+# ARBITERN_VERSION from /etc/arbitern/arbitern.env when it invokes Compose.
 services:
   arbitern:
-    image: ghcr.io/arbitern-labs/arbitern:${ARBITERN_VERSION:-latest}
+    image: ghcr.io/arbitern-labs/arbitern:${ARBITERN_VERSION}
+    env_file:
+      - /etc/arbitern/arbitern.env
     restart: unless-stopped
     stop_grace_period: 60s
     ports:
-      - "127.0.0.1:8888:8787"
+      - "0.0.0.0:8888:8787"
     volumes:
-      - arbitern-data:/data
-
-volumes:
-  arbitern-data:
+      - /var/lib/arbitern/data:/data
+      - /var/lib/arbitern/update:/update

@@ -35,17 +35,13 @@ It's for you if you run spread or funding-rate arbitrage across more than one ex
 
 ## Quick start
 
-**1 · Run it.** On a fresh machine with Docker, run the released image:
+**1 · Install.** On Debian or Ubuntu (amd64), run:
 
 ```sh
-mkdir arbitern && cd arbitern
-curl -fsSLO https://github.com/Arbitern-labs/Arbitern/releases/latest/download/docker-compose.yml
-docker compose up -d
+curl -fsSL https://github.com/Arbitern-labs/Arbitern/releases/latest/download/install.sh | sudo bash
 ```
 
-<sub>Pin a version with `ARBITERN_VERSION=1.2.0 docker compose up -d`. To build from the repository instead, clone it and run `docker compose up -d --build`. The console is published on `127.0.0.1:8888` only. Set `ARBITERN_CONTROL_MASTER_KEY` and `ARBITERN_AUTH_MASTER_KEY` (32-byte Base64) for production; without them a key file is generated next to the data. To reach it from another machine, put it behind an authenticated tunnel or reverse proxy. See [Docker deployment](docs/deployment.md) and [security](docs/security.md).</sub>
-
-**2 · Add an account.** Open `http://127.0.0.1:8888`, go to **Settings**, pick an exchange and paste an API key. Arbitern discovers which products the account can trade.
+**2 · Set up the console and add an account.** Open the `http://<host>:8888` address printed by the installer. Enter its setup code and bind a TOTP authenticator. In **Settings**, add an exchange API key with withdrawals disabled and an IP allowlist. Put a TLS reverse proxy in front of the console for encrypted access. See [installation and online updates](docs/deployment.md#一鍵安裝與在線更新).
 
 **3 · Add a spread.** Press <kbd>N</kbd>, choose the two legs, set the thresholds and size, and enable it.
 

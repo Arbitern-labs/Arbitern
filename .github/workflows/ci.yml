@@ -11,6 +11,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  release-packaging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # package.json is bumped in the release commit. Until then, CI checks
+      # the staged next entry and schema; the release job binds the exact
+      # package version and requires it to be the first entry.
+      - name: Validate staged changelog
+        run: python3 scripts/release/validate-changelog.py --structure
+
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 90

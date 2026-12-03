@@ -98,10 +98,12 @@ COPY --from=plugin-builder /src/plugins/bundled /app/plugins/bundled
 
 USER arbitern
 WORKDIR /app
+ARG ARBITERN_VERSION=dev
 ENV ARBITERN_CONTROL_HOST=0.0.0.0 \
     ARBITERN_AUTH_REQUIRED=true \
     ARBITERN_CONTROL_DATA_DIR=/data \
-    ARBITERN_CONTROL_UI_DIR=/app/web/control-ui/dist
+    ARBITERN_CONTROL_UI_DIR=/app/web/control-ui/dist \
+    ARBITERN_VERSION=$ARBITERN_VERSION
 
 EXPOSE 8787
 VOLUME ["/data"]

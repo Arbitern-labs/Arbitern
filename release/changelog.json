@@ -1,0 +1,55 @@
+{
+  "$comment": "面向用户的更新日志，最新版本在最前。每个版本 1–4 条；level 为 major、feature 或 fix；zh 与 en 都必填。",
+  "versions": [
+    {
+      "version": "1.3.0",
+      "changes": [
+        {
+          "level": "major",
+          "zh": "新增独立安装模式与强制双因素登录，首次启动必须完成验证器绑定",
+          "en": "Added standalone installation with mandatory two-factor sign-in and first-run authenticator binding"
+        },
+        {
+          "level": "feature",
+          "zh": "新增一键安装、手动与可选自动更新、更新进度和可回滚的 Docker 发布流程",
+          "en": "Added one-command installation, manual and optional automatic updates, progress reporting, and rollback for Docker releases"
+        },
+        {
+          "level": "feature",
+          "zh": "设置中的更新日志会展示当前版本及最多五个版本的变更",
+          "en": "Settings now show the current release and changes from up to five releases"
+        }
+      ]
+    },
+    {
+      "version": "1.2.0",
+      "changes": [
+        {
+          "level": "feature",
+          "zh": "Docker amd64 发布镜像现在包含内置插件和控制台",
+          "en": "The amd64 Docker release now includes bundled plugins and the control console"
+        }
+      ]
+    },
+    {
+      "version": "1.1.0",
+      "changes": [
+        {
+          "level": "feature",
+          "zh": "开发版本采用明确的开发版本号约定",
+          "en": "Development builds now use an explicit development version convention"
+        }
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "changes": [
+        {
+          "level": "major",
+          "zh": "切换到稳定的主版本、次版本和修订版本号格式",
+          "en": "Switched to stable major, minor, and patch versioning"
+        }
+      ]
+    }
+  ]
+}
