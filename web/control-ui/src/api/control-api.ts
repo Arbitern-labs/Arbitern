@@ -57,6 +57,7 @@ import type {
   SpreadHistorySource,
   CardGlobalRiskResponse,
   CardGlobalRiskSettings,
+  UpdateStatus,
   PluginPackageUpdateRequest,
   PluginPackageView,
   PluginRegistryEntry,
@@ -954,6 +955,20 @@ export async function renameAccessToken(id: string, alias: string): Promise<void
 
 export async function revokeAccessToken(id: string): Promise<void> {
   return deleteResource(`${API_BASE}/tokens/${encodeURIComponent(id)}`);
+}
+
+/** Read the release manifest and host-updater progress for the standalone installer. */
+export function getUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus> {
+  return getJson(`${API_BASE}/update`, signal);
+}
+
+export function saveAutoUpdate(autoUpdate: boolean): Promise<void> {
+  return writeVoid(`${API_BASE}/update`, "PUT", { autoUpdate });
+}
+
+/** Confirm a specific manifest version for the host updater. */
+export function confirmUpdate(version: string): Promise<void> {
+  return writeVoid(`${API_BASE}/update/confirm`, "POST", { version });
 }
 
 async function getJson<T>(url: string, signal?: AbortSignal, init: RequestInit = {}): Promise<T> {

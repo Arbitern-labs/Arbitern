@@ -15,9 +15,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check the tag matches the console version
+        id: version
         run: |
           version="$(node -p "require('./web/control-ui/package.json').version")"
           test "v${version}" = "${GITHUB_REF_NAME}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Validate changelog
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/release/validate-changelog.py --version "$RELEASE_VERSION"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -35,14 +41,21 @@ jobs:
           tags: |
             ${{ steps.image.outputs.name }}:${{ github.ref_name }}
             ${{ steps.image.outputs.name }}:latest
+          build-args: |
+            ARBITERN_VERSION=${{ steps.version.outputs.version }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" deploy/docker-compose.yml \
+          python3 scripts/release/generate-latest.py \
+            "$RELEASE_VERSION" release/changelog.json latest.json
+          gh release create "${GITHUB_REF_NAME}" \
+            deploy/install.sh deploy/docker-compose.yml deploy/arbitern-update \
+            deploy/arbitern-update.path deploy/arbitern-update.service latest.json \
             --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag

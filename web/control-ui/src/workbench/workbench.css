@@ -421,6 +421,21 @@
 /* 添加价差：已选腿右上角的 × 与标的名分开，不重叠 */
 .wbp .slot .sh{padding-right:18px}
 
+/* 顶栏在线更新入口与说明弹窗；更新日志在确认框和“关于”页共用。 */
+.wbp .update-badge{white-space:nowrap}
+.wbp .update-summary{margin:0;color:var(--text-2);line-height:1.6;white-space:pre-line}
+.wbp .release-notes{display:flex;flex-direction:column;gap:12px;margin-top:12px;white-space:normal}
+.wbp .rn-version{display:flex;flex-direction:column;gap:6px}
+.wbp .rn-head{font-weight:600;color:var(--text)}
+.wbp .rn-head em{font-style:normal;font-weight:400;margin-left:6px;font-size:11px;color:var(--text-2)}
+.wbp .rn-item{display:flex;gap:8px;align-items:baseline;line-height:1.5;padding:2px 6px;border-radius:3px}
+.wbp .rn-level{flex:none;font-size:10.5px;font-weight:600;padding:0 5px;border-radius:3px;border:1px solid var(--line-2);color:var(--text-2)}
+.wbp .rn-item.major{background:var(--warn-weak)}
+.wbp .rn-item.major .rn-level{color:var(--warn);border-color:var(--warn)}
+.wbp .rn-item.major>span{color:var(--text);font-weight:600}
+.wbp .rn-item.feature .rn-level{color:var(--accent);border-color:var(--accent)}
+.wbp .rn-item.fix>span{opacity:.75}
+
 /* 左上角版本号：与旧版一致，浅色小号数字 */
 .wbp .statusbar .ver{color:var(--text-3)}
 /* 左上角 Arbitern 标志（全局 styles.css 的 .logo-mark 遮罩图），颜色改用工作台主题文字色，深浅主题都清晰 */

@@ -5,7 +5,7 @@ import {
   clearSpreadHistory, confirmSetup, disableTotp, getCardGlobalSettings, issueAccessToken,
   listAccessTokens, loadSetupStatus, renameAccessToken, revokeAccessToken, setupConsole,
   saveUiLanguage, startFactoryReset, getTradingReset, updateCardGlobalSettings, type SetupStatus, type TotpEnrollment,
-  listRecords,
+  listRecords, getUpdateStatus, saveAutoUpdate,
 } from "../api/control-api";
 import type { AccessTokenScope, AccessTokenView, CardGlobalRiskSettings, ControlBootstrap } from "../api/contracts";
 import {
@@ -26,6 +26,7 @@ import { currentLanguage, LANGUAGES, t, type Language } from "../i18n";
 import { clearHistoryCache } from "../spreadHistoryCache";
 import { AccessTokenScopeList, AccessTokenScopeSelector } from "../accessTokenScopes";
 import { PluginPackages } from "./PluginPackages";
+import { ReleaseNotes, releaseHistory } from "./ReleaseNotes";
 
 export type SystemPage = "risk" | "totp" | "browser" | "tokens" | "history" | "about" | "formula" | "plugins";
 export const SYSTEM_PAGES: Array<[SystemPage, string]> = [
@@ -349,6 +350,27 @@ function About({ snapshot, ask }: { snapshot: ControlBootstrap; ask: Ask }) {
   const [error, setError] = useState<string | null>(null);
   const [resetNote, setResetNote] = useState<Status>(null);
   const [resetting, setResetting] = useState(false);
+  const [update, setUpdate] = useState<Awaited<ReturnType<typeof getUpdateStatus>> | null>(null);
+  const [savingAutoUpdate, setSavingAutoUpdate] = useState(false);
+  const [autoUpdateError, setAutoUpdateError] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void getUpdateStatus(controller.signal).then(setUpdate, () => { /* 更新未启用或读取失败时不打扰关于页 */ });
+    return () => controller.abort();
+  }, []);
+  const history = update?.enabled ? releaseHistory(update.latest) : [];
+  const changeAutoUpdate = async (autoUpdate: boolean) => {
+    setSavingAutoUpdate(true);
+    setAutoUpdateError(null);
+    try {
+      await saveAutoUpdate(autoUpdate);
+      setUpdate((current) => current && { ...current, autoUpdate });
+    } catch (cause) {
+      setAutoUpdateError(message(cause, t("保存失败")));
+    } finally {
+      setSavingAutoUpdate(false);
+    }
+  };
   // 初始化：服务端停机清空后以 idle 状态重新上线。倒计时结束且服务已恢复时清掉本浏览器的界面缓存再整页重载；
   // 倒计时结束仍未恢复则继续等待，超过 3 分钟提示手动刷新。
   const factoryReset = async () => {
@@ -400,6 +422,17 @@ function About({ snapshot, ask }: { snapshot: ControlBootstrap; ask: Ask }) {
             onClick={() => switchLanguage(value)}>{label}</button>))}</div>
         {error ? <span className="ro-v" role="alert">{error}</span> : null}</SItem>
       <SItem label={t("界面版本")}><span className="ro-v">{__APP_VERSION__}</span></SItem>
+      {update?.enabled ? <SItem label={t("自动更新")} desc={t("無卡片運行時自動更新核心程序")}>
+        <Tgl on={update.autoUpdate} onLabel={t("已启用")} offLabel={t("已停用")} disabled={savingAutoUpdate}
+          onChange={(enabled) => void changeAutoUpdate(enabled)} />
+        {autoUpdateError ? <span className="ro-v" role="alert">{autoUpdateError}</span> : null}
+      </SItem> : null}
+      {history.length ? <SItem label={t("更新日志")} desc={t("最近 {0} 个版本的主要改动", [history.length])}>
+        <button type="button" className="btn sm" onClick={() => ask({
+          title: t("更新日志"), info: true, ok: t("关闭"),
+          body: <ReleaseNotes entries={history} current={update?.current_version} />,
+        })}>{t("查看")}</button>
+      </SItem> : null}
       {/* lightweight-charts（Apache-2.0）要求的署名与 TradingView 链接；图上的 logo 已关闭，以这里代替 */}
       <SItem label={t("价差图")} desc="TradingView Lightweight Charts™ · Copyright (c) 2025 TradingView, Inc.">
         <a className="btn ghost sm" href="https://www.tradingview.com/" target="_blank" rel="noreferrer">tradingview.com</a></SItem>

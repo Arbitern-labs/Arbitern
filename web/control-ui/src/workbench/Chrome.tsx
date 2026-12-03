@@ -1,7 +1,8 @@
 //! 工作台外框（方案 I 原型）：顶栏（品牌、自选 / 利润 / 设置与已启用插件、搜索价差或命令、官方社交账号、主题、添加价差）、命令面板（⌘K / “/”）与状态栏。
 //! 状态栏显示各交易所下单延迟、权益合计、今日净收益与最高风险，权益与收益各自定时读取；命令面板只调用工作台传入的动作。
 //! 不负责页面内容与交易写操作。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { listEpisodes } from "../api/control-api";
 import { useAccountEquity } from "./equityStore";
 import type { AccountView, ExecutionApiLatencyResponse, HedgingRecord, Venue } from "../api/contracts";
@@ -9,6 +10,7 @@ import { accountSyncDegradedMessage } from "../App";
 import { summarizeProfit } from "../profit-display";
 import { VENUE_LABELS } from "../VenueLogo";
 import { moneyText, signedText, type CardView } from "./cardModel";
+import { UpdateBadge } from "./UpdateBadge";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
 
@@ -41,6 +43,7 @@ export function TopBar({ theme, page, counts, plugins, onPage, onPalette, onThem
       </nav>
       <button type="button" className="cmd" aria-label={t("打开命令面板")} onClick={onPalette}><span>{t("搜索价差或命令")}</span><kbd>⌘K</kbd></button>
       <div className="tb-right">
+        <UpdateBadge theme={theme} />
         <button type="button" className="btn ghost icon" aria-label={t("切换深浅主题")} title={t("切换深浅主题")} onClick={onTheme}>◐</button>
         <button type="button" className="btn primary" onClick={onAdd}>{t("+ 添加价差")} <kbd>N</kbd></button>
       </div>
@@ -172,28 +175,30 @@ export function StatusBar({ theme, latency, records, views, accounts }: {
 }
 
 /** 原型的确认框（平掉全部仓位、从自选移除等）：居中弹窗，取消在左、确认在右；Esc 取消。 */
-export interface ConfirmRequest { title: string; body: string; ok: string; danger?: boolean; onOk: () => void; onCancel?: () => void }
-export function ConfirmDialog({ theme, request, onClose }: { theme: "dark" | "light"; request: ConfirmRequest; onClose: () => void }) {
+export interface ConfirmRequest { title: string; body: ReactNode; ok: string; danger?: boolean; info?: boolean; onOk?: () => void; onCancel?: () => void }
+export function ConfirmDialog({ theme, request, onClose, zIndex }: { theme: "dark" | "light"; request: ConfirmRequest; onClose: () => void; zIndex?: number }) {
   const cancel = () => { onClose(); request.onCancel?.(); };
+  const body = typeof request.body === "string" ? <p>{request.body}</p> : request.body;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); cancel(); } };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   });
-  return (
+  const dialog = (
     <div className="wbp" data-theme={theme} style={{ display: "contents" }}>
-      <div className="scrim" style={{ zIndex: 70, paddingTop: "22vh" }} onMouseDown={(e) => { if (e.target === e.currentTarget) cancel(); }}>
+      <div className="scrim" style={{ zIndex: zIndex ?? 70, paddingTop: "22vh" }} onMouseDown={(e) => { if (e.target === e.currentTarget) cancel(); }}>
         <div className="modal sm" role="alertdialog" aria-modal="true" aria-labelledby="wb-confirm-title">
           <div className="mhead"><h3 id="wb-confirm-title">{request.title}</h3></div>
-          <div className="mbody"><p>{request.body}</p></div>
+          <div className="mbody">{body}</div>
           <div className="mfoot">
-            <button type="button" className="btn" autoFocus onClick={cancel}>{t("取消")}</button>
-            <button type="button" className={`btn ${request.danger ? "danger" : "primary"}`} onClick={() => { onClose(); request.onOk(); }}>{request.ok}</button>
+            {request.info ? null : <button type="button" className="btn" autoFocus onClick={cancel}>{t("取消")}</button>}
+            <button type="button" className={`btn ${request.danger ? "danger" : "primary"}`} autoFocus={request.info} onClick={() => { onClose(); request.onOk?.(); }}>{request.ok}</button>
           </div>
         </div>
       </div>
     </div>
   );
+  return zIndex === undefined ? dialog : createPortal(dialog, document.body);
 }
 
 /** 卡片右键 / ⋯ 菜单，与原型一致：编辑（设置）规则、暂停 / 启用规则、复制品种代码、平掉全部仓位、从自选移除。 */
