@@ -117,7 +117,7 @@ pub enum OrderExecutionError {
     Transport(String),
     #[error("order protocol response is invalid: {0}")]
     Protocol(String),
-    /// Required recovery response data was invalid. Submit responses with an unknown
+    /// Required preparation, pre-submit or recovery data was invalid. Submit responses with an unknown
     /// outcome continue to use `Indeterminate`.
     #[error(transparent)]
     DataParse(DataParseError),
@@ -145,7 +145,9 @@ pub enum OrderExecutionError {
 
 impl OrderExecutionError {
     /// A submit response that proves the venue accepted no order: a zero-fill outcome. Every
-    /// other submit error may still have reached the matching engine.
+    /// other submit error may still have reached the matching engine. A submit-side data parse
+    /// error is reserved for prerequisite data read before transmission. Malformed placement
+    /// responses must return `Indeterminate` with the original client ID.
     #[must_use]
     pub const fn request_not_accepted(&self) -> bool {
         matches!(
@@ -154,6 +156,7 @@ impl OrderExecutionError {
                 | Self::InsufficientFunds { .. }
                 | Self::Authentication(_)
                 | Self::UnsupportedMarket { .. }
+                | Self::DataParse(_)
         )
     }
 

@@ -197,6 +197,7 @@ impl ExecutionHistoryPort for BybitSpotOrderAdapter {
             ];
             for row in cursor_rows(&self.rest, EXECUTIONS_PATH, &fields, 100).await? {
                 let exec_type = spot_history_text(&row, "execType")?;
+                // External orders can omit the client order ID.
                 let order_link = row
                     .get("orderLinkId")
                     .and_then(Value::as_str)
@@ -420,8 +421,8 @@ fn normalize_order_state(
             .filter(|value| !value.is_empty())
             .map(str::to_owned),
         status,
-        requested_quantity: decimal(row, "qty").unwrap_or(Decimal::ZERO),
-        filled_quantity: decimal(row, "cumExecQty").unwrap_or(Decimal::ZERO),
+        requested_quantity: crate::shared::private::order_quantity(row, "qty")?,
+        filled_quantity: crate::shared::private::order_quantity(row, "cumExecQty")?,
         average_fill_price: decimal(row, "avgPrice").filter(|price| !price.is_zero()),
         source_version: row
             .get("updatedTime")

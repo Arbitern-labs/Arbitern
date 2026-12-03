@@ -173,10 +173,14 @@ fn parse_catalog_page(
             Ok(entry)
         })
         .collect::<Result<Vec<_>, PairCatalogError>>()?;
-    let next_cursor = root["result"]["nextPageCursor"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    // An empty or omitted continuation cursor marks the last catalog page.
+    let next_cursor = match root["result"].get("nextPageCursor") {
+        None => String::new(),
+        Some(cursor) => cursor
+            .as_str()
+            .ok_or_else(|| PairCatalogError::Protocol("invalid Bybit nextPageCursor".into()))?
+            .to_owned(),
+    };
     Ok((entries, next_cursor))
 }
 

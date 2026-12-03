@@ -111,10 +111,7 @@ impl BitgetConnectionDiagnosticsAdapter {
                 .json()
                 .await
                 .map_err(|error| AccountDataError::Transport(format!("invalid JSON: {error}")))?;
-            let code = value
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let code = crate::shared::private::response_code(&value)?;
             if !(200..300).contains(&status) || code != "00000" {
                 return Err(AccountDataError::Rejected {
                     status,

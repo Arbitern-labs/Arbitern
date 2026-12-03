@@ -3,6 +3,7 @@
 //! UTA `OneWay` 仓位按 `posSide` 保留净方向，Classic 显式 `posMode` 与 Long/Short 方向经
 //! futures 协议 helper 归一化；合约必须读取总仓位数量，不用可平仓量回退。现货现金仍按原身份输出；
 //! REST 快照、订单提交和该流之外的重连归属不属于本模块。
+use crate::shared::private::optional_decimal as checked_optional_decimal;
 use crate::{
     account::{futures::protocol as futures_protocol, shared::protocol as shared_protocol},
     diagnostics::account::BitgetAccountMode,
@@ -322,9 +323,8 @@ fn parse_uta_account(
     events: &mut Vec<AccountEvent>,
 ) -> Result<(), AccountDataError> {
     if market_type != MarketType::Spot {
-        let total =
-            first_optional_decimal(row, &["totalEquity", "effEquity"]).unwrap_or(Decimal::ZERO);
-        let available = first_optional_decimal(row, &["effEquity"]).unwrap_or(total);
+        let total = first_decimal(row, &["totalEquity", "effEquity"])?;
+        let available = first_decimal(row, &["effEquity"])?;
         events.push(AccountEvent::Balance(AccountBalance {
             key: BalanceKey {
                 account: request.account.clone(),
@@ -358,9 +358,10 @@ fn parse_uta_account(
     })?;
     for coin in coins {
         let asset = text(coin, "coin")?;
-        let total = first_optional_decimal(coin, &["balance"]).unwrap_or(Decimal::ZERO)
-            - first_optional_decimal(coin, &["debts", "debt"]).unwrap_or(Decimal::ZERO);
-        let available = first_optional_decimal(coin, &["available"]).unwrap_or(total);
+        let total = first_decimal(coin, &["balance"])?
+            // Debt is applicable to margin trading only.
+            - checked_optional_decimal(coin, &["debts", "debt"])?.unwrap_or(Decimal::ZERO);
+        let available = first_decimal(coin, &["available"])?;
         events.push(AccountEvent::Balance(AccountBalance {
             key: BalanceKey {
                 account: request.account.clone(),
@@ -462,10 +463,7 @@ fn parse_uta_order(
         return Ok(());
     }
     let side = order_side(text(row, "side")?)?;
-    let Some((requested_quantity, filled_quantity)) = uta_order_quantities(row, market_type)?
-    else {
-        return Ok(());
-    };
+    let (requested_quantity, filled_quantity) = uta_order_quantities(row, market_type)?;
     events.push(AccountEvent::Order(AccountOrderUpdate {
         key: AccountOrderKey {
             account: request.account.clone(),
@@ -502,20 +500,15 @@ fn parse_uta_order(
 fn uta_order_quantities(
     row: &Value,
     market_type: MarketType,
-) -> Result<Option<(Decimal, Decimal)>, AccountDataError> {
+) -> Result<(Decimal, Decimal), AccountDataError> {
     let quote_market_buy = market_type == MarketType::Spot && is_spot_market_buy(row);
-    let filled =
-        first_optional_decimal(row, &["cumExecQty", "accBaseVolume"]).map(|value| value.abs());
-    if quote_market_buy && filled.is_none() {
-        return Ok(None);
-    }
-    let filled = filled.unwrap_or(Decimal::ZERO);
+    let filled = crate::shared::private::order_quantity(row, &["cumExecQty", "accBaseVolume"])?;
     let requested = if quote_market_buy {
         filled
     } else {
         first_decimal(row, &["qty", "size"])?.abs()
     };
-    Ok(Some((requested, filled)))
+    Ok((requested, filled))
 }
 
 fn parse_uta_fill(
@@ -639,12 +632,11 @@ fn parse_account(
     events: &mut Vec<AccountEvent>,
 ) -> Result<(), AccountDataError> {
     let asset = first_text(row, &["coin", "marginCoin"])?;
-    let available =
-        first_optional_decimal(row, &["available", "availableBalance"]).unwrap_or(Decimal::ZERO);
-    let total = first_optional_decimal(row, &["equity", "usdtEquity", "accountEquity"])
-        .unwrap_or_else(|| {
-            available + first_optional_decimal(row, &["frozen", "locked"]).unwrap_or(Decimal::ZERO)
-        });
+    let available = first_decimal(row, &["available", "availableBalance"])?;
+    let total = match checked_optional_decimal(row, &["equity", "usdtEquity", "accountEquity"])? {
+        Some(total) => total,
+        None => available + first_decimal(row, &["frozen", "locked"])?,
+    };
     let version = u64_field(row, "uTime");
     events.push(AccountEvent::Balance(AccountBalance {
         key: BalanceKey {
@@ -744,10 +736,7 @@ fn parse_order(
         AccountOrderCause::Regular
     };
     let side = order_side(text(row, "side")?)?;
-    let Some((requested_quantity, filled_quantity)) = classic_order_quantities(row, market_type)?
-    else {
-        return Ok(());
-    };
+    let (requested_quantity, filled_quantity) = classic_order_quantities(row, market_type)?;
     events.push(AccountEvent::Order(AccountOrderUpdate {
         key: AccountOrderKey {
             account: request.account.clone(),
@@ -776,11 +765,13 @@ fn parse_order(
         observed_at_ns,
         source: "Bitget private WS orders".into(),
     }));
-    let last_fill = first_optional_decimal(row, &["baseVolume", "fillSize"])
-        .unwrap_or(Decimal::ZERO)
-        .abs();
-    if last_fill > Decimal::ZERO
-        && let Some(fill_id) = optional_text(row, "tradeId").filter(|value| !value.is_empty())
+    let last_fill = checked_optional_decimal(row, &["baseVolume", "fillSize"])?;
+    // Non-fill order updates can omit both the trade ID and last fill quantity.
+    if let Some(fill_id) = optional_text(row, "tradeId").filter(|value| !value.is_empty())
+        && let last_fill = last_fill
+            .ok_or_else(|| arb_domain::data_anomaly::DataParseError::missing("baseVolume"))?
+            .abs()
+        && last_fill > Decimal::ZERO
     {
         events.push(AccountEvent::Fill(TradeFill {
             account: request.account.clone(),
@@ -815,23 +806,21 @@ fn parse_order(
 fn classic_order_quantities(
     row: &Value,
     market_type: MarketType,
-) -> Result<Option<(Decimal, Decimal)>, AccountDataError> {
+) -> Result<(Decimal, Decimal), AccountDataError> {
     let quote_market_buy = market_type == MarketType::Spot && is_spot_market_buy(row);
-    let filled = first_optional_decimal(
-        row,
-        &["accBaseVolume", "baseVolume", "fillQuantity", "filledQty"],
-    )
-    .map(|value| value.abs());
-    if quote_market_buy && filled.is_none() {
-        return Ok(None);
-    }
-    let filled = filled.unwrap_or(Decimal::ZERO);
+    let fields: &[_] = if market_type == MarketType::Spot {
+        &["accBaseVolume", "baseVolume", "fillQuantity", "filledQty"]
+    } else {
+        // Classic derivatives use baseVolume for the last execution, not the cumulative fill.
+        &["accBaseVolume", "fillQuantity", "filledQty"]
+    };
+    let filled = crate::shared::private::order_quantity(row, fields)?;
     let requested = if quote_market_buy {
         filled
     } else {
         first_decimal(row, &["size", "qty"])?.abs()
     };
-    Ok(Some((requested, filled)))
+    Ok((requested, filled))
 }
 
 fn validate(
@@ -884,10 +873,8 @@ fn first_text<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a str, AccountD
 fn optional_text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
 }
-fn first_decimal(value: &Value, fields: &[&str]) -> Result<Decimal, AccountDataError> {
-    first_optional_decimal(value, fields).ok_or_else(|| {
-        AccountDataError::Transport(format!("invalid Bitget decimal field {fields:?}"))
-    })
+fn first_decimal(value: &Value, fields: &[&'static str]) -> Result<Decimal, AccountDataError> {
+    Ok(crate::shared::private::required_decimal(value, fields)?)
 }
 fn first_optional_decimal(value: &Value, fields: &[&str]) -> Option<Decimal> {
     fields.iter().find_map(|field| {
@@ -1361,8 +1348,8 @@ mod tests {
     }
 
     #[test]
-    fn spot_market_buy_order_without_base_fill_is_ignored() {
-        let events = parse(
+    fn spot_market_buy_order_without_base_fill_degrades_the_product() {
+        let error = parse(
             &json!({
                 "arg": {"topic": "order"},
                 "ts": "10",
@@ -1381,7 +1368,13 @@ mod tests {
             BitgetAccountMode::Unified,
             MarketType::Spot,
         )
-        .unwrap();
-        assert!(events.is_empty());
+        .unwrap_err();
+        assert_eq!(
+            error.data_anomaly(),
+            Some((
+                arb_domain::data_anomaly::DataErrorKind::Missing,
+                "cumExecQty"
+            ))
+        );
     }
 }

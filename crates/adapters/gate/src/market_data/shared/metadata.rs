@@ -2,6 +2,7 @@
 //! 输入单个 instrument 的 JSON 与接收时间，输出交易状态、价格/数量步长、乘数和结算信息。
 //! 本模块不轮询价格、不管理订阅，也不负责目录批量获取或下单校验。
 
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     InstrumentKind, InstrumentMetadata, InstrumentTradingStatus, MarketType, RiskLimitSource,
     Venue, market_pair,
@@ -314,6 +315,21 @@ pub(crate) enum GateMetadataError {
     UnsupportedSettlement { quote: String, settle: String },
     #[error("Gate metadata decimal arithmetic overflow")]
     DecimalOverflow,
+}
+
+impl GateMetadataError {
+    pub(crate) fn into_source_error(self) -> adapter_polling::SourceError {
+        match self {
+            Self::MissingField(field) => DataParseError::missing(field).into(),
+            Self::InvalidNumber(field, _) => DataParseError::unparseable(field).into(),
+            Self::MissingInstrument(_) => DataParseError::missing("instrument").into(),
+            Self::Json(_) => DataParseError::unparseable("response").into(),
+            Self::InvalidScale(_) => DataParseError::implausible("precision").into(),
+            Self::DecimalOverflow => DataParseError::implausible("contract_multiplier").into(),
+            Self::WrongBusinessType(_) => DataParseError::implausible("business_type").into(),
+            error => error.into(),
+        }
+    }
 }
 
 #[cfg(test)]

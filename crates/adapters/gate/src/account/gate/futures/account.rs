@@ -8,7 +8,7 @@
 
 use crate::{
     account::shared::account::{
-        account_equity_to_maintenance_metric, array_or_data, first_decimal, first_optional_decimal,
+        account_equity_to_maintenance_metric, array_or_data, first_optional_decimal,
         first_required_decimal, first_u64, position, position_side,
     },
     shared::private::{
@@ -182,8 +182,8 @@ impl AccountSnapshotPort for GateFuturesAccountAdapter {
                 market_type: self.expected_market_type,
                 asset: "USDT".into(),
             },
-            total: first_decimal(&account_value, &["total", "total_balance"]),
-            available: first_decimal(&account_value, &["available"]),
+            total: first_required_decimal(&account_value, &["total", "total_balance"])?,
+            available: first_required_decimal(&account_value, &["available"])?,
             source_version: first_u64(&account_value, &["update_time"]),
             observed_at_ns,
             source: "REST /futures/usdt/accounts".into(),

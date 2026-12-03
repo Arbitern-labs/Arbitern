@@ -99,7 +99,9 @@ pub(crate) fn execution_failure(
         OrderExecutionError::UnsupportedMarket { .. } => "unsupported_market",
         OrderExecutionError::Authentication(_) => "authentication",
         OrderExecutionError::Transport(_) => "transport",
-        OrderExecutionError::Protocol(_) | OrderExecutionError::DataParse(_) => "protocol",
+        OrderExecutionError::Protocol(_) => "protocol",
+        // The account supervisor publishes typed private-data anomalies from its background task.
+        OrderExecutionError::DataParse(_) => return None,
         OrderExecutionError::InsufficientFunds { .. } => "insufficient_funds",
         OrderExecutionError::Rejected { .. } => "rejected",
         OrderExecutionError::OrderNotFound { .. } => "order_not_found",
@@ -116,6 +118,7 @@ fn format_execution_errors(results: &[(&HedgingLeg, &LegExecutionResult)]) -> Op
     let errors: Vec<_> = results
         .iter()
         .filter_map(|(leg, result)| match result {
+            result if result.is_order_data_anomaly() => None,
             LegExecutionResult::PreparationFailed(error)
             | LegExecutionResult::SubmitFailed(error) => {
                 Some(format_leg_execution_error(leg, error))

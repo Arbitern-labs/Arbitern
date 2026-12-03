@@ -249,6 +249,7 @@ pub(crate) fn futures_trade_fill(
     source: &str,
 ) -> Result<TradeFill, AccountDataError> {
     let ordinary_fee = decimal(row, "fee")?;
+    // Trades that do not use points may omit the point fee.
     let point_fee = row
         .get("point_fee")
         .filter(|value| !value.is_null())
@@ -272,6 +273,7 @@ pub(crate) fn futures_trade_fill(
         fee_asset: Some(fee_asset.into()),
         fee: Some(-fee),
         liquidity: liquidity(row),
+        // External trade history can omit the order annotation.
         cause: cause(optional_text(row, "text").unwrap_or_default()),
         timestamp_ns,
         source: source.into(),

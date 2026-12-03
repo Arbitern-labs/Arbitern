@@ -171,6 +171,7 @@ impl ExecutionHistoryPort for GateSpotOrderAdapter {
                     AccountDataError::Transport("Gate Spot my_trades is not an array".into())
                 })?;
                 for row in rows {
+                    // External trades can omit the client annotation.
                     let order_text = optional_text(row, "text").unwrap_or_default();
                     if text(row, "currency_pair")? != instrument || !arbitern_spot_text(order_text)
                     {

@@ -6,6 +6,7 @@
 //! 归一为确定的参数/认证错误，并把官方明确的余额/保证金拒绝码归一为资金拒单；其余错误保留
 //! 原始拒绝状态，避免把限流、超时和服务错误误判为参数或资金错误。
 
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{OrderLocator, SubmitOrder};
 use arb_ports::{AccountDataError, OrderExecutionError};
 use hmac::{Hmac, Mac};
@@ -185,8 +186,13 @@ impl BybitPrivateResponse {
         let code = self
             .value
             .get("retCode")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1);
+            .ok_or(BybitPrivateRestError::DataParse(DataParseError::missing(
+                "retCode",
+            )))?
+            .as_i64()
+            .ok_or(BybitPrivateRestError::DataParse(
+                DataParseError::unparseable("retCode"),
+            ))?;
         if (200..300).contains(&self.status) && (code == 0 || accepted_codes.contains(&code)) {
             return Ok(self.value);
         }
@@ -208,6 +214,7 @@ pub(crate) enum BybitPrivateRestError {
     Authentication(String),
     Transport(String),
     InvalidJson(String),
+    DataParse(DataParseError),
     Rejected {
         status: u16,
         code: String,
@@ -218,6 +225,7 @@ pub(crate) enum BybitPrivateRestError {
 impl BybitPrivateRestError {
     pub(crate) fn into_account(self) -> AccountDataError {
         match self {
+            Self::DataParse(error) => error.into(),
             Self::Authentication(detail) => AccountDataError::Authentication(detail),
             Self::Transport(detail) => AccountDataError::Transport(detail),
             Self::InvalidJson(detail) => {
@@ -233,6 +241,7 @@ impl BybitPrivateRestError {
 
     pub(crate) fn into_prepare(self) -> OrderExecutionError {
         match self {
+            Self::DataParse(error) => OrderExecutionError::DataParse(error),
             Self::Authentication(detail) => OrderExecutionError::Authentication(detail),
             Self::Transport(detail) => OrderExecutionError::Transport(detail),
             Self::InvalidJson(detail) => {
@@ -248,6 +257,7 @@ impl BybitPrivateRestError {
 
     pub(crate) fn into_submit(self, order: &SubmitOrder) -> OrderExecutionError {
         match self {
+            Self::DataParse(error) => OrderExecutionError::indeterminate(order, error.to_string()),
             Self::Authentication(detail) => OrderExecutionError::Authentication(detail),
             Self::Transport(detail) => OrderExecutionError::indeterminate(order, detail),
             Self::InvalidJson(detail) => OrderExecutionError::indeterminate(
@@ -264,6 +274,7 @@ impl BybitPrivateRestError {
 
     pub(crate) fn into_recovery(self, locator: &OrderLocator) -> OrderExecutionError {
         match self {
+            Self::DataParse(error) => OrderExecutionError::DataParse(error),
             Self::Authentication(detail) => OrderExecutionError::Authentication(detail),
             Self::Transport(detail) => OrderExecutionError::indeterminate_locator(locator, detail),
             Self::InvalidJson(detail) => OrderExecutionError::indeterminate_locator(
@@ -516,5 +527,56 @@ mod tests {
                     if client_order_id == "shared-rest-test"
             ));
         }
+    }
+}
+
+pub(crate) fn required_decimal(
+    row: &Value,
+    field: &'static str,
+) -> Result<rust_decimal::Decimal, DataParseError> {
+    let value = row
+        .get(field)
+        .ok_or_else(|| DataParseError::missing(field))?;
+    value
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| DataParseError::unparseable(field))
+}
+
+pub(crate) fn order_quantity(
+    row: &Value,
+    field: &'static str,
+) -> Result<rust_decimal::Decimal, OrderExecutionError> {
+    let quantity = required_decimal(row, field).map_err(OrderExecutionError::DataParse)?;
+    if quantity.is_sign_negative() {
+        return Err(OrderExecutionError::DataParse(DataParseError::implausible(
+            field,
+        )));
+    }
+    Ok(quantity)
+}
+
+#[cfg(test)]
+mod required_field_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn order_quantity_distinguishes_missing_malformed_and_explicit_zero() {
+        assert!(matches!(
+            order_quantity(&json!({}), "cumExecQty"),
+            Err(OrderExecutionError::DataParse(error))
+                if error == DataParseError::missing("cumExecQty")
+        ));
+        assert!(matches!(
+            order_quantity(&json!({"cumExecQty": "unknown"}), "cumExecQty"),
+            Err(OrderExecutionError::DataParse(error))
+                if error == DataParseError::unparseable("cumExecQty")
+        ));
+        assert!(
+            order_quantity(&json!({"cumExecQty": "0"}), "cumExecQty")
+                .unwrap()
+                .is_zero()
+        );
     }
 }

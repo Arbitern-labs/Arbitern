@@ -124,7 +124,7 @@ impl AccountSnapshotPort for BybitFuturesAccountAdapter {
         let mut balances = Vec::new();
         for market_type in markets.iter().copied() {
             for row in coins {
-                let total = decimal_or_zero(row, "walletBalance");
+                let total = crate::shared::private::required_decimal(row, "walletBalance")?;
                 let available = optional_decimal(row, "availableToWithdraw").unwrap_or(total);
                 balances.push(AccountBalance {
                     key: BalanceKey {
@@ -354,10 +354,6 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> 
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| AccountDataError::Transport(format!("missing Bybit field {field}")))
-}
-
-fn decimal_or_zero(value: &Value, field: &str) -> Decimal {
-    optional_decimal(value, field).unwrap_or(Decimal::ZERO)
 }
 
 fn required_decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {

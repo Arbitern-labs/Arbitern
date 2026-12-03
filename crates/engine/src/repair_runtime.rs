@@ -472,6 +472,9 @@ impl RepairCoordinator {
         job: &mut crate::CardForcedClose,
         judgements: &mut Vec<crate::core_events::Judgement>,
     ) -> Result<()> {
+        use crate::LegExecutionResult::{PreparationFailed, SubmitFailed, Submitted};
+        use arb_ports::OrderExecutionError::{DataParse, Indeterminate};
+
         let h = &job.record.state.hedging;
         let (leg, role, label) = if job.leg == arb_domain::EpisodeLeg::Long {
             (&h.long, HedgingLegRole::Long, "long")
@@ -553,18 +556,14 @@ impl RepairCoordinator {
         self.trade_logs
             .emit_repair_result(&h.id, label, leg, &result);
         match result {
-            crate::LegExecutionResult::Submitted(_)
-            | crate::LegExecutionResult::SubmitFailed(
-                arb_ports::OrderExecutionError::Indeterminate { .. },
-            ) => {
+            Submitted(_) | SubmitFailed(Indeterminate { .. }) => {
                 job.remaining = (job.remaining - requested).max(Decimal::ZERO);
             }
+            // The venue received no order. Recompute the reduction on the next repair cycle.
+            SubmitFailed(DataParse(_)) | PreparationFailed(DataParse(_)) => {}
             // Compensation consumes each command once; it does not retry a rejected
             // chunk indefinitely or convert that rejection into a new global position target.
-            crate::LegExecutionResult::SubmitFailed(_)
-            | crate::LegExecutionResult::PreparationFailed(_) => {
-                job.remaining = Decimal::ZERO;
-            }
+            SubmitFailed(_) | PreparationFailed(_) => job.remaining = Decimal::ZERO,
             _ => {}
         }
         Ok(())
@@ -1504,6 +1503,8 @@ mod tests {
         instrument_execution_block: AtomicBool,
         prepare_calls: AtomicU64,
         fill_on_query: bool,
+        malformed_prepare: AtomicBool,
+        malformed_submit: AtomicBool,
         malformed_query: AtomicBool,
         allow_cancel: bool,
         terminal_on_cancel: bool,
@@ -1527,6 +1528,11 @@ mod tests {
             _: &arb_domain::PrepareOrder,
         ) -> Result<(), OrderExecutionError> {
             self.prepare_calls.fetch_add(1, Ordering::SeqCst);
+            if self.malformed_prepare.load(Ordering::SeqCst) {
+                return Err(OrderExecutionError::DataParse(
+                    arb_domain::data_anomaly::DataParseError::missing("position_qty"),
+                ));
+            }
             Ok(())
         }
     }
@@ -1538,6 +1544,11 @@ mod tests {
             order: SubmitOrder,
         ) -> Result<OrderAcknowledgement, OrderExecutionError> {
             self.submissions.lock().await.push(order);
+            if self.malformed_submit.load(Ordering::SeqCst) {
+                return Err(OrderExecutionError::DataParse(
+                    arb_domain::data_anomaly::DataParseError::unparseable("position_qty"),
+                ));
+            }
             Err(OrderExecutionError::Transport("response lost".into()))
         }
     }
@@ -3188,6 +3199,143 @@ mod tests {
         assert!(ports.allows_opening(unix_timestamp_ns().unwrap(), &short.instrument));
         shutdown.cancel();
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[allow(clippy::too_many_lines)] // Exercise both failure stages through the same repair fixture.
+    async fn order_data_anomaly_blocks_opening_and_retries_reductions_on_the_next_scan() {
+        // Exercise opening preflight, ordinary single-leg reductions, and explicit close.
+        for explicit_close in [false, true] {
+            let mut record = repair_record("order-data-anomaly");
+            if explicit_close {
+                record.state.hedging.quantity = Decimal::ZERO;
+            }
+            let long = &record.state.hedging.long;
+            let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
+            let snapshot = Arc::new(VerificationSnapshot {
+                fail: AtomicBool::new(false),
+                balances: vec![],
+                positions: vec![position(long, PositionSide::Long, Decimal::from(2))],
+            });
+            install_manual_close_verification_ports(&coordinator, &record, snapshot.clone()).await;
+            let short = &record.state.hedging.short;
+            coordinator
+                .execution
+                .unregister(&leg_account(short), short.market_type)
+                .await;
+            let account = leg_account(long);
+            let supervisor = coordinator
+                .execution
+                .resolve(&account, long.market_type)
+                .await
+                .unwrap()
+                .supervisor
+                .unwrap();
+            let mut status = supervisor.subscribe_status();
+            let shutdown = CancellationToken::new();
+            let task = tokio::spawn({
+                let supervisor = supervisor.clone();
+                let shutdown = shutdown.clone();
+                async move { supervisor.run(shutdown).await }
+            });
+            status
+                .wait_for(|status| status.snapshot_revision > 0)
+                .await
+                .unwrap();
+            let port = Arc::new(PendingPort {
+                malformed_prepare: AtomicBool::new(!explicit_close),
+                malformed_submit: AtomicBool::new(true),
+                ..PendingPort::default()
+            });
+            install_pending_port(&coordinator, long, port.clone()).await;
+            let ports = coordinator
+                .execution
+                .resolve(&account, long.market_type)
+                .await
+                .unwrap()
+                .attach_supervisor(supervisor.clone(), status.clone(), Duration::from_secs(60));
+            coordinator
+                .execution
+                .register(account.clone(), long.market_type, ports.clone())
+                .await;
+            let now = unix_timestamp_ns().unwrap();
+            assert!(ports.allows_opening(now, &long.instrument));
+
+            snapshot.fail.store(true, Ordering::SeqCst);
+            if !explicit_close {
+                let preparation = arb_domain::PrepareOrder {
+                    order: SubmitOrder {
+                        venue: long.venue,
+                        market_type: long.market_type,
+                        instrument: long.instrument.clone(),
+                        side: OrderSide::Buy,
+                        position_side: PositionSide::Long,
+                        order_type: OrderType::Limit,
+                        quantity: Decimal::ONE,
+                        quote_quantity: None,
+                        limit_price: Decimal::from(100),
+                        reduce_only: false,
+                        time_in_force: TimeInForce::Ioc,
+                        client_order_id: execution_client_order_id().unwrap(),
+                    },
+                    current_quantity: Decimal::from(2),
+                    leverage: None,
+                    quantity_step: None,
+                    min_quantity: None,
+                    min_notional: None,
+                };
+                assert!(matches!(
+                    ports.preparation.prepare_order(&preparation).await,
+                    Err(OrderExecutionError::DataParse(_))
+                ));
+                assert!(!ports.allows_opening(now, &long.instrument));
+            }
+            coordinator.scan_once().await.unwrap();
+            assert!(!ports.allows_opening(now, &long.instrument));
+            assert!(ports.has_initial_positions(&long.instrument));
+            assert_eq!(
+                port.prepare_calls.load(Ordering::SeqCst),
+                u64::from(!explicit_close)
+            );
+            assert_eq!(port.submissions.lock().await.len(), 1);
+            assert!(
+                !coordinator
+                    .runtime_hedgings
+                    .card(&record.state.hedging.id)
+                    .await
+                    .lock()
+                    .await
+                    .stopped
+            );
+            assert!(
+                coordinator
+                    .accounts
+                    .pending_orders(&account, long.market_type, &long.instrument)
+                    .await
+                    .iter()
+                    .all(|order| order.resolved)
+            );
+
+            port.malformed_submit.store(false, Ordering::SeqCst);
+            tokio::time::advance(REPAIR_INTERVAL).await;
+            coordinator.scan_once().await.unwrap();
+            let submissions = port.submissions.lock().await;
+            assert_eq!(submissions.len(), 2);
+            assert!(submissions.iter().all(|order| order.reduce_only));
+            drop(submissions);
+            assert!(port.queries.lock().await.is_empty());
+            assert!(!ports.allows_opening(now, &long.instrument));
+
+            snapshot.fail.store(false, Ordering::SeqCst);
+            supervisor.request_reconcile();
+            status
+                .wait_for(|status| status.data_anomaly_since.is_none())
+                .await
+                .unwrap();
+            assert!(ports.allows_opening(unix_timestamp_ns().unwrap(), &long.instrument));
+            shutdown.cancel();
+            task.await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test(start_paused = true)]

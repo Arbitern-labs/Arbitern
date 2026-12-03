@@ -137,7 +137,9 @@ async fn fetch_multiplier(
         .error_for_status()?
         .text()
         .await?;
-    let metadata = parse_futures_metadata(&text, instrument, received)?;
+    let metadata = parse_futures_metadata(&text, instrument, received)
+        .map_err(crate::market_data::shared::metadata::GateMetadataError::into_source_error)?;
+    arb_domain::data_anomaly::validate_instrument(&metadata)?;
     let multiplier = metadata
         .contract_multiplier
         .ok_or_else(|| format!("Gate Futures {instrument} has no quanto_multiplier"))?;

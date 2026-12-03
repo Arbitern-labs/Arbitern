@@ -94,11 +94,7 @@ impl PublicMarketSource for GateCrossExSpotSource {
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_cross_ex_metadata(
-            &text,
-            MarketType::Spot,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_cross_ex_metadata(&text, MarketType::Spot, &subscription.instrument, received)
+            .map_err(crate::market_data::shared::metadata::GateMetadataError::into_source_error)
     }
 }

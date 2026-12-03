@@ -22,8 +22,8 @@ pub(crate) fn parse_gate_cash(
     balances: &mut Vec<AccountBalance>,
 ) -> Result<(), AccountDataError> {
     for row in array_or_data(value)? {
-        let available = first_decimal(row, &["available"]);
-        let locked = first_decimal(row, &["locked"]);
+        let available = first_required_decimal(row, &["available"])?;
+        let locked = first_required_decimal(row, &["locked"])?;
         balances.push(AccountBalance {
             key: BalanceKey {
                 account: request.account.clone(),
@@ -57,8 +57,8 @@ pub(crate) fn parse_gate_margin(
                     market_type: MarketType::CrossMargin,
                     asset: first_text(row, &["currency"])?.into(),
                 },
-                total: first_decimal(row, &["net", "available"]),
-                available: first_decimal(row, &["available"]),
+                total: first_required_decimal(row, &["net", "available"])?,
+                available: first_required_decimal(row, &["available"])?,
                 source_version: None,
                 observed_at_ns,
                 source: "REST /margin/accounts".into(),
@@ -225,8 +225,8 @@ pub(crate) fn parse_cross_spot_assets(
                 // native identity inside the Domain's single asset identity field.
                 asset: format!("{exchange}:{coin}"),
             },
-            total: first_decimal(row, &["balance"]),
-            available: first_decimal(row, &["available_balance"]),
+            total: first_required_decimal(row, &["balance"])?,
+            available: first_required_decimal(row, &["available_balance"])?,
             source_version: first_u64(account_value, &["update_time"]),
             observed_at_ns,
             source: "REST /crossex/accounts assets".into(),
@@ -255,7 +255,9 @@ pub(crate) fn parse_cross_spot_assets(
                 first_text(row, &["exchange_type"]).ok() == Some(parts.exchange)
                     && first_text(row, &["coin"]).ok() == Some(parts.base)
             })
-            .map_or(Decimal::ZERO, |row| first_decimal(row, &["balance"]));
+            .map(|row| first_required_decimal(row, &["balance"]))
+            .transpose()?
+            .unwrap_or(Decimal::ZERO);
         positions.push(position(
             request,
             instrument,
@@ -295,8 +297,8 @@ pub(crate) fn parse_cross_assets(
                     market_type,
                     asset: format!("{exchange}:{coin}"),
                 },
-                total: first_decimal(row, &["balance"]),
-                available: first_decimal(row, &["available_balance"]),
+                total: first_required_decimal(row, &["balance"])?,
+                available: first_required_decimal(row, &["available_balance"])?,
                 source_version: first_u64(account_value, &["update_time"]),
                 observed_at_ns,
                 source: "REST /crossex/accounts assets".into(),
@@ -354,17 +356,11 @@ pub(crate) fn first_text<'a>(
         .ok_or_else(|| AccountDataError::Transport(format!("missing Gate field {fields:?}")))
 }
 
-pub(crate) fn first_decimal(value: &Value, fields: &[&str]) -> Decimal {
-    first_optional_decimal(value, fields).unwrap_or(Decimal::ZERO)
-}
-
 pub(crate) fn first_required_decimal(
     value: &Value,
-    fields: &[&str],
+    fields: &[&'static str],
 ) -> Result<Decimal, AccountDataError> {
-    first_optional_decimal(value, fields).ok_or_else(|| {
-        AccountDataError::Transport(format!("missing or invalid Gate field {fields:?}"))
-    })
+    Ok(crate::shared::private::required_decimal(value, fields)?)
 }
 
 pub(crate) fn first_optional_decimal(value: &Value, fields: &[&str]) -> Option<Decimal> {

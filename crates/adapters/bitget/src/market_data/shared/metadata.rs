@@ -2,6 +2,7 @@
 //! 解析器校验产品状态，并从 JSON 转换交易所精度、合约和费率字段。
 //! 网络轮询、行情帧、目录发现和私有交易请求不属于本模块。
 use adapter_polling::{PollingError, milliseconds_to_nanoseconds};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     InstrumentKind, InstrumentMetadata, InstrumentTradingStatus, MarketType, RiskLimitSource,
     Venue, market_pair,
@@ -44,11 +45,8 @@ pub(crate) fn parse_metadata(
         return Err(BitgetMetadataError::UnsupportedMarketType);
     }
     let expected_category = if futures { "USDT-FUTURES" } else { "SPOT" };
-    if item["category"] != expected_category {
-        return Err(BitgetMetadataError::WrongCategory {
-            instrument: instrument.into(),
-            category: item["category"].as_str().unwrap_or_default().into(),
-        });
+    if string(item, "category")? != expected_category {
+        return Err(DataParseError::implausible("category").into());
     }
     let price_tick = if futures {
         decimal(item, "priceMultiplier")?
@@ -60,7 +58,7 @@ pub(crate) fn parse_metadata(
     } else {
         decimal_step(integer(item, "quantityPrecision")?)?
     };
-    Ok(InstrumentMetadata {
+    let metadata = InstrumentMetadata {
         pair: market_pair(Venue::Bitget, market_type, instrument),
         venue: Venue::Bitget,
         market_type,
@@ -91,15 +89,18 @@ pub(crate) fn parse_metadata(
         time,
         timeliness: received.saturating_sub(time),
         source: format!("GET /api/v3/market/instruments ({})", market_type.as_str()),
-    })
+    };
+    arb_domain::data_anomaly::validate_instrument(&metadata)?;
+    Ok(metadata)
 }
 
 fn string(item: &Value, field: &'static str) -> Result<String, BitgetMetadataError> {
-    item[field]
+    item.get(field)
+        .ok_or(BitgetMetadataError::MissingField(field))?
         .as_str()
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .ok_or(BitgetMetadataError::MissingField(field))
+        .ok_or_else(|| DataParseError::unparseable(field).into())
 }
 
 fn integer(item: &Value, field: &'static str) -> Result<u32, BitgetMetadataError> {
@@ -161,16 +162,47 @@ pub(crate) enum BitgetMetadataError {
     InvalidScale(u32),
     #[error("unsupported Bitget metadata market type")]
     UnsupportedMarketType,
-    #[error("Bitget instrument {instrument} has wrong category: {category}")]
-    WrongCategory {
-        instrument: String,
-        category: String,
-    },
+    #[error(transparent)]
+    Data(#[from] DataParseError),
+}
+
+impl BitgetMetadataError {
+    pub(crate) fn into_source_error(self) -> adapter_polling::SourceError {
+        match self {
+            Self::Data(error) => error.into(),
+            Self::MissingField(field) => DataParseError::missing(field).into(),
+            Self::InvalidNumber(field, _) => DataParseError::unparseable(field).into(),
+            Self::InvalidScale(_) => DataParseError::implausible("precision").into(),
+            Self::Json(_) => DataParseError::unparseable("response").into(),
+            Self::MissingInstrument(_) => DataParseError::missing("instrument").into(),
+            error => error.into(),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_category_and_nonpositive_tick_reach_reference_anomaly_path() {
+        for (fields, expected) in [
+            ("", DataParseError::missing("category")),
+            (r#","category":7"#, DataParseError::unparseable("category")),
+            (
+                r#","category":"USDT-FUTURES","priceMultiplier":"0""#,
+                DataParseError::implausible("price_tick"),
+            ),
+        ] {
+            let json = format!(
+                r#"{{"code":"00000","data":[{{"symbol":"BTCUSDT","status":"online","baseCoin":"BTC","quoteCoin":"USDT","quantityMultiplier":"0.001"{fields}}}]}}"#
+            );
+            let error = parse_metadata(&json, MarketType::Futures, "BTCUSDT", 0)
+                .unwrap_err()
+                .into_source_error();
+            assert_eq!(error.downcast_ref::<DataParseError>(), Some(&expected));
+        }
+    }
 
     #[test]
     fn parses_futures_catalog_rules() {

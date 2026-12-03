@@ -519,16 +519,11 @@ fn normalize_uta_order_state(
     let row = single_order_row(value)?;
     let status = bitget_spot_status(row)?;
     let quote_market_buy = is_spot_market_buy(row);
-    let filled = decimal(
+    let filled = crate::shared::private::order_quantity(
         row,
         &["cumExecQty", "baseVolume", "fillQuantity", "filledQty"],
-    );
-    if quote_market_buy && filled.is_none() {
-        return Err(OrderExecutionError::Protocol(
-            "Bitget Spot market buy has no explicit base fill quantity".into(),
-        ));
-    }
-    let filled = filled.unwrap_or(Decimal::ZERO);
+    )
+    .map_err(OrderExecutionError::DataParse)?;
     Ok(OrderState {
         locator: locator.clone(),
         venue_order_id: row
@@ -539,7 +534,8 @@ fn normalize_uta_order_state(
         requested_quantity: if quote_market_buy {
             filled
         } else {
-            decimal(row, &["qty", "size", "quantity"]).unwrap_or(Decimal::ZERO)
+            crate::shared::private::order_quantity(row, &["qty", "size", "quantity"])
+                .map_err(OrderExecutionError::DataParse)?
         },
         filled_quantity: filled,
         average_fill_price: decimal(row, &["avgPrice"]).filter(|value| !value.is_zero()),
@@ -645,16 +641,11 @@ fn normalize_order_state(
     let row = single_order_row(value)?;
     let status = bitget_spot_status(row)?;
     let quote_market_buy = is_spot_market_buy(row);
-    let filled = decimal(
+    let filled = crate::shared::private::order_quantity(
         row,
         &["fillQuantity", "baseVolume", "cumExecQty", "filledQty"],
-    );
-    if quote_market_buy && filled.is_none() {
-        return Err(OrderExecutionError::Protocol(
-            "Bitget Spot market buy has no explicit base fill quantity".into(),
-        ));
-    }
-    let filled = filled.unwrap_or(Decimal::ZERO);
+    )
+    .map_err(OrderExecutionError::DataParse)?;
     Ok(OrderState {
         locator: locator.clone(),
         venue_order_id: row
@@ -666,7 +657,8 @@ fn normalize_order_state(
         requested_quantity: if quote_market_buy {
             filled
         } else {
-            decimal(row, &["quantity", "size", "qty"]).unwrap_or(Decimal::ZERO)
+            crate::shared::private::order_quantity(row, &["quantity", "size", "qty"])
+                .map_err(OrderExecutionError::DataParse)?
         },
         filled_quantity: filled,
         average_fill_price: decimal(row, &["fillPrice", "priceAvg", "avgPrice"])
@@ -920,9 +912,7 @@ mod tests {
             }]}),
         )
         .unwrap_err();
-        assert!(
-            matches!(error, OrderExecutionError::Protocol(message) if message.contains("base fill"))
-        );
+        assert!(matches!(error, OrderExecutionError::DataParse(_)));
     }
 
     #[test]

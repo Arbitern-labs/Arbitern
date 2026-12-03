@@ -156,6 +156,9 @@ impl TradeTraceLog {
         leg: &HedgingLeg,
         result: &LegExecutionResult,
     ) {
+        if result.is_order_data_anomaly() {
+            return;
+        }
         let trace = self.active_or_recovery(hedging);
         let timestamp = unix_timestamp_ms().unwrap_or(0);
         let mut records = Vec::with_capacity(1);
@@ -300,6 +303,9 @@ fn append_leg_result(
     leg: &HedgingLeg,
     result: &LegExecutionResult,
 ) {
+    if result.is_order_data_anomaly() {
+        return;
+    }
     let (level, event, message, detail) = match result {
         LegExecutionResult::Submitted(acknowledgement) => (
             OperatorLogLevel::Info,
@@ -369,12 +375,13 @@ fn result_submitted(result: &LegExecutionResult) -> bool {
 }
 
 fn result_is_execution_outcome(result: &LegExecutionResult) -> bool {
-    matches!(
-        result,
-        LegExecutionResult::PreparationFailed(_)
-            | LegExecutionResult::Submitted(_)
-            | LegExecutionResult::SubmitFailed(_)
-    )
+    !result.is_order_data_anomaly()
+        && matches!(
+            result,
+            LegExecutionResult::PreparationFailed(_)
+                | LegExecutionResult::Submitted(_)
+                | LegExecutionResult::SubmitFailed(_)
+        )
 }
 
 fn pair_level(report: &PairExecutionReport) -> OperatorLogLevel {
@@ -447,6 +454,46 @@ mod tests {
             ),
             TradeOperation::Adjust
         );
+    }
+
+    #[test]
+    fn order_data_anomaly_does_not_enqueue_execution_logs() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let logs = TradeTraceLog::new(OperatorLogEmitter::new(sender, Arc::default()));
+        let long = leg(Venue::Bybit, "fixture");
+        let short = leg(Venue::Binance, "other");
+        let error = || {
+            arb_ports::OrderExecutionError::DataParse(
+                arb_domain::data_anomaly::DataParseError::missing("position_qty"),
+            )
+        };
+        logs.emit_repair_result(
+            "fixture",
+            "long",
+            &long,
+            &LegExecutionResult::SubmitFailed(error()),
+        );
+        let report = PairExecutionReport {
+            first: LegExecutionResult::PreparationFailed(error()),
+            second: LegExecutionResult::Noop,
+        };
+        logs.emit_normal_result(
+            "fixture",
+            TradeOperation::Open,
+            &long,
+            &short,
+            Decimal::ZERO,
+            Decimal::ZERO,
+            Decimal::ONE,
+            Decimal::ONE,
+            Decimal::from(100),
+            None,
+            &report,
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     #[test]

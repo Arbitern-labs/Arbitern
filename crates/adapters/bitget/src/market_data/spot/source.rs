@@ -99,12 +99,8 @@ impl PublicMarketSource for BitgetSpotSource {
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_metadata(
-            &text,
-            MarketType::Spot,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_metadata(&text, MarketType::Spot, &subscription.instrument, received)
+            .map_err(crate::market_data::shared::metadata::BitgetMetadataError::into_source_error)
     }
 
     async fn fetch_minute_candles(

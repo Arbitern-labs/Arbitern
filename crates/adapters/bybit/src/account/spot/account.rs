@@ -60,7 +60,7 @@ impl AccountSnapshotPort for BybitSpotAccountAdapter {
             .ok_or_else(|| AccountDataError::Transport("Bybit wallet has no coin list".into()))?;
         let mut balances = Vec::new();
         for row in coins {
-            let total = decimal_or_zero(row, "walletBalance");
+            let total = crate::shared::private::required_decimal(row, "walletBalance")?;
             let available = optional_decimal(row, "availableToWithdraw").unwrap_or(total);
             balances.push(AccountBalance {
                 key: BalanceKey {
@@ -80,7 +80,10 @@ impl AccountSnapshotPort for BybitSpotAccountAdapter {
             let quantity = coins
                 .iter()
                 .find(|row| row.get("coin").and_then(Value::as_str) == Some(&instrument.base_asset))
-                .map_or(Decimal::ZERO, |row| decimal_or_zero(row, "walletBalance"));
+                .map(|row| crate::shared::private::required_decimal(row, "walletBalance"))
+                .transpose()?
+                // An omitted coin row represents no holdings in the snapshot.
+                .unwrap_or(Decimal::ZERO);
             positions.push(position(
                 request,
                 instrument,
@@ -204,10 +207,6 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> 
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| AccountDataError::Transport(format!("missing Bybit field {field}")))
-}
-
-fn decimal_or_zero(value: &Value, field: &str) -> Decimal {
-    optional_decimal(value, field).unwrap_or(Decimal::ZERO)
 }
 
 fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {

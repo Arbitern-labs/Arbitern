@@ -102,11 +102,8 @@ impl PublicMarketSource for GateSpotSource {
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_spot_metadata(
-            &text,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_spot_metadata(&text, &subscription.instrument, received)
+            .map_err(crate::market_data::shared::metadata::GateMetadataError::into_source_error)
     }
 
     async fn fetch_rest_price(
