@@ -4,8 +4,10 @@
 //! 永续使用单个 allDexsClearinghouseState 订阅覆盖 HIP-3，按原始 coin 命名空间匹配受管仓位。
 
 use super::account::{HyperliquidPrivateAccountClient, arbitern_account_liquidation_probability};
+use super::account::{required_decimal as decimal, text};
 use crate::account::futures::protocol::{funding_payment_id, observation_time, position_metrics};
 use adapter_polling::websocket::{IDLE_TIMEOUT, send as send_ws};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountEvent, AccountOrderCause, AccountOrderKey, AccountOrderUpdate,
     AccountPosition, AccountRisk, AccountSnapshotRequest, BalanceKey, FundingPayment,
@@ -176,8 +178,16 @@ fn parse_fill(
         return Ok(());
     }
     let side = order_side(text(row, "side")?)?;
-    let quantity = decimal(row, "sz")?.abs();
+    let quantity = decimal(row, "sz")?;
+    if quantity <= Decimal::ZERO {
+        return Err(DataParseError::implausible("sz").into());
+    }
+    let price = decimal(row, "px")?;
+    if price <= Decimal::ZERO {
+        return Err(DataParseError::implausible("px").into());
+    }
     let liquidation = row.get("liquidation");
+    // Regular fills have no liquidation method.
     let method = liquidation
         .and_then(|value| value.get("method"))
         .and_then(Value::as_str)
@@ -190,16 +200,14 @@ fn parse_fill(
     } else {
         AccountOrderCause::Regular
     };
-    let order_id = value_string(row.get("oid"))
-        .ok_or_else(|| AccountDataError::Transport("missing Hyperliquid fill oid".into()))?;
-    let timestamp_ns = millis_to_nanos(u64_field(row, "time").unwrap_or_default());
+    let order_id = required_id(row, "oid")?;
+    let time = required_time(row, "time")?;
+    let timestamp_ns = millis_to_nanos(time);
     events.push(AccountEvent::Fill(TradeFill {
         account: request.account.clone(),
         market_type,
         instrument: symbol.into(),
-        fill_id: value_string(row.get("tid")).unwrap_or_else(|| {
-            format!("{order_id}-{}", u64_field(row, "time").unwrap_or_default())
-        }),
+        fill_id: required_id(row, "tid")?,
         venue_order_id: order_id.clone(),
         client_order_id: optional_text(row, "cloid").map(str::to_owned),
         signed_quantity: if side == OrderSide::Buy {
@@ -207,9 +215,9 @@ fn parse_fill(
         } else {
             -quantity
         },
-        price: decimal(row, "px")?,
-        fee_asset: optional_text(row, "feeToken").map(str::to_owned),
-        fee: optional_decimal(row, "fee").map(|value| -value),
+        price,
+        fee_asset: Some(text(row, "feeToken")?.to_owned()),
+        fee: Some(-decimal(row, "fee")?),
         liquidity: if optional_text(row, "dir")
             .is_some_and(|value| value.to_ascii_lowercase().contains("maker"))
         {
@@ -235,7 +243,7 @@ fn parse_fill(
             status: OrderStatus::Filled,
             requested_quantity: quantity,
             filled_quantity: quantity,
-            average_fill_price: optional_decimal(row, "px"),
+            average_fill_price: Some(price),
             cause,
             reason: Some(method).filter(|value| !value.is_empty()),
             source_version: u64_field(row, "time"),
@@ -262,20 +270,16 @@ fn parse_order(
         "filled" => OrderStatus::Filled,
         value if value.contains("Canceled") || value == "canceled" => OrderStatus::Cancelled,
         value if value.contains("Rejected") || value.contains("rejected") => OrderStatus::Rejected,
-        other => {
-            return Err(AccountDataError::Transport(format!(
-                "unknown Hyperliquid order status {other}"
-            )));
-        }
+        _ => return Err(DataParseError::unparseable("status").into()),
     };
-    let order_id = value_string(order.get("oid"))
-        .ok_or_else(|| AccountDataError::Transport("missing Hyperliquid order oid".into()))?;
-    let requested = first_decimal(order, &["origSz", "sz"])?.abs();
-    let remaining = optional_decimal(order, "sz").unwrap_or(Decimal::ZERO).abs();
+    let order_id = required_id(order, "oid")?;
+    let requested = decimal(order, "origSz")?;
+    let remaining = decimal(order, "sz")?;
+    if remaining < Decimal::ZERO || remaining > requested {
+        return Err(DataParseError::implausible("sz").into());
+    }
     let side = order_side(text(order, "side")?)?;
-    let timestamp = u64_field(row, "statusTimestamp")
-        .or_else(|| u64_field(order, "timestamp"))
-        .unwrap_or_default();
+    let timestamp = required_time(row, "statusTimestamp")?;
     Ok(Some(AccountOrderUpdate {
         key: AccountOrderKey {
             account: request.account.clone(),
@@ -288,7 +292,7 @@ fn parse_order(
         position_side: PositionSide::OneWay,
         status,
         requested_quantity: requested,
-        filled_quantity: (requested - remaining).max(Decimal::ZERO),
+        filled_quantity: requested - remaining,
         average_fill_price: None,
         cause: if status_text == "liquidatedCanceled" {
             AccountOrderCause::Liquidation
@@ -313,12 +317,11 @@ fn parse_funding(
     if instrument(request, market_type, symbol).is_none() {
         return Ok(None);
     }
-    let time = u64_field(row, "time")
-        .or_else(|| u64_field(delta, "time"))
-        .filter(|time| *time > 0)
-        .ok_or_else(|| {
-            AccountDataError::Transport("Hyperliquid funding omitted valid time".into())
-        })?;
+    let time = if row.get("time").is_some() {
+        required_time(row, "time")?
+    } else {
+        required_time(delta, "time")?
+    };
     Ok(Some(FundingPayment {
         account: request.account.clone(),
         market_type,
@@ -378,17 +381,18 @@ fn parse_web_data(
                         .flatten()
                 })
         });
-    if let Some(state) = default_state
-        && let Some(summary) = state.get("marginSummary")
-    {
+    if let Some(state) = default_state {
+        let summary = state
+            .get("marginSummary")
+            .ok_or(DataParseError::missing("marginSummary"))?;
         events.push(AccountEvent::Balance(AccountBalance {
             key: BalanceKey {
                 account: request.account.clone(),
                 market_type,
                 asset: "USDC".into(),
             },
-            total: optional_decimal(summary, "accountValue").unwrap_or(Decimal::ZERO),
-            available: optional_decimal(state, "withdrawable").unwrap_or(Decimal::ZERO),
+            total: decimal(summary, "accountValue")?,
+            available: decimal(state, "withdrawable")?,
             source_version: None,
             observed_at_ns: unix_nanos(),
             source: "Hyperliquid WS clearinghouseState".into(),
@@ -461,12 +465,13 @@ fn parse_spot_state(
     }
     let rows = spot
         .get("balances")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
+        .ok_or(DataParseError::missing("balances"))?
+        .as_array()
+        .ok_or(DataParseError::unparseable("balances"))?;
     for row in rows {
         let asset = text(row, "coin")?;
-        let total = optional_decimal(row, "total").unwrap_or(Decimal::ZERO);
-        let hold = optional_decimal(row, "hold").unwrap_or(Decimal::ZERO);
+        let total = decimal(row, "total")?;
+        let hold = decimal(row, "hold")?;
         events.push(AccountEvent::Balance(AccountBalance {
             key: BalanceKey {
                 account: request.account.clone(),
@@ -485,14 +490,14 @@ fn parse_spot_state(
         .iter()
         .filter(|instrument| instrument.key.market_type == MarketType::Spot)
     {
+        // An asset absent from a complete balance snapshot has no position.
         let quantity = rows
             .iter()
             .find(|row| {
                 optional_text(row, "coin")
                     .is_some_and(|asset| asset.eq_ignore_ascii_case(&instrument.base_asset))
             })
-            .and_then(|row| optional_decimal(row, "total"))
-            .unwrap_or(Decimal::ZERO);
+            .map_or(Ok(Decimal::ZERO), |row| decimal(row, "total"))?;
         events.push(AccountEvent::Position(AccountPosition {
             key: PositionKey {
                 account: request.account.clone(),
@@ -557,14 +562,8 @@ fn order_side(value: &str) -> Result<OrderSide, AccountDataError> {
     match value {
         "B" | "Buy" | "buy" => Ok(OrderSide::Buy),
         "A" | "Sell" | "sell" => Ok(OrderSide::Sell),
-        other => Err(AccountDataError::Transport(format!(
-            "unknown Hyperliquid side {other}"
-        ))),
+        _ => Err(DataParseError::unparseable("side").into()),
     }
-}
-fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> {
-    optional_text(value, field)
-        .ok_or_else(|| AccountDataError::Transport(format!("missing Hyperliquid field {field}")))
 }
 fn first_text<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a str, AccountDataError> {
     fields
@@ -575,18 +574,31 @@ fn first_text<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a str, AccountD
 fn optional_text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
 }
-fn decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {
-    optional_decimal(value, field)
-        .ok_or_else(|| AccountDataError::Transport(format!("invalid Hyperliquid decimal {field}")))
-}
-fn first_decimal(value: &Value, fields: &[&str]) -> Result<Decimal, AccountDataError> {
-    fields
+fn first_decimal(value: &Value, fields: &[&'static str]) -> Result<Decimal, AccountDataError> {
+    let field = fields
         .iter()
-        .find_map(|field| optional_decimal(value, field))
-        .ok_or_else(|| {
-            AccountDataError::Transport(format!("invalid Hyperliquid decimal {fields:?}"))
-        })
+        .copied()
+        .find(|field| value.get(field).is_some())
+        .unwrap_or(fields[0]);
+    decimal(value, field)
 }
+
+fn required_id(value: &Value, field: &'static str) -> Result<String, AccountDataError> {
+    let raw = value.get(field).ok_or(DataParseError::missing(field))?;
+    value_string(Some(raw))
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| DataParseError::unparseable(field).into())
+}
+
+fn required_time(value: &Value, field: &'static str) -> Result<u64, AccountDataError> {
+    value.get(field).ok_or(DataParseError::missing(field))?;
+    let time = u64_field(value, field).ok_or(DataParseError::unparseable(field))?;
+    if time == 0 || millis_to_nanos(time) > unix_nanos().saturating_add(86_400_000_000_000) {
+        return Err(DataParseError::implausible(field).into());
+    }
+    Ok(time)
+}
+
 fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
     value.get(field).and_then(|value| {
         value
@@ -627,6 +639,33 @@ fn transport(error: impl std::fmt::Display) -> AccountDataError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_spot_balance_and_perp_fill_report_product_anomalies() {
+        let mut balance =
+            json!({"channel":"spotState","data":{"balances":[{"coin":"PURR","hold":"0"}]}});
+        let error = parse(&balance, &spot_request(), MarketType::Spot).unwrap_err();
+        assert_eq!(
+            error.data_anomaly(),
+            Some((DataParseError::missing("total").kind, "total"))
+        );
+        balance["data"]["balances"][0]["total"] = json!("bad");
+        let error = parse(&balance, &spot_request(), MarketType::Spot).unwrap_err();
+        assert_eq!(
+            error.data_anomaly(),
+            Some((DataParseError::unparseable("total").kind, "total"))
+        );
+
+        let fill = json!({"channel":"userFills","data":{"fills":[{
+            "coin":"BTC","side":"A","sz":"1","px":"100","oid":42,"tid":7
+        }]}});
+        let error = parse(&fill, &request(), MarketType::Futures).unwrap_err();
+        assert_eq!(
+            error.data_anomaly(),
+            Some((DataParseError::missing("time").kind, "time"))
+        );
+    }
+
     use arb_domain::{AccountInstrument, AccountInstrumentKey, AccountScope};
 
     fn empty_futures_request() -> AccountSnapshotRequest {
@@ -713,7 +752,7 @@ mod tests {
         request.instruments.push(hip3);
         let state = |coin: &str, size: &str, equity: &str| {
             json!({
-                "time":123, "marginSummary":{"accountValue":equity},
+                "time":123, "withdrawable":"0", "marginSummary":{"accountValue":equity},
                 "assetPositions":[{"position":{"coin":coin,"szi":size,"liquidationPx":"80",
                     "positionValue":"200","leverage":{"type":"isolated","value":2}}}]
             })
@@ -840,7 +879,7 @@ mod tests {
     #[test]
     fn one_way_short_position_is_a_positive_magnitude() {
         let events = parse(
-            &json!({"channel":"clearinghouseState","data":{"assetPositions":[{"position":{"coin":"BTC","szi":"-2"}}]}}),
+            &json!({"channel":"clearinghouseState","data":{"marginSummary":{"accountValue":"10"},"withdrawable":"0","assetPositions":[{"position":{"coin":"BTC","szi":"-2"}}]}}),
             &request(),
             MarketType::Futures,
         )
@@ -857,7 +896,7 @@ mod tests {
     #[test]
     fn one_way_long_position_preserves_net_direction() {
         let events = parse(
-            &json!({"channel":"clearinghouseState","data":{"assetPositions":[{"position":{"coin":"BTC","szi":"2"}}]}}),
+            &json!({"channel":"clearinghouseState","data":{"marginSummary":{"accountValue":"10"},"withdrawable":"0","assetPositions":[{"position":{"coin":"BTC","szi":"2"}}]}}),
             &request(),
             MarketType::Futures,
         )

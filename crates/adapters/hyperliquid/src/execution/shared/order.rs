@@ -3,6 +3,7 @@
 
 use crate::market_data::shared::public_market::fetch_mid;
 use crate::shared::credentials::HyperliquidCredentials;
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     MarketType, OrderAcknowledgement, OrderLocator, OrderSide, OrderState, OrderStatus, OrderType,
     PositionSide, SubmitOrder, TimeInForce, Venue,
@@ -494,7 +495,7 @@ impl HyperliquidPrivateOrderClient {
                 value.to_string(),
             ));
         }
-        order_status_found(locator, &value)?;
+        order_status_found(&value)?;
         normalize_order_state(locator, &value)
     }
 
@@ -609,12 +610,32 @@ async fn normalize(
     let value: Value = response.json().await.map_err(|error| {
         OrderExecutionError::indeterminate(&order, format!("invalid JSON response: {error}"))
     })?;
-    if !(200..300).contains(&status) || value.get("status").and_then(Value::as_str) != Some("ok") {
-        let message = value
-            .get("response")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown Hyperliquid rejection");
-        return Err(order_rejection(status, "hyperliquid", message));
+    normalize_submission(status, &value, order)
+}
+
+fn normalize_submission(
+    status: u16,
+    value: &Value,
+    order: SubmitOrder,
+) -> Result<OrderAcknowledgement, OrderExecutionError> {
+    match value.get("status").and_then(Value::as_str) {
+        Some("ok") if (200..300).contains(&status) => {}
+        Some("err") => {
+            let message = value
+                .get("response")
+                .and_then(Value::as_str)
+                .filter(|message| !message.is_empty())
+                .ok_or_else(|| {
+                    OrderExecutionError::indeterminate(&order, "missing rejection reason")
+                })?;
+            return Err(order_rejection(status, "hyperliquid", message));
+        }
+        _ => {
+            return Err(OrderExecutionError::indeterminate(
+                &order,
+                "invalid response status",
+            ));
+        }
     }
     let first = value.pointer("/response/data/statuses/0").ok_or_else(|| {
         OrderExecutionError::indeterminate(&order, "success response has no order status")
@@ -628,12 +649,13 @@ async fn normalize(
         .and_then(|row| row.get("oid"))
         .or_else(|| resting.and_then(|row| row.get("oid")))
         .and_then(value_as_string)
+        .filter(|id| !id.is_empty())
         .ok_or_else(|| OrderExecutionError::indeterminate(&order, "order status has no oid"))?;
-    let immediately_filled = filled
-        .and_then(|row| row.get("totalSz"))
-        .and_then(Value::as_str)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(Decimal::ZERO);
+    // A resting acknowledgement reports no immediate fill.
+    let immediately_filled = filled.map_or(Ok(Decimal::ZERO), |row| {
+        required_quantity(row, "totalSz")
+            .map_err(|error| OrderExecutionError::indeterminate(&order, error.to_string()))
+    })?;
     Ok(OrderAcknowledgement {
         venue: Venue::Hyperliquid,
         market_type: order.market_type,
@@ -663,28 +685,35 @@ fn normalize_order_state(
     locator: &OrderLocator,
     value: &Value,
 ) -> Result<OrderState, OrderExecutionError> {
-    let wrapper = value.pointer("/order").ok_or_else(|| {
-        OrderExecutionError::indeterminate_locator(
-            locator,
-            "Hyperliquid orderStatus has no order wrapper",
-        )
-    })?;
-    let row = wrapper.get("order").ok_or_else(|| {
-        OrderExecutionError::indeterminate_locator(
-            locator,
-            "Hyperliquid orderStatus has no order payload",
-        )
-    })?;
-    let requested_quantity = decimal_field(row, "origSz").unwrap_or(Decimal::ZERO);
-    let remaining_quantity = decimal_field(row, "sz").unwrap_or(Decimal::ZERO);
-    let filled_quantity = requested_quantity
-        .checked_sub(remaining_quantity)
-        .unwrap_or(Decimal::ZERO)
-        .max(Decimal::ZERO);
+    let wrapper = value
+        .get("order")
+        .ok_or_else(|| order_data_error(value, "order"))?;
+    let row = wrapper
+        .get("order")
+        .ok_or_else(|| order_data_error(wrapper, "order"))?;
+    let requested_quantity =
+        required_quantity(row, "origSz").map_err(OrderExecutionError::DataParse)?;
+    let remaining_quantity =
+        required_quantity(row, "sz").map_err(OrderExecutionError::DataParse)?;
+    if remaining_quantity > requested_quantity {
+        return Err(OrderExecutionError::DataParse(DataParseError::implausible(
+            "sz",
+        )));
+    }
+    let filled_quantity = requested_quantity - remaining_quantity;
     let raw_status = wrapper
         .get("status")
         .and_then(Value::as_str)
-        .unwrap_or("open");
+        .ok_or_else(|| order_data_error(wrapper, "status"))?;
+    let order_id = row
+        .get("oid")
+        .and_then(value_as_string)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| order_data_error(row, "oid"))?;
+    let timestamp = wrapper
+        .get("statusTimestamp")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| order_data_error(wrapper, "statusTimestamp"))?;
     let status = match raw_status {
         "open" if filled_quantity.is_zero() => OrderStatus::Open,
         "open" => OrderStatus::PartiallyFilled,
@@ -696,26 +725,42 @@ fn normalize_order_state(
         }
         value if value.ends_with("Rejected") || value == "rejected" => OrderStatus::Rejected,
         "triggered" => OrderStatus::Filled,
-        other => {
-            return Err(OrderExecutionError::InvalidOrder(format!(
-                "unknown Hyperliquid order status {other}"
+        _ => {
+            return Err(OrderExecutionError::DataParse(DataParseError::unparseable(
+                "status",
             )));
         }
     };
     Ok(OrderState {
         locator: locator.clone(),
-        venue_order_id: row.get("oid").and_then(value_as_string),
+        venue_order_id: Some(order_id),
         status,
         requested_quantity,
         filled_quantity,
         average_fill_price: None,
-        source_version: wrapper.get("statusTimestamp").and_then(Value::as_u64),
+        source_version: Some(timestamp),
         observed_at_ns: unix_nanos(),
     })
 }
 
-fn decimal_field(value: &Value, field: &str) -> Option<Decimal> {
-    value.get(field).and_then(Value::as_str)?.parse().ok()
+fn order_data_error(value: &Value, field: &'static str) -> OrderExecutionError {
+    OrderExecutionError::DataParse(if value.get(field).is_some() {
+        DataParseError::unparseable(field)
+    } else {
+        DataParseError::missing(field)
+    })
+}
+
+fn required_quantity(value: &Value, field: &'static str) -> Result<Decimal, DataParseError> {
+    let raw = value.get(field).ok_or(DataParseError::missing(field))?;
+    let quantity = raw
+        .as_str()
+        .and_then(|raw| raw.parse::<Decimal>().ok())
+        .ok_or(DataParseError::unparseable(field))?;
+    if quantity < Decimal::ZERO {
+        return Err(DataParseError::implausible(field));
+    }
+    Ok(quantity)
 }
 
 fn validate_locator(locator: &OrderLocator) -> Result<(), OrderExecutionError> {
@@ -1046,24 +1091,66 @@ fn value_as_string(value: &Value) -> Option<String> {
 }
 
 /// The documented `orderStatus` answer when the user holds no order with this oid/cloid is
-/// `{"status":"unknownOid"}`; any other non-order shape stays indeterminate.
-fn order_status_found(locator: &OrderLocator, value: &Value) -> Result<(), OrderExecutionError> {
+/// `{"status":"unknownOid"}`; malformed shapes are recovery data anomalies.
+fn order_status_found(value: &Value) -> Result<(), OrderExecutionError> {
     match value.get("status").and_then(Value::as_str) {
         Some("order") => Ok(()),
         Some("unknownOid") => Err(OrderExecutionError::order_not_found(
             "unknownOid",
             "Hyperliquid orderStatus returned unknownOid",
         )),
-        _ => Err(OrderExecutionError::indeterminate_locator(
-            locator,
-            format!("unexpected Hyperliquid orderStatus: {value}"),
-        )),
+        _ => Err(order_data_error(value, "status")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_filled_acknowledgement_preserves_original_locator() {
+        let order = SubmitOrder {
+            venue: Venue::Hyperliquid,
+            market_type: MarketType::Spot,
+            order_type: arb_domain::OrderType::Market,
+            quote_quantity: None,
+            instrument: "TEST".into(),
+            side: OrderSide::Buy,
+            position_side: PositionSide::OneWay,
+            quantity: Decimal::ONE,
+            limit_price: Decimal::ONE,
+            time_in_force: TimeInForce::Ioc,
+            reduce_only: false,
+            client_order_id: arb_domain::ClientOrderId::new("original").unwrap(),
+        };
+        for filled in [
+            serde_json::json!({"oid": 1}),
+            serde_json::json!({"oid": 1, "totalSz": "bad"}),
+        ] {
+            let value = serde_json::json!({"status":"ok","response":{"data":{"statuses":[{"filled":filled}]}}});
+            assert!(matches!(
+                normalize_submission(200, &value, order.clone()),
+                Err(OrderExecutionError::Indeterminate { client_order_id, .. }) if client_order_id == "original"
+            ));
+        }
+    }
+
+    #[test]
+    fn recovery_does_not_infer_fill_from_missing_remaining_size() {
+        let locator = OrderLocator {
+            venue: Venue::Hyperliquid,
+            market_type: MarketType::Futures,
+            instrument: "BTC".into(),
+            venue_order_id: Some("1".into()),
+            client_order_id: arb_domain::ClientOrderId::new("original").unwrap(),
+        };
+        let value = serde_json::json!({"order":{"order":{"oid":1,"origSz":"2"},"status":"filled","statusTimestamp":10}});
+        assert!(matches!(
+            normalize_order_state(&locator, &value),
+            Err(OrderExecutionError::DataParse(error)) if error == DataParseError::missing("sz")
+        ));
+    }
+
     use arb_domain::{ClientOrderId, OrderSide, PositionSide};
 
     #[derive(Serialize)]
@@ -1257,21 +1344,14 @@ mod tests {
 
     #[test]
     fn unknown_oid_is_the_documented_not_found_answer() {
-        let locator = OrderLocator {
-            venue: Venue::Hyperliquid,
-            market_type: MarketType::Swap,
-            instrument: "ETH".into(),
-            venue_order_id: None,
-            client_order_id: ClientOrderId::new("arb-1").unwrap(),
-        };
-        assert!(order_status_found(&locator, &serde_json::json!({"status": "order"})).is_ok());
+        assert!(order_status_found(&serde_json::json!({"status": "order"})).is_ok());
         assert!(matches!(
-            order_status_found(&locator, &serde_json::json!({"status": "unknownOid"})),
+            order_status_found(&serde_json::json!({"status": "unknownOid"})),
             Err(OrderExecutionError::OrderNotFound { code, .. }) if code == "unknownOid"
         ));
         assert!(matches!(
-            order_status_found(&locator, &serde_json::json!({"status": "other"})),
-            Err(OrderExecutionError::Indeterminate { .. })
+            order_status_found(&serde_json::json!({"status": "other"})),
+            Err(OrderExecutionError::DataParse(_))
         ));
     }
 }

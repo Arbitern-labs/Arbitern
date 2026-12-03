@@ -1,7 +1,8 @@
 //! 将 Kraken Spot 与 Futures 行情响应解码为统一的 `MarketFrame`。
 //! 校验服务端结果，解析精确十进制，只映射 REST 最新价、成交量、持仓量、小时级小数资金费率（`relativeFundingRate`，不用绝对值 `fundingRate`）和结算周期。
 //! BBO 由独立 WS 协议输出；HTTP 轮询、元数据解析、订阅协调和私有 API 由其他模块负责。
-use adapter_polling::{PollingError, frames, premium_index};
+use adapter_polling::{PollingError, PublicDataError, SourceError, frames, premium_index};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{MarketFrame, MarketStats, MarketType, TickType, Venue};
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -59,6 +60,11 @@ fn parse_futures_item(
     let mark = decimal(item, "markPrice")?;
     let index = decimal(item, "indexPrice")?;
     let oi = decimal(item, "openInterest")?;
+    if index <= Decimal::ZERO {
+        return Err(KrakenProtocolError::Data(DataParseError::implausible(
+            "index_price",
+        )));
+    }
     let values = vec![
         (TickType::LastPrice, decimal(item, "last")?),
         (TickType::MarkPrice, mark),
@@ -148,7 +154,11 @@ fn array_decimal(
     number(field, value)
 }
 fn decimal(item: &Value, field: &'static str) -> Result<Decimal, KrakenProtocolError> {
-    number(field, &item[field])
+    number(
+        field,
+        item.get(field)
+            .ok_or(KrakenProtocolError::MissingField(field))?,
+    )
 }
 pub(crate) fn number(field: &'static str, value: &Value) -> Result<Decimal, KrakenProtocolError> {
     let raw = value
@@ -158,6 +168,8 @@ pub(crate) fn number(field: &'static str, value: &Value) -> Result<Decimal, Krak
 }
 #[derive(Debug, Error)]
 pub(crate) enum KrakenProtocolError {
+    #[error(transparent)]
+    Data(DataParseError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -173,6 +185,21 @@ pub(crate) enum KrakenProtocolError {
     #[error("Kraken decimal arithmetic overflow")]
     DecimalOverflow,
 }
+impl KrakenProtocolError {
+    pub(crate) fn into_poll_error(self, symbol: Option<String>) -> SourceError {
+        let error = match self {
+            Self::Data(error) => error,
+            Self::Json(_) => DataParseError::unparseable("ticker"),
+            Self::MissingInstrument(_) => DataParseError::missing("instrument"),
+            Self::MissingField(field) => DataParseError::missing(field),
+            Self::InvalidNumber(field, _) => DataParseError::unparseable(field),
+            Self::DecimalOverflow => DataParseError::implausible("quantity"),
+            other => return other.into(),
+        };
+        PublicDataError { symbol, error }.into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

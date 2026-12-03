@@ -223,6 +223,10 @@ impl PublicMarketSource for KrakenSpotSource {
             return Ok(Vec::new());
         }
         let aliases = self.aliases(client, false).await?;
+        let symbol = subscriptions
+            .iter()
+            .next()
+            .map(|item| item.instrument.clone());
         let mut instruments = subscriptions
             .iter()
             .map(|item| item.instrument.as_str())
@@ -242,20 +246,18 @@ impl PublicMarketSource for KrakenSpotSource {
         if !regular.is_empty() {
             let text = Self::tickers(client, Some(&regular), false).await?;
             let received = adapter_polling::unix_timestamp_ns()?;
-            output.extend(parse_spot_all(
-                &text,
-                &aliases.response_key_to_instrument,
-                received,
-            )?);
+            output.extend(
+                parse_spot_all(&text, &aliases.response_key_to_instrument, received)
+                    .map_err(|error| error.into_poll_error(symbol.clone()))?,
+            );
         }
         if !tokenized.is_empty() {
             let text = Self::tickers(client, Some(&tokenized), true).await?;
             let received = adapter_polling::unix_timestamp_ns()?;
-            output.extend(parse_spot_all(
-                &text,
-                &aliases.response_key_to_instrument,
-                received,
-            )?);
+            output.extend(
+                parse_spot_all(&text, &aliases.response_key_to_instrument, received)
+                    .map_err(|error| error.into_poll_error(symbol.clone()))?,
+            );
         }
         Ok(output)
     }
@@ -278,11 +280,8 @@ impl PublicMarketSource for KrakenSpotSource {
             request = request.query(&[("aclass_base", "tokenized_asset")]);
         }
         let text = request.send().await?.error_for_status()?.text().await?;
-        Ok(parse_spot_metadata(
-            &text,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_spot_metadata(&text, &subscription.instrument, received)
+            .map_err(super::super::shared::metadata::KrakenMetadataError::into_poll_error)
     }
 }
 

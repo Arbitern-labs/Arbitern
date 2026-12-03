@@ -4,6 +4,7 @@
 
 use crate::account::futures::protocol::{account_metrics, observation_time, position_metrics};
 use crate::shared::credentials::HyperliquidCredentials;
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountPosition, AccountSnapshot, AccountSnapshotRequest, BalanceKey,
     MarketType, PositionKey, PositionSide, Venue,
@@ -74,7 +75,7 @@ impl HyperliquidPrivateAccountClient {
         let value: Value = response
             .json()
             .await
-            .map_err(|error| AccountDataError::Transport(format!("invalid JSON: {error}")))?;
+            .map_err(|_| DataParseError::unparseable("response"))?;
         if !(200..300).contains(&status) || value.is_string() {
             return Err(AccountDataError::Rejected {
                 status,
@@ -191,16 +192,13 @@ impl HyperliquidPrivateAccountClient {
                         market_type,
                         asset: "USDC".into(),
                     },
-                    total: value
-                        .pointer("/marginSummary/accountValue")
-                        .and_then(Value::as_str)
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(Decimal::ZERO),
-                    available: value
-                        .get("withdrawable")
-                        .and_then(Value::as_str)
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(Decimal::ZERO),
+                    total: required_decimal(
+                        value
+                            .get("marginSummary")
+                            .ok_or(DataParseError::missing("marginSummary"))?,
+                        "accountValue",
+                    )?,
+                    available: required_decimal(value, "withdrawable")?,
                     source_version: None,
                     observed_at_ns,
                     source: "Info clearinghouseState".into(),
@@ -226,18 +224,18 @@ impl HyperliquidPrivateAccountClient {
                         .1;
                     let rows = state
                         .get("assetPositions")
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| {
-                            AccountDataError::Transport(
-                                "Hyperliquid clearinghouseState has no assetPositions".into(),
-                            )
-                        })?;
-                    let row = rows.iter().find_map(|row| {
-                        let position = row.get("position")?;
-                        (position.get("coin").and_then(Value::as_str)
-                            == Some(&instrument.key.instrument))
-                        .then_some(position)
-                    });
+                        .ok_or(DataParseError::missing("assetPositions"))?
+                        .as_array()
+                        .ok_or(DataParseError::unparseable("assetPositions"))?;
+                    let mut row = None;
+                    for entry in rows {
+                        let item = entry
+                            .get("position")
+                            .ok_or(DataParseError::missing("position"))?;
+                        if text(item, "coin")? == instrument.key.instrument {
+                            row = Some(item);
+                        }
+                    }
                     let signed_quantity =
                         row.map_or(Ok(Decimal::ZERO), |row| required_decimal(row, "szi"))?;
                     let mut item = position(
@@ -273,13 +271,12 @@ impl HyperliquidPrivateAccountClient {
             let value = &spot;
             let rows = value
                 .get("balances")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    AccountDataError::Transport("Hyperliquid spot state has no balances".into())
-                })?;
+                .ok_or(DataParseError::missing("balances"))?
+                .as_array()
+                .ok_or(DataParseError::unparseable("balances"))?;
             for row in rows {
-                let total = optional_decimal(row, "total").unwrap_or(Decimal::ZERO);
-                let hold = optional_decimal(row, "hold").unwrap_or(Decimal::ZERO);
+                let total = required_decimal(row, "total")?;
+                let hold = required_decimal(row, "hold")?;
                 balances.push(AccountBalance {
                     key: BalanceKey {
                         account: request.account.clone(),
@@ -512,11 +509,13 @@ fn normalize_user_address(value: &str) -> Result<String, AccountDataError> {
     Ok(format!("0x{}", payload.to_ascii_lowercase()))
 }
 
-fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> {
+pub(super) fn text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, AccountDataError> {
     value
         .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| AccountDataError::Transport(format!("missing Hyperliquid field {field}")))
+        .ok_or(DataParseError::missing(field))?
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| DataParseError::unparseable(field).into())
 }
 
 fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
@@ -528,10 +527,12 @@ fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
         .filter(|value| *value != Decimal::ZERO)
 }
 
-fn required_decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {
-    text(value, field)?.parse().map_err(|_| {
-        AccountDataError::Transport(format!("invalid Hyperliquid decimal field {field}"))
-    })
+pub(super) fn required_decimal(
+    value: &Value,
+    field: &'static str,
+) -> Result<Decimal, AccountDataError> {
+    let raw = value.get(field).ok_or(DataParseError::missing(field))?;
+    decimal_value(raw).ok_or_else(|| DataParseError::unparseable(field).into())
 }
 
 fn decimal_field(value: &Value, field: &str) -> Option<Decimal> {

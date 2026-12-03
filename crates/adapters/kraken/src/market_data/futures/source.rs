@@ -112,7 +112,10 @@ impl PublicMarketSource for KrakenFuturesSource {
         instruments.dedup();
         let mut output = Vec::new();
         for instrument in instruments {
-            output.extend(parse_futures(&text, instrument, received)?);
+            output.extend(
+                parse_futures(&text, instrument, received)
+                    .map_err(|error| error.into_poll_error(Some(instrument.to_owned())))?,
+            );
         }
         Ok(output)
     }
@@ -129,10 +132,7 @@ impl PublicMarketSource for KrakenFuturesSource {
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_futures_metadata(
-            &text,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_futures_metadata(&text, &subscription.instrument, received)
+            .map_err(super::super::shared::metadata::KrakenMetadataError::into_poll_error)
     }
 }

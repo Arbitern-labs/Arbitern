@@ -1,6 +1,7 @@
 //! 解析 Hyperliquid Spot/Perp 元数据、精度和交易规则，构造统一 `InstrumentMetadata`。
 //! 输入是公共 Info 响应，输出无状态领域值；HTTP 调度、订阅生命周期和账户级风险不在本模块处理。
 
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     InstrumentKind, InstrumentMetadata, InstrumentTradingStatus, MarketType, RiskLimitSource,
     Venue, market_pair,
@@ -90,7 +91,12 @@ fn parse_futures_with_quote(
     received: i64,
 ) -> Result<InstrumentMetadata, HyperliquidMetadataError> {
     let (index, item) = find_indexed(&meta["universe"], "name", instrument)?;
-    let delisted = item["isDelisted"].as_bool() == Some(true);
+    // Active perpetuals can omit the delisting flag.
+    let delisted = item.get("isDelisted").map_or(Ok(false), |value| {
+        value
+            .as_bool()
+            .ok_or(DataParseError::unparseable("isDelisted"))
+    })?;
     let size_decimals = u32_field(item, "szDecimals")?;
     let quantity_step = decimal_step(size_decimals)?;
     let context = context_for_instrument(contexts, index, instrument)?;
@@ -209,7 +215,11 @@ fn context_for_instrument<'a>(
     contexts
         .iter()
         .find(|context| context["coin"].as_str() == Some(instrument))
-        .or_else(|| contexts.get(index))
+        .or_else(|| {
+            contexts
+                .get(index)
+                .filter(|context| context.get("coin").is_none())
+        })
         .ok_or(HyperliquidMetadataError::MissingField("asset context"))
 }
 
@@ -218,18 +228,25 @@ fn current_price_tick(
     size_decimals: u32,
     context: &Value,
 ) -> Result<Decimal, HyperliquidMetadataError> {
-    let decimal_limit_tick = decimal_step(max_decimals.saturating_sub(size_decimals))?;
-    let Some(price) = ["midPx", "markPx"]
-        .into_iter()
-        .filter_map(|field| context[field].as_str())
-        .find_map(|raw| {
-            Decimal::from_str(raw)
-                .ok()
-                .filter(|price| *price > Decimal::ZERO)
-        })
-    else {
-        return Ok(decimal_limit_tick);
+    let scale = max_decimals
+        .checked_sub(size_decimals)
+        .ok_or(DataParseError::implausible("szDecimals"))?;
+    let decimal_limit_tick = decimal_step(scale)?;
+    // Mid is optional on an empty book. The asset context still publishes a mark.
+    let field = if context.get("midPx").is_some_and(|value| !value.is_null()) {
+        "midPx"
+    } else {
+        "markPx"
     };
+    let price = context
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
+        .as_str()
+        .and_then(|raw| Decimal::from_str(raw).ok())
+        .ok_or(DataParseError::unparseable(field))?;
+    if price <= Decimal::ZERO {
+        return Err(DataParseError::implausible(field).into());
+    }
     let significant_figure_tick = decimal_power10(decimal_magnitude(price)? - 4)?;
     Ok(decimal_limit_tick.max(significant_figure_tick))
 }
@@ -271,17 +288,22 @@ fn token<'a>(items: &'a Value, index: &Value) -> Result<&'a Value, HyperliquidMe
 }
 
 fn string(item: &Value, field: &'static str) -> Result<String, HyperliquidMetadataError> {
-    item[field]
+    Ok(item
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
         .as_str()
+        .filter(|text| !text.is_empty())
         .map(str::to_owned)
-        .ok_or(HyperliquidMetadataError::MissingField(field))
+        .ok_or(DataParseError::unparseable(field))?)
 }
 
 fn u32_field(item: &Value, field: &'static str) -> Result<u32, HyperliquidMetadataError> {
-    item[field]
+    Ok(item
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
-        .ok_or(HyperliquidMetadataError::MissingField(field))
+        .ok_or(DataParseError::unparseable(field))?)
 }
 
 fn decimal_step(scale: u32) -> Result<Decimal, HyperliquidMetadataError> {
@@ -293,6 +315,8 @@ fn decimal_step(scale: u32) -> Result<Decimal, HyperliquidMetadataError> {
 
 #[derive(Debug, Error)]
 pub(crate) enum HyperliquidMetadataError {
+    #[error(transparent)]
+    Data(#[from] DataParseError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("Hyperliquid metadata does not contain {0}")]
@@ -307,9 +331,46 @@ pub(crate) enum HyperliquidMetadataError {
     UnsupportedMarketType,
 }
 
+impl HyperliquidMetadataError {
+    pub(crate) fn into_poll_error(self) -> adapter_polling::SourceError {
+        let error = match self {
+            Self::Data(error) => error,
+            Self::Json(_) => DataParseError::unparseable("metadata"),
+            Self::MissingInstrument(_) => DataParseError::missing("instrument"),
+            Self::MissingField(field) => DataParseError::missing(field),
+            Self::InvalidScale(_) => DataParseError::implausible("quantity_step"),
+            Self::DecimalOverflow => DataParseError::implausible("price_tick"),
+            other @ Self::UnsupportedMarketType => return other.into(),
+        };
+        error.into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_size_precision_and_invalid_mark_route_as_metadata_anomalies() {
+        for (text, error) in [
+            (
+                r#"[{"universe":[{"name":"BTC"}]},[{"markPx":"10"}]]"#,
+                DataParseError::missing("szDecimals"),
+            ),
+            (
+                r#"[{"universe":[{"name":"BTC","szDecimals":1}]},[{"markPx":"0"}]]"#,
+                DataParseError::implausible("markPx"),
+            ),
+        ] {
+            let error_observed = parse_metadata(text, MarketType::Futures, "BTC", 1)
+                .unwrap_err()
+                .into_poll_error();
+            assert_eq!(
+                error_observed.downcast_ref::<DataParseError>(),
+                Some(&error)
+            );
+        }
+    }
 
     #[test]
     fn parses_perpetual_size_rules() {

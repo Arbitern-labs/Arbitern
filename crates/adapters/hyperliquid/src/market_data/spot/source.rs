@@ -103,11 +103,7 @@ impl PublicMarketSource for HyperliquidSpotSource {
         received: i64,
     ) -> Result<InstrumentMetadata, SourceError> {
         let text = post_info(client, info_body("spotMetaAndAssetCtxs", None)).await?;
-        Ok(parse_metadata(
-            &text,
-            MarketType::Spot,
-            &subscription.instrument,
-            received,
-        )?)
+        parse_metadata(&text, MarketType::Spot, &subscription.instrument, received)
+            .map_err(super::super::shared::metadata::HyperliquidMetadataError::into_poll_error)
     }
 }

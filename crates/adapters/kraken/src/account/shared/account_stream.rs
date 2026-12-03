@@ -2,8 +2,10 @@
 //! 凭据、市场身份和取消令牌驱动统一余额、仓位、订单和成交事件写入 sink，直到生命周期结束。
 //! Futures `open_positions.balance` 的原生符号保留为 `OneWay` 净方向；Spot 现金仍不设置净方向。REST 快照、历史查询和订单提交明确不属于本模块。
 use super::account::KrakenPrivateAccountClient;
+use super::account::required_decimal as decimal;
 use crate::shared::{assets::normalize_asset, credentials::KrakenCredentials};
 use adapter_polling::websocket::{IDLE_TIMEOUT, send as send_ws};
+use arb_domain::data_anomaly::DataParseError;
 use arb_domain::{
     AccountBalance, AccountEvent, AccountOrderCause, AccountOrderKey, AccountOrderUpdate,
     AccountPosition, AccountSnapshotRequest, BalanceKey, LiquidityRole, MarketType, OrderSide,
@@ -210,19 +212,19 @@ fn parse_spot(
     if !matches!(channel, "balances" | "executions") {
         return Ok(Vec::new());
     }
-    let rows = value.get("data").and_then(Value::as_array).ok_or_else(|| {
-        AccountDataError::Transport("Kraken Spot private event has no data array".into())
-    })?;
+    let rows = required_array(value, "data")?;
     let mut events = Vec::new();
     if channel == "balances" {
         for row in rows {
             let asset = text(row, "asset")?;
-            let total = if let Some(wallets) = row.get("wallets").and_then(Value::as_array) {
-                wallets
-                    .iter()
-                    .filter(|wallet| optional_text(wallet, "type") == Some("spot"))
-                    .filter_map(|wallet| optional_decimal(wallet, "balance"))
-                    .sum()
+            let total = if row.get("wallets").is_some() {
+                let mut total = Decimal::ZERO;
+                for wallet in required_array(row, "wallets")? {
+                    if text(wallet, "type")? == "spot" {
+                        total += decimal(wallet, "balance")?;
+                    }
+                }
+                total
             } else {
                 decimal(row, "balance")?
             };
@@ -275,40 +277,48 @@ fn parse_spot_execution(
     request: &AccountSnapshotRequest,
     events: &mut Vec<AccountEvent>,
 ) -> Result<(), AccountDataError> {
-    let Some(symbol) = optional_text(row, "symbol") else {
-        return Ok(());
-    };
+    let symbol = text(row, "symbol")?;
     if instrument(request, MarketType::Spot, symbol).is_none() {
         return Ok(());
     }
     let order_id = text(row, "order_id")?;
     let exec_type = text(row, "exec_type")?;
     let status = match exec_type {
-        "pending_new" | "new" | "status" => OrderStatus::Open,
-        "trade" => {
-            if optional_text(row, "order_status") == Some("filled") {
-                OrderStatus::Filled
-            } else {
-                OrderStatus::PartiallyFilled
-            }
+        "pending_new" | "new" | "status" | "amended" | "restated" | "iceberg_refill" => {
+            OrderStatus::Open
         }
+        "trade" => match text(row, "order_status")? {
+            "filled" => OrderStatus::Filled,
+            "partially_filled" => OrderStatus::PartiallyFilled,
+            _ => return Err(DataParseError::unparseable("order_status").into()),
+        },
         "filled" => OrderStatus::Filled,
         "canceled" | "cancel_pending" => OrderStatus::Cancelled,
         "expired" => OrderStatus::Expired,
         "rejected" => OrderStatus::Rejected,
-        other => {
-            return Err(AccountDataError::Transport(format!(
-                "unknown Kraken Spot exec_type {other}"
-            )));
-        }
+        _ => return Err(DataParseError::unparseable("exec_type").into()),
     };
-    let side = order_side(optional_text(row, "side").unwrap_or("buy"))?;
-    let last_qty = optional_decimal(row, "last_qty")
-        .unwrap_or(Decimal::ZERO)
-        .abs();
-    let timestamp_ns = optional_text(row, "timestamp")
-        .and_then(parse_rfc3339_nanos)
-        .unwrap_or_else(unix_nanos);
+    // Status-only reports can omit order details. Reconciliation supplies the full order.
+    if matches!(
+        exec_type,
+        "status" | "canceled" | "cancel_pending" | "expired" | "rejected"
+    ) && ["side", "order_qty", "cum_qty"]
+        .iter()
+        .any(|field| row.get(field).is_none())
+    {
+        return Ok(());
+    }
+    let side = order_side(text(row, "side")?)?;
+    let requested_quantity = decimal(row, "order_qty")?;
+    // New and pending-new orders can have no cumulative fill field.
+    let filled_quantity =
+        if matches!(exec_type, "pending_new" | "new") && row.get("cum_qty").is_none() {
+            Decimal::ZERO
+        } else {
+            decimal(row, "cum_qty")?
+        };
+    check_quantities(requested_quantity, filled_quantity, "cum_qty")?;
+    let timestamp_ns = required_timestamp(row, "timestamp")?;
     events.push(AccountEvent::Order(AccountOrderUpdate {
         key: AccountOrderKey {
             account: request.account.clone(),
@@ -320,8 +330,8 @@ fn parse_spot_execution(
         side,
         position_side: PositionSide::OneWay,
         status,
-        requested_quantity: optional_decimal(row, "order_qty").unwrap_or(last_qty),
-        filled_quantity: optional_decimal(row, "cum_qty").unwrap_or(last_qty),
+        requested_quantity,
+        filled_quantity,
         average_fill_price: optional_decimal(row, "avg_price")
             .or_else(|| optional_decimal(row, "last_price")),
         cause: AccountOrderCause::Regular,
@@ -330,11 +340,16 @@ fn parse_spot_execution(
         observed_at_ns: timestamp_ns,
         source: "Kraken Spot WS executions".into(),
     }));
-    if exec_type == "trade" && last_qty > Decimal::ZERO {
-        let fee = row.get("fees").and_then(Value::as_array).and_then(|fees| {
-            fees.iter()
-                .find(|fee| optional_decimal(fee, "qty").is_some_and(|value| !value.is_zero()))
-        });
+    if exec_type == "trade" {
+        let last_qty = decimal(row, "last_qty")?;
+        if last_qty <= Decimal::ZERO {
+            return Err(DataParseError::implausible("last_qty").into());
+        }
+        let last_price = decimal(row, "last_price")?;
+        if last_price <= Decimal::ZERO {
+            return Err(DataParseError::implausible("last_price").into());
+        }
+        let (fee_asset, fee_amount) = spot_execution_fee(row)?;
         events.push(AccountEvent::Fill(TradeFill {
             account: request.account.clone(),
             market_type: MarketType::Spot,
@@ -347,13 +362,9 @@ fn parse_spot_execution(
             } else {
                 -last_qty
             },
-            price: decimal(row, "last_price")?,
-            fee_asset: fee
-                .and_then(|value| optional_text(value, "asset"))
-                .map(normalize_asset),
-            fee: fee
-                .and_then(|value| optional_decimal(value, "qty"))
-                .map(|value| -value),
+            price: last_price,
+            fee_asset: Some(fee_asset),
+            fee: Some(-fee_amount),
             liquidity: LiquidityRole::Unknown,
             cause: AccountOrderCause::Regular,
             timestamp_ns,
@@ -361,6 +372,23 @@ fn parse_spot_execution(
         }));
     }
     Ok(())
+}
+
+fn spot_execution_fee(row: &Value) -> Result<(String, Decimal), AccountDataError> {
+    let (first, rest) = required_array(row, "fees")?
+        .split_first()
+        .ok_or(DataParseError::missing("fees"))?;
+    let asset = normalize_asset(text(first, "asset")?);
+    let mut amount = decimal(first, "qty")?;
+    for fee in rest {
+        if normalize_asset(text(fee, "asset")?) != asset {
+            return Err(DataParseError::implausible("fees").into());
+        }
+        amount = amount
+            .checked_add(decimal(fee, "qty")?)
+            .ok_or(DataParseError::implausible("qty"))?;
+    }
+    Ok((asset, amount))
 }
 
 fn parse_futures(
@@ -374,52 +402,53 @@ fn parse_futures(
     let mut events = Vec::new();
     match feed {
         "open_positions" => {
-            if let Some(rows) = value.get("positions").and_then(Value::as_array) {
-                for row in rows {
-                    let symbol = text(row, "instrument")?;
-                    if instrument(request, market_type, symbol).is_none() {
-                        continue;
-                    }
-                    let signed_quantity = decimal(row, "balance")?;
-                    events.push(AccountEvent::Position(
-                        AccountPosition {
-                            risk_metrics: Vec::new(),
-                            net_side: None,
-                            key: PositionKey {
-                                account: request.account.clone(),
-                                market_type,
-                                instrument: symbol.into(),
-                                side: PositionSide::OneWay,
-                            },
-                            quantity: signed_quantity.abs(),
-                            entry_price: None,
-                            liquidation_price: None,
-                            leverage: None,
-                            source_version: None,
-                            observed_at_ns: unix_nanos(),
-                            source: "Kraken Futures WS open_positions".into(),
-                        }
-                        .with_net_quantity(signed_quantity),
-                    ));
+            for row in required_array(value, "positions")? {
+                let symbol = text(row, "instrument")?;
+                if instrument(request, market_type, symbol).is_none() {
+                    continue;
                 }
+                let signed_quantity = decimal(row, "balance")?;
+                events.push(AccountEvent::Position(
+                    AccountPosition {
+                        risk_metrics: Vec::new(),
+                        net_side: None,
+                        key: PositionKey {
+                            account: request.account.clone(),
+                            market_type,
+                            instrument: symbol.into(),
+                            side: PositionSide::OneWay,
+                        },
+                        quantity: signed_quantity.abs(),
+                        entry_price: None,
+                        liquidation_price: None,
+                        leverage: None,
+                        source_version: None,
+                        observed_at_ns: unix_nanos(),
+                        source: "Kraken Futures WS open_positions".into(),
+                    }
+                    .with_net_quantity(signed_quantity),
+                ));
             }
         }
         "fills" | "fills_snapshot" => {
-            if let Some(rows) = value.get("fills").and_then(Value::as_array) {
-                for row in rows {
-                    parse_futures_fill(row, request, market_type, &mut events)?;
+            for row in required_array(value, "fills")? {
+                parse_futures_fill(row, request, market_type, &mut events)?;
+            }
+        }
+        "open_orders_snapshot" => {
+            for row in required_array(value, "orders")? {
+                if let Some(order) = parse_futures_order(row, request, market_type)? {
+                    events.push(AccountEvent::Order(order));
                 }
             }
         }
-        "open_orders" => {
-            if let Some(rows) = value.get("orders").and_then(Value::as_array) {
-                for row in rows {
-                    if let Some(order) = parse_futures_order(row, request, market_type)? {
-                        events.push(AccountEvent::Order(order));
-                    }
-                }
+        "open_orders" if !required_bool(value, "is_cancel")? => {
+            let row = value.get("order").ok_or(DataParseError::missing("order"))?;
+            if let Some(order) = parse_futures_order(row, request, market_type)? {
+                events.push(AccountEvent::Order(order));
             }
         }
+        // Removal only identifies that an order left the book. REST recovery settles it.
         _ => {}
     }
     Ok(events)
@@ -435,12 +464,19 @@ fn parse_futures_fill(
     if instrument(request, market_type, symbol).is_none() {
         return Ok(());
     }
-    let side = if row.get("buy").and_then(Value::as_bool).unwrap_or(false) {
+    let side = if required_bool(row, "buy")? {
         OrderSide::Buy
     } else {
         OrderSide::Sell
     };
-    let quantity = decimal(row, "qty")?.abs();
+    let quantity = decimal(row, "qty")?;
+    if quantity <= Decimal::ZERO {
+        return Err(DataParseError::implausible("qty").into());
+    }
+    let price = decimal(row, "price")?;
+    if price <= Decimal::ZERO {
+        return Err(DataParseError::implausible("price").into());
+    }
     let fill_type = optional_text(row, "fill_type").unwrap_or("normal");
     let cause = match fill_type {
         "liquidation" => AccountOrderCause::Liquidation,
@@ -450,9 +486,7 @@ fn parse_futures_fill(
         _ => AccountOrderCause::Regular,
     };
     let order_id = text(row, "order_id")?;
-    let timestamp_ns = optional_text(row, "time")
-        .and_then(parse_rfc3339_nanos)
-        .unwrap_or_else(unix_nanos);
+    let timestamp_ns = required_timestamp(row, "time")?;
     events.push(AccountEvent::Fill(TradeFill {
         account: request.account.clone(),
         market_type,
@@ -465,9 +499,9 @@ fn parse_futures_fill(
         } else {
             -quantity
         },
-        price: decimal(row, "price")?,
-        fee_asset: optional_text(row, "fee_currency").map(str::to_owned),
-        fee: optional_decimal(row, "fee_paid").map(|value| -value),
+        price,
+        fee_asset: Some(text(row, "fee_currency")?.to_owned()),
+        fee: Some(-decimal(row, "fee_paid")?),
         liquidity: LiquidityRole::Unknown,
         cause,
         timestamp_ns,
@@ -487,7 +521,7 @@ fn parse_futures_fill(
             status: OrderStatus::Filled,
             requested_quantity: quantity,
             filled_quantity: quantity,
-            average_fill_price: optional_decimal(row, "price"),
+            average_fill_price: Some(price),
             cause,
             reason: Some(fill_type.into()),
             source_version: None,
@@ -508,7 +542,18 @@ fn parse_futures_order(
         return Ok(None);
     }
     let order_id = text(row, "order_id")?;
-    let side = order_side(text(row, "direction")?)?;
+    let side = match row
+        .get("direction")
+        .ok_or(DataParseError::missing("direction"))?
+    {
+        value if value.as_u64() == Some(0) => OrderSide::Buy,
+        value if value.as_u64() == Some(1) => OrderSide::Sell,
+        _ => return Err(DataParseError::unparseable("direction").into()),
+    };
+    let requested_quantity = decimal(row, "qty")?;
+    let filled_quantity = decimal(row, "filled")?;
+    check_quantities(requested_quantity, filled_quantity, "filled")?;
+    let observed_at_ns = required_timestamp(row, "last_update_time")?;
     Ok(Some(AccountOrderUpdate {
         key: AccountOrderKey {
             account: request.account.clone(),
@@ -519,14 +564,18 @@ fn parse_futures_order(
         client_order_id: optional_text(row, "cli_ord_id").map(str::to_owned),
         side,
         position_side: PositionSide::OneWay,
-        status: OrderStatus::Open,
-        requested_quantity: optional_decimal(row, "qty").unwrap_or(Decimal::ZERO),
-        filled_quantity: Decimal::ZERO,
+        status: if filled_quantity.is_zero() {
+            OrderStatus::Open
+        } else {
+            OrderStatus::PartiallyFilled
+        },
+        requested_quantity,
+        filled_quantity,
         average_fill_price: None,
         cause: AccountOrderCause::Regular,
         reason: None,
         source_version: None,
-        observed_at_ns: unix_nanos(),
+        observed_at_ns,
         source: "Kraken Futures WS open_orders".into(),
     }))
 }
@@ -575,21 +624,19 @@ fn order_side(value: &str) -> Result<OrderSide, AccountDataError> {
     match value.to_ascii_lowercase().as_str() {
         "buy" | "long" => Ok(OrderSide::Buy),
         "sell" | "short" => Ok(OrderSide::Sell),
-        other => Err(AccountDataError::Transport(format!(
-            "unknown Kraken side {other}"
-        ))),
+        _ => Err(DataParseError::unparseable("side").into()),
     }
 }
-fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AccountDataError> {
-    optional_text(value, field)
-        .ok_or_else(|| AccountDataError::Transport(format!("missing Kraken private field {field}")))
+fn text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, AccountDataError> {
+    value
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| DataParseError::unparseable(field).into())
 }
 fn optional_text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
-}
-fn decimal(value: &Value, field: &str) -> Result<Decimal, AccountDataError> {
-    optional_decimal(value, field)
-        .ok_or_else(|| AccountDataError::Transport(format!("invalid Kraken decimal field {field}")))
 }
 fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
     value.get(field).and_then(|value| {
@@ -599,6 +646,49 @@ fn optional_decimal(value: &Value, field: &str) -> Option<Decimal> {
             .or_else(|| value.as_i64().map(Decimal::from))
     })
 }
+fn required_array<'a>(
+    value: &'a Value,
+    field: &'static str,
+) -> Result<&'a [Value], AccountDataError> {
+    Ok(value
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
+        .as_array()
+        .ok_or(DataParseError::unparseable(field))?)
+}
+
+fn required_bool(value: &Value, field: &'static str) -> Result<bool, AccountDataError> {
+    Ok(value
+        .get(field)
+        .ok_or(DataParseError::missing(field))?
+        .as_bool()
+        .ok_or(DataParseError::unparseable(field))?)
+}
+
+fn required_timestamp(value: &Value, field: &'static str) -> Result<i64, AccountDataError> {
+    let raw = value.get(field).ok_or(DataParseError::missing(field))?;
+    let timestamp = raw
+        .as_i64()
+        .and_then(|time| time.checked_mul(1_000_000))
+        .or_else(|| raw.as_str().and_then(parse_rfc3339_nanos))
+        .ok_or(DataParseError::unparseable(field))?;
+    if timestamp <= 0 || timestamp > unix_nanos().saturating_add(86_400_000_000_000) {
+        return Err(DataParseError::implausible(field).into());
+    }
+    Ok(timestamp)
+}
+
+fn check_quantities(
+    requested: Decimal,
+    filled: Decimal,
+    field: &'static str,
+) -> Result<(), AccountDataError> {
+    if filled < Decimal::ZERO || filled > requested {
+        return Err(DataParseError::implausible(field).into());
+    }
+    Ok(())
+}
+
 fn parse_rfc3339_nanos(value: &str) -> Option<i64> {
     time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
         .ok()
@@ -618,6 +708,32 @@ fn transport(error: impl std::fmt::Display) -> AccountDataError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_open_order_quantity_and_bad_trade_quantity_report_anomalies() {
+        let order = json!({"feed":"open_orders","is_cancel":false,"order":{
+            "instrument":"PF_XBTUSD","order_id":"O-1","direction":0,"filled":0,
+            "last_update_time":1_612_275_024_153_i64
+        }});
+        let error = parse(&order, &request(), MarketType::Futures).unwrap_err();
+        assert_eq!(
+            error.data_anomaly(),
+            Some((DataParseError::missing("qty").kind, "qty"))
+        );
+        let mut spot = request();
+        spot.instruments[0].key.market_type = MarketType::Spot;
+        spot.instruments[0].key.instrument = "XBT/USD".into();
+        let trade = json!({"channel":"executions","data":[{
+            "symbol":"XBT/USD","order_id":"O-1","exec_type":"trade","order_status":"filled",
+            "side":"buy","order_qty":1,"cum_qty":1,"timestamp":"2022-12-25T09:30:59Z","last_qty":"bad"
+        }]});
+        let error = parse(&trade, &spot, MarketType::Spot).unwrap_err();
+        assert_eq!(
+            error.data_anomaly(),
+            Some((DataParseError::unparseable("last_qty").kind, "last_qty"))
+        );
+    }
+
     use arb_domain::{AccountInstrument, AccountInstrumentKey, AccountScope};
     #[tokio::test(start_paused = true)]
     async fn silent_private_peer_times_out_despite_outgoing_heartbeats() {

@@ -439,6 +439,9 @@ async fn fetch_perps(
             let size_decimals_u8 = u8::try_from(size_decimals).map_err(|_| {
                 OrderExecutionError::Protocol("Hyperliquid szDecimals is out of range".into())
             })?;
+            let max_price_decimals = 6_u8.checked_sub(size_decimals_u8).ok_or_else(|| {
+                OrderExecutionError::Protocol("Hyperliquid szDecimals is out of range".into())
+            })?;
             let asset_offset = u32::try_from(asset_offset).map_err(|_| {
                 OrderExecutionError::Protocol("Hyperliquid asset index overflow".into())
             })?;
@@ -481,8 +484,7 @@ async fn fetch_perps(
                         instrument,
                         asset_index,
                         size_decimals: size_decimals_u8,
-                        max_price_decimals: u8::try_from(6_u32.saturating_sub(size_decimals))
-                            .unwrap_or(0),
+                        max_price_decimals,
                     },
                     tiers,
                     isolated_only: is_isolated_only(row),

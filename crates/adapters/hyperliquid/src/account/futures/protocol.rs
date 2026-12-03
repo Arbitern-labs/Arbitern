@@ -201,8 +201,8 @@ mod tests {
                 &funding_request(),
                 MarketType::Futures,
             ),
-            Err(arb_ports::AccountDataError::Transport(message))
-                if message == "Hyperliquid funding omitted valid time"
+            Err(error)
+                if error.data_anomaly() == Some((arb_domain::data_anomaly::DataErrorKind::Missing, "time"))
         ));
     }
 
