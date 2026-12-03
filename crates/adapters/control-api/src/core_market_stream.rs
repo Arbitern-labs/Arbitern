@@ -8,7 +8,12 @@ use super::{
     core_market_reads::{Bbo, CoreReadState, MarketRow, bbo_rows, resolve_symbols},
 };
 use arb_domain::{AccessTokenScope, AccessTokenView, PairCatalogEntry};
-use arb_ports::SubscriptionCoordinator;
+use arb_ports::{
+    SubscriptionCoordinator,
+    market_routing::{
+        MARKET_LEASE_SYMBOL_LIMIT, MARKET_LEASE_TTL, next_market_lease_id, release_market_lease,
+    },
+};
 use axum::{
     Extension, Router,
     extract::{
@@ -24,10 +29,7 @@ use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -36,11 +38,8 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-const TTL: Duration = Duration::from_secs(30);
 const COALESCE: Duration = Duration::from_millis(200);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-const SYMBOL_LIMIT: usize = 64;
-static NEXT_LEASE: AtomicU64 = AtomicU64::new(1);
 
 type Quotas = Arc<Mutex<HashMap<String, HashMap<u64, usize>>>>;
 
@@ -98,7 +97,7 @@ pub(super) struct Slot {
 
 impl Slot {
     fn open(quotas: Quotas, identity: String, message: &str) -> Result<Self, ApiError> {
-        let id = NEXT_LEASE.fetch_add(1, Ordering::Relaxed);
+        let id = next_market_lease_id();
         {
             let mut quotas = quotas.lock().unwrap();
             let slots = quotas.entry(identity.clone()).or_default();
@@ -128,7 +127,7 @@ impl Slot {
             .filter(|(id, _)| **id != self.id)
             .map(|(_, count)| count)
             .sum();
-        if used + reserved > SYMBOL_LIMIT {
+        if used + reserved > MARKET_LEASE_SYMBOL_LIMIT {
             return false;
         }
         slots.insert(self.id, reserved);
@@ -306,7 +305,7 @@ impl Lease {
                 self.slot.set_count(entries.len());
                 self.entries = entries;
                 if first && !lease_expired(&self.expires) {
-                    self.expires.send_replace(Instant::now() + TTL);
+                    self.expires.send_replace(Instant::now() + MARKET_LEASE_TTL);
                 }
                 self.snapshot(&state.reads, output).await
             }
@@ -316,7 +315,7 @@ impl Lease {
                 {
                     return false;
                 }
-                self.expires.send_replace(Instant::now() + TTL);
+                self.expires.send_replace(Instant::now() + MARKET_LEASE_TTL);
                 enqueue(output, &Frame::Renewed { lease_id })
             }
             Command::Resync if self.epoch != 0 => self.snapshot(&state.reads, output).await,
@@ -389,7 +388,7 @@ async fn run(
     let (sink, mut source) = socket.split();
     let (output, frames) = mpsc::channel(2);
     let stopped = state.runtime.shutdown.child_token();
-    let (expires, deadline) = tokio::sync::watch::channel(Instant::now() + TTL);
+    let (expires, deadline) = tokio::sync::watch::channel(Instant::now() + MARKET_LEASE_TTL);
     let writer = tokio::spawn(write_frames(
         sink,
         frames,
@@ -435,14 +434,15 @@ async fn run(
     let owned = !lease.entries.is_empty();
     drop(lease);
     let _ = writer.await;
-    if owned {
-        while let Err(error) = state.runtime.subscriptions.release_bbo_lease(id).await {
-            tracing::warn!(lease_id = id, %error, "market stream lease release failed");
-            tokio::select! {
-                () = state.runtime.shutdown.cancelled() => break,
-                () = tokio::time::sleep(Duration::from_secs(1)) => {}
-            }
-        }
+    if owned
+        && let Err(error) = release_market_lease(
+            state.runtime.subscriptions.as_ref(),
+            id,
+            &state.runtime.shutdown,
+        )
+        .await
+    {
+        tracing::warn!(lease_id = id, %error, "market stream lease release failed");
     }
 }
 

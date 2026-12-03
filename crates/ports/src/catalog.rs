@@ -33,6 +33,15 @@ pub trait PairCatalogPort: Send + Sync {
         scope: PairCatalogScope,
     ) -> Result<Vec<PairCatalogEntry>, PairCatalogError>;
 
+    /// Returns summaries for ranking a catalog without per-symbol open-interest fanout.
+    async fn fetch_liquidity_stats(
+        &self,
+        scope: PairCatalogScope,
+        instruments: &[String],
+    ) -> Result<Vec<MarketStats>, PairCatalogError> {
+        self.fetch_market_stats(scope, instruments).await
+    }
+
     /// Returns 24h volume/turnover and open-interest summaries for one declared scope.
     ///
     /// Bulk endpoints may return every instrument of the scope; venues without a bulk

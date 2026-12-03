@@ -90,6 +90,14 @@ impl PairCatalogPort for AsterPairCatalogAdapter {
         }
     }
 
+    async fn fetch_liquidity_stats(
+        &self,
+        scope: PairCatalogScope,
+        _instruments: &[String],
+    ) -> Result<Vec<MarketStats>, PairCatalogError> {
+        self.fetch_market_stats(scope, &[]).await
+    }
+
     async fn fetch_market_stats(
         &self,
         scope: PairCatalogScope,

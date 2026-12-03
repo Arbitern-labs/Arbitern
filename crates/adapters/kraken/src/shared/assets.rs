@@ -42,6 +42,11 @@ pub(crate) fn normalize_asset(value: &str) -> String {
     .to_owned()
 }
 
+/// The native futures product supports linear perpetuals.
+pub(crate) fn is_supported_future(instrument: &str) -> bool {
+    instrument.starts_with("PF_")
+}
+
 #[cfg(test)]
 mod tests {
     use super::normalize_asset;

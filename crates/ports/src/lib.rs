@@ -12,7 +12,7 @@ mod control_state;
 mod episode_state;
 mod funding_quote;
 mod market_data;
-mod market_routing;
+pub mod market_routing;
 mod operator;
 mod order_execution;
 mod persistence;

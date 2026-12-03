@@ -22,7 +22,8 @@ pub(crate) fn parse_futures_metadata(
         .as_array()
         .and_then(|items| items.iter().find(|item| item["symbol"] == instrument))
         .ok_or_else(|| KrakenMetadataError::MissingInstrument(instrument.into()))?;
-    if item["type"] != "flexible_futures" || !instrument.starts_with("PF_") {
+    if item["type"] != "flexible_futures" || !crate::shared::assets::is_supported_future(instrument)
+    {
         return Err(KrakenMetadataError::InactiveInstrument(instrument.into()));
     }
     let tradeable = item
