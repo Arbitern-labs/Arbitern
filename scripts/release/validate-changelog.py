@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 from pathlib import Path
 from typing import NoReturn
-from typing import NoReturn
+
+from release_version import FINAL_VERSION, base_version
 
 LEVELS = {"major", "feature", "fix"}
-VERSION = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
 
 
 def fail(message: str) -> NoReturn:
@@ -39,7 +38,7 @@ def load(path: Path) -> list[dict]:
         if not isinstance(entry, dict):
             fail(f"entry {index} must be an object")
         version = entry.get("version")
-        if not isinstance(version, str) or not VERSION.fullmatch(version):
+        if not isinstance(version, str) or not FINAL_VERSION.fullmatch(version):
             fail(f"entry {index} has an invalid version: {version!r}")
         if version in seen:
             fail(f"version is duplicated: {version}")
@@ -71,9 +70,8 @@ def main() -> None:
     expected = arguments.version_option or arguments.version
     if not arguments.structure and not expected:
         fail("a release version is required (or use --structure in CI)")
-    if expected and (not VERSION.fullmatch(expected) or not versions or versions[0]["version"] != expected):
-        first = versions[0]["version"] if versions else "<none>"
-        fail(f"{expected} must be present as the first entry (first is {first})")
+    if expected and versions[0]["version"] != base_version(expected):
+        fail(f"{expected} must have its base version as the first entry (first is {versions[0]['version']})")
     print(f"valid changelog: {len(versions)} version(s), newest {versions[0]['version']}")
 
 

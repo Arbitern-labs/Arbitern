@@ -14,7 +14,10 @@ ENV_FILE=/etc/arbitern/arbitern.env
 COMPOSE_FILE=$ROOT/docker-compose.yml
 HEALTH_URL=http://127.0.0.1:8888/api/v1/health
 HEALTH_TIMEOUT_SECS=180
-DEFAULT_MANIFEST_URL=https://github.com/Arbitern-labs/Arbitern/releases/latest/download/latest.json
+STABLE_MANIFEST_URL=https://github.com/Arbitern-labs/Arbitern/releases/latest/download/latest.json
+RC_MANIFEST_URL=https://github.com/Arbitern-labs/Arbitern/releases/download/rc-channel/latest-rc.json
+VERSION_NUMBER='(0|[1-9][0-9]*)'
+RELEASE_VERSION_PATTERN="${VERSION_NUMBER}\.${VERSION_NUMBER}\.${VERSION_NUMBER}(-rc\.${VERSION_NUMBER})?"
 REQUEST_ACCEPTED=0
 TEMP_ENV_FILE=
 TEMP_MANIFEST_FILE=
@@ -84,7 +87,7 @@ PY
 read_request() {
   # The update directory is writable by uid 10001. O_NOFOLLOW and fstat make
   # a symlink or a replaced non-regular file fail closed before it is parsed.
-  python3 - "$UPDATE_DIR" <<'PY'
+  python3 - "$UPDATE_DIR" "$1" "$RELEASE_VERSION_PATTERN" <<'PY'
 import os, re, stat, sys
 
 directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -98,8 +101,9 @@ try:
         if len(raw) == 128 or raw.count(b"\n") != 1 or not raw.endswith(b"\n"):
             raise SystemExit("request must contain one version followed by a newline")
         version = raw[:-1].decode("ascii")
-        if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
-            raise SystemExit("request version is not a release semver")
+        match = re.fullmatch(sys.argv[3], version)
+        if not match or (match[4] is not None and sys.argv[2] != "rc"):
+            raise SystemExit("request version is invalid for this release channel")
         print(version)
     finally:
         os.close(descriptor)
@@ -109,22 +113,25 @@ PY
 }
 
 manifest_url() {
-  local value
+  local default=$STABLE_MANIFEST_URL value
+  if [ "$1" = rc ]; then
+    default=$RC_MANIFEST_URL
+  fi
   value=${ARBITERN_RELEASE_MANIFEST_URL:-}
   if [ -z "$value" ] && [ -f "$ENV_FILE" ]; then
     value=$(sed -n 's/^ARBITERN_RELEASE_MANIFEST_URL=//p' "$ENV_FILE" | tail -n1)
   fi
-  printf '%s\n' "${value:-$DEFAULT_MANIFEST_URL}"
+  printf '%s\n' "${value:-$default}"
 }
 
 fetch_target() {
   local target=$1 manifest=$2 url separator='?'
-  url=$(manifest_url)
+  url=$(manifest_url "$3")
   case "$url" in *\?*) separator='&';; esac
   curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -H 'Cache-Control: no-cache' \
     "${url}${separator}t=$(date +%s)" -o "$manifest"
   python3 - "$manifest" "$target" <<'PY'
-import json, re, sys
+import json, sys
 
 try:
     document = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -133,7 +140,7 @@ try:
 except (OSError, ValueError, KeyError, TypeError) as error:
     raise SystemExit(f"invalid release manifest: {error}")
 target = sys.argv[2]
-if version != target or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+if version != target:
     raise SystemExit("release manifest does not contain the requested current version")
 expected = f"ghcr.io/arbitern-labs/arbitern:v{target}"
 if image != expected:
@@ -150,13 +157,19 @@ current_version() {
 }
 
 version_is_newer() {
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" "$RELEASE_VERSION_PATTERN" <<'PY'
 import re, sys
 
-left, right = sys.argv[1:]
-if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", left) or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", right):
-    raise SystemExit(1)
-raise SystemExit(0 if tuple(map(int, left.split("."))) > tuple(map(int, right.split("."))) else 1)
+left, right, pattern = sys.argv[1:]
+
+def version_key(value):
+    match = re.fullmatch(pattern, value)
+    if not match:
+        raise SystemExit(1)
+    major, minor, patch, suffix, candidate = match.groups()
+    return int(major), int(minor), int(patch), suffix is None, int(candidate or 0)
+
+raise SystemExit(0 if version_key(left) > version_key(right) else 1)
 PY
 }
 
@@ -264,8 +277,12 @@ prune_images() {
 cmd_update() {
   exec 9>/run/arbitern-update.lock
   flock 9
-  local target current image backup
-  target=$(read_request 2>/dev/null) || {
+  local target current image backup channel
+  channel=stable
+  if [ -f "$ENV_FILE" ]; then
+    channel=$(sed -n 's/^ARBITERN_RELEASE_CHANNEL=//p' "$ENV_FILE" | tail -n1)
+  fi
+  target=$(read_request "$channel" 2>/dev/null) || {
     log "ignoring an invalid update request"
     safe_unlink_request || true
     return 1
@@ -285,7 +302,7 @@ cmd_update() {
   fi
 
   write_status downloading "fetching the release manifest" "$target"
-  if ! image=$(fetch_target "$target" "$TEMP_MANIFEST_FILE"); then
+  if ! image=$(fetch_target "$target" "$TEMP_MANIFEST_FILE" "$channel"); then
     report_pre_backup_failure "could not validate the requested release" "$current"
     return 1
   fi

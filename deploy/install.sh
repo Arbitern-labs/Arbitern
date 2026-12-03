@@ -4,7 +4,8 @@
 set -euo pipefail
 
 REPOSITORY=Arbitern-labs/Arbitern
-MANIFEST_URL=${ARBITERN_RELEASE_MANIFEST_URL:-}
+CHANNEL=${ARBITERN_RELEASE_CHANNEL:-stable}
+MANIFEST_OVERRIDE=${ARBITERN_RELEASE_MANIFEST_URL:-}
 RELEASE_BASE_URL=https://github.com/${REPOSITORY}/releases/download
 ROOT=/opt/arbitern
 STATE=/var/lib/arbitern
@@ -18,6 +19,12 @@ HEALTH_URL=http://127.0.0.1:8888/api/v1/health
 
 say() { echo "[arbitern] $*"; }
 fail() { echo "[arbitern] ERROR: $*" >&2; exit 1; }
+
+case "$CHANNEL" in
+  stable) DEFAULT_MANIFEST_URL=https://github.com/${REPOSITORY}/releases/latest/download/latest.json ;;
+  rc) DEFAULT_MANIFEST_URL=$RELEASE_BASE_URL/rc-channel/latest-rc.json ;;
+  *) fail "ARBITERN_RELEASE_CHANNEL must be stable or rc" ;;
+esac
 
 [ "$(id -u)" -eq 0 ] || fail "run as root: curl -fsSL <install.sh url> | sudo bash"
 if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
@@ -43,10 +50,13 @@ if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1 || 
 fi
 exec 9>/run/arbitern-update.lock
 flock 9
-if [ -z "$MANIFEST_URL" ] && [ -f "$ENV_FILE" ]; then
-  MANIFEST_URL=$(sed -n 's/^ARBITERN_RELEASE_MANIFEST_URL=//p' "$ENV_FILE" | tail -n1)
+if [ -z "$MANIFEST_OVERRIDE" ] && [ -f "$ENV_FILE" ]; then
+  previous_channel=$(sed -n 's/^ARBITERN_RELEASE_CHANNEL=//p' "$ENV_FILE" | tail -n1)
+  if [ "${previous_channel:-stable}" = "$CHANNEL" ]; then
+    MANIFEST_OVERRIDE=$(sed -n 's/^ARBITERN_RELEASE_MANIFEST_URL=//p' "$ENV_FILE" | tail -n1)
+  fi
 fi
-MANIFEST_URL=${MANIFEST_URL:-https://github.com/${REPOSITORY}/releases/latest/download/latest.json}
+MANIFEST_URL=${MANIFEST_OVERRIDE:-$DEFAULT_MANIFEST_URL}
 
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
   command -v apt-get >/dev/null 2>&1 || fail "Docker Engine and the Compose plugin are required"
@@ -69,7 +79,7 @@ case "$MANIFEST_URL" in *\?*) manifest_query_separator='&';; esac
 curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
   --connect-timeout 10 --max-time 60 \
   "${MANIFEST_URL}${manifest_query_separator}t=$(date +%s)" -o "$manifest"
-version=$(python3 - "$manifest" <<'PY'
+version=$(python3 - "$manifest" "$CHANNEL" <<'PY'
 import json, re, sys
 
 try:
@@ -78,7 +88,11 @@ try:
     image = document["image"]
 except (OSError, ValueError, KeyError, TypeError) as error:
     raise SystemExit(f"invalid release manifest: {error}")
-if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+number = r"(?:0|[1-9][0-9]*)"
+pattern = rf"{number}\.{number}\.{number}"
+if sys.argv[2] == "rc":
+    pattern += rf"(?:-rc\.{number})?"
+if not isinstance(version, str) or not re.fullmatch(pattern, version):
     raise SystemExit("invalid release manifest version")
 expected = f"ghcr.io/arbitern-labs/arbitern:v{version}"
 if image != expected:
@@ -114,7 +128,7 @@ install -m 0644 "$tmp/arbitern-update.path" /etc/systemd/system/arbitern-update.
 install -m 0644 "$tmp/arbitern-update.service" /etc/systemd/system/arbitern-update.service
 
 update_env() {
-  python3 - "$ENV_FILE" "$version" "$MANIFEST_URL" <<'PY'
+  python3 - "$ENV_FILE" "$version" "$MANIFEST_OVERRIDE" "$CHANNEL" <<'PY'
 import os, pathlib, sys, tempfile
 
 path = pathlib.Path(sys.argv[1])
@@ -125,6 +139,7 @@ values = {
     "ARBITERN_AUTH_MODE": "standalone",
     "ARBITERN_UPDATE_DIR": "/update",
     "ARBITERN_RELEASE_MANIFEST_URL": manifest,
+    "ARBITERN_RELEASE_CHANNEL": sys.argv[4],
 }
 lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 seen = set()
