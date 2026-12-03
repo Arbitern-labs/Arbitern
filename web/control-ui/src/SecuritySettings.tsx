@@ -1,7 +1,4 @@
-//! Cloudflare Access 后方的可选 TOTP 设置面板。
-//!
-//! 本组件读取 TOTP 状态并完成绑定或移除；Cloudflare 身份准入、Secret 加密和会话校验
-//! 都由部署边界与后端负责，浏览器只在绑定过程中短暂展示一次性密钥。
+//! 控制台 TOTP 设置。独立模式展示绑定状态，默认模式提供绑定和移除操作。
 
 import { useEffect, useState, type FormEvent } from "react";
 import {
@@ -87,6 +84,18 @@ export function SecuritySettings() {
       setBusy(false);
     }
   };
+
+  if (status?.standalone) {
+    return (
+      <section className="totp-settings">
+        <p>{t("独立模式必须使用 TOTP。")}</p>
+        <div className="totp-settings__status">
+          <span>{t("当前保护")}</span>
+          <strong>{status.totp_enabled ? t("TOTP 已绑定") : t("TOTP 未绑定")}</strong>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="totp-settings">

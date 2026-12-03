@@ -156,6 +156,7 @@ export interface AuthSession {
 export interface SetupStatus {
   totp_enabled: boolean;
   auth_required: boolean;
+  standalone: boolean;
 }
 
 export interface TotpEnrollment {
@@ -184,12 +185,12 @@ export async function loadAuthSession(): Promise<AuthSession> {
   return getJson(`${API_BASE}/auth/session`);
 }
 
-export async function setupConsole(): Promise<TotpEnrollment> {
-  return writeJson(`${API_BASE}/setup`, "POST", {});
+export async function setupConsole(setup_code?: string): Promise<TotpEnrollment> {
+  return writeJson(`${API_BASE}/setup`, "POST", { setup_code });
 }
 
-export async function confirmSetup(code: string): Promise<AuthSession> {
-  return writeJson(`${API_BASE}/setup/confirm`, "POST", { code });
+export async function confirmSetup(code: string, setup_code?: string): Promise<AuthSession> {
+  return writeJson(`${API_BASE}/setup/confirm`, "POST", { code, setup_code });
 }
 
 export async function loginConsole(totp_code: string): Promise<AuthSession> {

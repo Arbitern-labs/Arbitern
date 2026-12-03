@@ -48,12 +48,7 @@ use arb_ports::{
     AccountRepositoryPort, account_repository::AccountView, trading_reset::ResetRestart,
 };
 use arb_ports::{AdapterStatus, MarketPipelineControl, PairCatalogStatePort};
-use std::{
-    env,
-    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{env, path::PathBuf, sync::Arc};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -901,9 +896,15 @@ fn report_startup(
     if active_routes == 0 {
         println!("当前没有行情订阅，实时行情管线为 0；系统正在等待配置");
     }
-    let access_url = fallback_public_url(control_api.address);
-    println!("PWA 地址（浏览器打开）：{access_url}");
-    println!("控制台固定通过 loopback 本机直接访问");
+    let address = control_api.address;
+    if address.ip().is_loopback() {
+        println!("PWA 地址（浏览器打开）：http://{address}");
+    } else {
+        println!(
+            "控制台容器端口 {}，请通过宿主机映射端口访问（安装版为 http://<主机IP>:8888）",
+            address.port(),
+        );
+    }
 }
 
 fn initialize_tracing() -> (
@@ -933,32 +934,6 @@ fn config_paths() -> (PathBuf, PathBuf) {
         .next()
         .map_or_else(|| PathBuf::from("configs/strategy.json"), PathBuf::from);
     (market_config_path, strategy_config_path)
-}
-
-fn fallback_public_url(address: SocketAddr) -> String {
-    let host = match address.ip() {
-        IpAddr::V4(ip) if ip == Ipv4Addr::UNSPECIFIED => {
-            local_ipv4().map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V4)
-        }
-        IpAddr::V6(ip) if ip.is_unspecified() => {
-            IpAddr::V4(local_ipv4().unwrap_or(Ipv4Addr::LOCALHOST))
-        }
-        ip => ip,
-    };
-    let host = match host {
-        IpAddr::V4(ip) => ip.to_string(),
-        IpAddr::V6(ip) => format!("[{ip}]"),
-    };
-    format!("http://{host}:{}", address.port())
-}
-
-fn local_ipv4() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 80)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

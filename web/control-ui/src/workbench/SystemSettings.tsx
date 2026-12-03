@@ -174,7 +174,7 @@ function GlobalRisk() {
   </>;
 }
 
-/* ---------- 两步验证（TOTP）：Cloudflare Zero Trust 之外可选的第二道验证 ---------- */
+/* ---------- 两步验证（TOTP） ---------- */
 function TwoStep({ ask }: { ask: Ask }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [enroll, setEnroll] = useState<TotpEnrollment | null>(null);
@@ -191,6 +191,14 @@ function TwoStep({ ask }: { ask: Ask }) {
     e.preventDefault();
     void run(async () => { await confirmSetup(code); setStatus((s) => (s ? { ...s, totp_enabled: true } : s)); setEnroll(null); setCode(""); setNote({ text: t("两步验证已启用，之后进入控制台需要输入动态验证码"), bad: false }); });
   };
+  if (status?.standalone) return <>
+    <Head title={t("两步验证")} desc={t("独立模式必须使用 TOTP。")} />
+    <SGrp title={t("保护")}>
+      <SItem label={t("两步验证")}>
+        <span className={on ? "pill ok" : "pill"} style={{ margin: 0 }}>{on ? t("TOTP 已绑定") : t("TOTP 未绑定")}</span>
+      </SItem>
+    </SGrp>
+  </>;
   return <>
     <Head title={t("两步验证")} desc={t("Cloudflare Zero Trust 是默认的身份边界。两步验证（TOTP）是可选的第二道验证，不绑定也能正常使用控制台。")} />
     <Note s={note} />

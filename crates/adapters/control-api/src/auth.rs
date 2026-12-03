@@ -1,8 +1,7 @@
-//! Cloudflare Access 后方控制台的可选 TOTP、短期会话和 CSRF 状态。
+//! 控制台 TOTP、短期会话、CSRF 与独立模式首次绑定。
 //!
-//! 未绑定 TOTP 时，上游 Cloudflare Access 是唯一访问边界；绑定后，本模块增加第二道验证，
-//! TOTP Secret 以 AES-256-GCM 加密，Session 与 CSRF 只保存摘要。交易所凭据、账本、Engine
-//! 运行时和 Access JWT 验证都不属于本模块。
+//! 独立模式要求先验证初始化码，并按连接来源限制验证失败。TOTP 密钥加密保存，
+//! 会话和 CSRF 只保存摘要。认证状态不参与交易运行时。
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use anyhow::{Context, Result, anyhow, bail};
@@ -11,16 +10,18 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, Mac, digest::CtOutput};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, VecDeque},
     fs::{self, OpenOptions},
     io::Write,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
 
@@ -31,6 +32,8 @@ const SESSION_BYTES: usize = 32;
 const TOTP_SECRET_BYTES: usize = 20;
 const SESSION_TTL_SECONDS: u64 = 12 * 60 * 60;
 const TOTP_STEP_SECONDS: u64 = 30;
+const SETUP_CODE_FILE: &str = "setup-code.txt";
+const SETUP_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 pub(crate) const SESSION_ACTOR: &str = "cloudflare-access";
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -40,6 +43,10 @@ struct AuthFile {
     totp_secret: Option<EncryptedSecret>,
     sessions: Vec<SessionRecord>,
     pending_totp: Option<EncryptedSecret>,
+    #[serde(skip)]
+    throttle: VerificationThrottle,
+    #[serde(skip)]
+    last_totp_counter: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,91 +94,201 @@ pub(crate) struct AuthService {
     path: Arc<PathBuf>,
     key: Arc<[u8; KEY_BYTES]>,
     state: Arc<Mutex<AuthFile>>,
+    standalone: bool,
+    setup_code_path: PathBuf,
 }
 
 impl AuthService {
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn load(directory: &Path) -> Result<Self> {
+        Self::load_for_mode(directory, false)
+    }
+
+    pub(crate) fn load_for_mode(directory: &Path, standalone: bool) -> Result<Self> {
         fs::create_dir_all(directory)
             .with_context(|| format!("failed to create auth directory {}", directory.display()))?;
         let path = directory.join("auth.json");
+        let auth_missing = !path.exists();
+        let setup_code_path = directory.join(SETUP_CODE_FILE);
         let key = load_or_create_key(directory)?;
         let (state, must_persist) = load_auth_file(&path)?;
+        if standalone {
+            if state.totp_secret.is_some() {
+                remove_if_present(&setup_code_path)?;
+            } else if auth_missing || !setup_code_path.exists() {
+                replace_private_file(&setup_code_path, generate_setup_code()?.as_bytes())?;
+            }
+        }
         if must_persist {
             write_json(&path, &state)?;
         }
-        remove_legacy_setup_token(directory)?;
+        remove_if_present(&directory.join("setup-token.txt"))?;
         Ok(Self {
             path: Arc::new(path),
             key: Arc::new(key),
             state: Arc::new(Mutex::new(state)),
+            standalone,
+            setup_code_path,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn confirm_totp_setup(
+        &self,
+        code: &str,
+    ) -> std::result::Result<LoginSession, AuthFailure> {
+        self.confirm_totp_enrollment(code, None, IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+            .await?
+            .ok_or(AuthFailure::TotpRequired)
+    }
+
+    fn verify_setup_code(
+        &self,
+        code: Option<&str>,
+        throttle: &mut VerificationThrottle,
+        peer: IpAddr,
+        now: Instant,
+    ) -> std::result::Result<(), AuthFailure> {
+        let expected =
+            fs::read_to_string(&self.setup_code_path).map_err(|_| AuthFailure::Storage)?;
+        let provided = code
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_uppercase()
+            .replace([' ', '-'], "");
+        let expected = expected.trim().replace('-', "");
+        let digest = |code: &str| CtOutput::<Sha256>::new(Sha256::digest(code.as_bytes()));
+        if expected.len() == 8 && digest(&expected) == digest(&provided) {
+            return Ok(());
+        }
+        throttle.failed(peer, now);
+        Err(AuthFailure::InvalidSetupCode)
     }
 }
 
 #[async_trait::async_trait]
 impl AuthPort for AuthService {
+    fn standalone(&self) -> bool {
+        self.standalone
+    }
+
     async fn totp_enabled(&self) -> bool {
         self.state.lock().await.totp_secret.is_some()
     }
 
-    async fn begin_totp_setup(&self) -> std::result::Result<(String, String), AuthFailure> {
+    async fn begin_totp_enrollment(
+        &self,
+        setup_code: Option<&str>,
+        peer: IpAddr,
+    ) -> std::result::Result<(String, String), AuthFailure> {
         let mut state = self.state.lock().await;
         if state.totp_secret.is_some() {
             return Err(AuthFailure::AlreadyInitialized);
+        }
+        if self.standalone {
+            let now = Instant::now();
+            state.throttle.check(peer, now)?;
+            self.verify_setup_code(setup_code, &mut state.throttle, peer, now)?;
         }
         let secret = generate_secret();
         let secret_text = base32_encode(&secret);
         let encrypted =
             encrypt_secret(&self.key, &secret).map_err(|_| AuthFailure::NoPendingTotp)?;
-        state.pending_totp = Some(encrypted);
-        persist_locked(&self.path, &state).map_err(|_| AuthFailure::NoPendingTotp)?;
+        let previous = state.pending_totp.replace(encrypted);
+        if persist_locked(&self.path, &state).is_err() {
+            state.pending_totp = previous;
+            return Err(AuthFailure::Storage);
+        }
+        if self.standalone {
+            state.throttle.succeeded(peer);
+        }
         let uri = format!(
             "otpauth://totp/arbitern:operator?secret={secret_text}&issuer=arbitern&algorithm=SHA1&digits=6&period=30"
         );
         Ok((secret_text, uri))
     }
 
-    async fn confirm_totp_setup(
+    async fn confirm_totp_enrollment(
         &self,
         code: &str,
-    ) -> std::result::Result<LoginSession, AuthFailure> {
+        setup_code: Option<&str>,
+        peer: IpAddr,
+    ) -> std::result::Result<Option<LoginSession>, AuthFailure> {
         let mut state = self.state.lock().await;
         if state.totp_secret.is_some() {
             return Err(AuthFailure::AlreadyInitialized);
         }
-        let Some(pending) = state.pending_totp.clone() else {
-            return Err(AuthFailure::NoPendingTotp);
-        };
-        let secret =
-            decrypt_secret(&self.key, &pending).map_err(|_| AuthFailure::InvalidTotpCode)?;
-        if !verify_totp(&secret, code) {
-            return Err(AuthFailure::InvalidTotpCode);
+        let now = Instant::now();
+        if self.standalone {
+            state.throttle.check(peer, now)?;
+            self.verify_setup_code(setup_code, &mut state.throttle, peer, now)?;
         }
-        state.totp_secret = Some(pending);
-        state.pending_totp = None;
-        state.sessions.clear();
-        let session = new_session();
-        state.sessions.push(session_record(&session));
-        persist_locked(&self.path, &state).map_err(|_| AuthFailure::InvalidTotpCode)?;
+        let pending = state
+            .pending_totp
+            .clone()
+            .ok_or(AuthFailure::NoPendingTotp)?;
+        let secret = decrypt_secret(&self.key, &pending).map_err(|_| AuthFailure::Storage)?;
+        let Some(counter) = verify_totp(&secret, code, None) else {
+            if self.standalone {
+                state.throttle.failed(peer, now);
+            }
+            return Err(AuthFailure::InvalidTotpCode);
+        };
+        let session = (!self.standalone).then(new_session);
+        let bound = AuthFile {
+            schema_version: AUTH_SCHEMA_VERSION,
+            totp_secret: Some(pending),
+            sessions: session.iter().map(session_record).collect(),
+            last_totp_counter: self.standalone.then_some(counter),
+            ..AuthFile::default()
+        };
+        persist_locked(&self.path, &bound).map_err(|_| AuthFailure::Storage)?;
+        // 保留全局失败窗口和其他来源的锁定；绑定成功只清除当前来源的失败次数。
+        state.throttle.succeeded(peer);
+        let throttle = std::mem::take(&mut state.throttle);
+        *state = AuthFile { throttle, ..bound };
+        if self.standalone
+            && let Err(error) = remove_if_present(&self.setup_code_path)
+        {
+            tracing::warn!(%error, "failed to remove consumed setup code file");
+        }
         Ok(session)
     }
 
-    async fn login(&self, code: &str) -> std::result::Result<LoginSession, AuthFailure> {
+    async fn login(
+        &self,
+        code: &str,
+        peer: IpAddr,
+    ) -> std::result::Result<LoginSession, AuthFailure> {
         let mut state = self.state.lock().await;
-        let Some(encrypted) = state.totp_secret.as_ref() else {
-            return Err(AuthFailure::SetupRequired);
-        };
-        let secret =
-            decrypt_secret(&self.key, encrypted).map_err(|_| AuthFailure::InvalidTotpCode)?;
-        if !verify_totp(&secret, code) {
-            return Err(AuthFailure::InvalidTotpCode);
+        let encrypted = state
+            .totp_secret
+            .as_ref()
+            .ok_or(AuthFailure::SetupRequired)?;
+        let now = Instant::now();
+        if self.standalone {
+            state.throttle.check(peer, now)?;
         }
+        let secret = decrypt_secret(&self.key, encrypted).map_err(|_| AuthFailure::Storage)?;
+        let Some(counter) = verify_totp(&secret, code, state.last_totp_counter) else {
+            if self.standalone {
+                state.throttle.failed(peer, now);
+            }
+            return Err(AuthFailure::InvalidTotpCode);
+        };
         let session = new_session();
         state
             .sessions
             .retain(|item| item.expires_at > now_seconds());
         state.sessions.push(session_record(&session));
-        persist_locked(&self.path, &state).map_err(|_| AuthFailure::InvalidTotpCode)?;
+        if persist_locked(&self.path, &state).is_err() {
+            state.sessions.pop();
+            return Err(AuthFailure::Storage);
+        }
+        if self.standalone {
+            state.last_totp_counter = Some(counter);
+            state.throttle.succeeded(peer);
+        }
         Ok(session)
     }
 
@@ -182,7 +299,10 @@ impl AuthPort for AuthService {
         persist_locked(&self.path, &state)
     }
 
-    async fn disable_totp(&self) -> Result<bool> {
+    async fn disable_totp(&self) -> std::result::Result<bool, AuthFailure> {
+        if self.standalone {
+            return Err(AuthFailure::TotpRequired);
+        }
         let mut state = self.state.lock().await;
         if state.totp_secret.is_none() {
             return Ok(false);
@@ -190,7 +310,7 @@ impl AuthPort for AuthService {
         state.totp_secret = None;
         state.pending_totp = None;
         state.sessions.clear();
-        persist_locked(&self.path, &state)?;
+        persist_locked(&self.path, &state).map_err(|_| AuthFailure::Storage)?;
         Ok(true)
     }
 
@@ -217,8 +337,65 @@ impl AuthPort for AuthService {
             return Err(AuthFailure::InvalidCsrf);
         }
         Ok(AuthenticatedSession {
-            actor: SESSION_ACTOR,
+            actor: if self.standalone {
+                "operator"
+            } else {
+                SESSION_ACTOR
+            },
         })
+    }
+}
+
+#[derive(Debug, Default)]
+struct VerificationThrottle {
+    clients: HashMap<IpAddr, ClientFailures>,
+    recent_failures: VecDeque<Instant>,
+    global_locked_until: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+struct ClientFailures {
+    count: u32,
+    locked_until: Option<Instant>,
+}
+
+impl VerificationThrottle {
+    fn check(&self, peer: IpAddr, now: Instant) -> std::result::Result<(), AuthFailure> {
+        let locked = |until: Option<Instant>| until.is_some_and(|until| until > now);
+        if locked(self.global_locked_until)
+            || self
+                .clients
+                .get(&peer)
+                .is_some_and(|entry| locked(entry.locked_until))
+        {
+            return Err(AuthFailure::TooManyAttempts);
+        }
+        Ok(())
+    }
+
+    fn failed(&mut self, peer: IpAddr, now: Instant) {
+        if self.clients.len() >= 10_000 && !self.clients.contains_key(&peer) {
+            self.clients
+                .retain(|_, entry| entry.locked_until.is_some_and(|until| until > now));
+        }
+        let entry = self.clients.entry(peer).or_default();
+        entry.count = entry.count.saturating_add(1);
+        if entry.count >= 5 {
+            let seconds = (60 << (entry.count - 5).min(6)).min(3_600);
+            entry.locked_until = Some(now + Duration::from_secs(seconds));
+        }
+
+        self.recent_failures
+            .retain(|at| now.duration_since(*at) < Duration::from_secs(600));
+        self.recent_failures.push_back(now);
+        if self.recent_failures.len() >= 30 {
+            self.global_locked_until = Some(now + Duration::from_secs(300));
+            self.recent_failures.clear();
+        }
+    }
+
+    fn succeeded(&mut self, peer: IpAddr) {
+        self.clients.remove(&peer);
     }
 }
 
@@ -253,7 +430,7 @@ fn load_auth_file(path: &Path) -> Result<(AuthFile, bool)> {
                     schema_version: AUTH_SCHEMA_VERSION,
                     totp_secret: legacy.user.and_then(|user| user.totp_secret),
                     sessions: Vec::new(),
-                    pending_totp: None,
+                    ..AuthFile::default()
                 },
                 true,
             ))
@@ -262,9 +439,8 @@ fn load_auth_file(path: &Path) -> Result<(AuthFile, bool)> {
     }
 }
 
-fn remove_legacy_setup_token(directory: &Path) -> Result<()> {
-    let path = directory.join("setup-token.txt");
-    match fs::remove_file(&path) {
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error).with_context(|| format!("failed to remove {}", path.display())),
@@ -310,22 +486,33 @@ fn base32_encode(value: &[u8]) -> String {
     base32::encode(base32::Alphabet::Rfc4648 { padding: false }, value)
 }
 
-fn verify_totp(secret: &[u8], code: &str) -> bool {
-    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-        return false;
+fn generate_setup_code() -> Result<String> {
+    let mut bytes = [0_u8; 5];
+    getrandom::fill(&mut bytes)?;
+    let entropy = u64::from_be_bytes([0, 0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]]);
+    let mut code = String::with_capacity(9);
+    for index in (0..8).rev() {
+        code.push(char::from(
+            SETUP_ALPHABET[((entropy >> (index * 5)) & 31) as usize],
+        ));
+        if index == 4 {
+            code.push('-');
+        }
     }
-    let Ok(code) = code.parse::<u32>() else {
-        return false;
-    };
+    Ok(code)
+}
+
+fn verify_totp(secret: &[u8], code: &str, last_counter: Option<u64>) -> Option<u64> {
+    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let code = code.parse::<u32>().ok()?;
     let current = now_seconds() / TOTP_STEP_SECONDS;
-    (-1_i64..=1).any(|offset| {
-        let counter = if offset.is_negative() {
-            current.saturating_sub(offset.unsigned_abs())
-        } else {
-            current.saturating_add(u64::try_from(offset).expect("non-negative offset"))
-        };
-        totp_code(secret, counter) == code
-    })
+    [current.saturating_sub(1), current, current + 1]
+        .into_iter()
+        .find(|counter| {
+            last_counter.is_none_or(|last| *counter > last) && totp_code(secret, *counter) == code
+        })
 }
 
 fn totp_code(secret: &[u8], counter: u64) -> u32 {
@@ -401,26 +588,32 @@ fn persist_locked(path: &Path, state: &AuthFile) -> Result<()> {
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let temporary = path.with_extension("json.tmp");
-    let payload = serde_json::to_vec_pretty(value)?;
-    write_private_file(&temporary, &payload)?;
+    replace_private_file(path, &serde_json::to_vec_pretty(value)?)
+}
+
+fn replace_private_file(path: &Path, payload: &[u8]) -> Result<()> {
+    let temporary = path.with_added_extension("tmp");
+    write_private_file(&temporary, payload)?;
     fs::rename(&temporary, path)?;
     Ok(())
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
+    file.write_all(bytes)?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -432,6 +625,163 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push(format!("arbitern-auth-{}", generate_token().unwrap()));
         path
+    }
+
+    #[tokio::test]
+    async fn standalone_auth_rejects_missing_setup_code_and_totp_replay() {
+        let directory = test_directory();
+        let service = AuthService::load_for_mode(&directory, true).unwrap();
+        let peer = std::net::Ipv4Addr::LOCALHOST.into();
+        let setup_path = directory.join(SETUP_CODE_FILE);
+        let setup_code = fs::read_to_string(&setup_path).unwrap();
+        assert_eq!(setup_code.len(), 9);
+        assert_eq!(setup_code.as_bytes()[4], b'-');
+        assert!(
+            setup_code
+                .bytes()
+                .filter(|byte| *byte != b'-')
+                .all(|byte| SETUP_ALPHABET.contains(&byte))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&setup_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(matches!(
+            service.begin_totp_enrollment(None, peer).await,
+            Err(AuthFailure::InvalidSetupCode)
+        ));
+        let (secret, _) = service
+            .begin_totp_enrollment(Some(&setup_code), peer)
+            .await
+            .unwrap();
+        let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, &secret).unwrap();
+        let binding_code = current_totp_code(&secret);
+        assert!(matches!(
+            service
+                .confirm_totp_enrollment(&binding_code, None, peer)
+                .await,
+            Err(AuthFailure::InvalidSetupCode)
+        ));
+        assert!(!service.totp_enabled().await);
+        assert!(
+            service
+                .confirm_totp_enrollment(&binding_code, Some(&setup_code), peer)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(service.totp_enabled().await);
+        assert!(!setup_path.exists());
+        assert_eq!(service.disable_totp().await, Err(AuthFailure::TotpRequired));
+
+        assert!(matches!(
+            service.login(&binding_code, peer).await,
+            Err(AuthFailure::InvalidTotpCode)
+        ));
+        let counter = service.state.lock().await.last_totp_counter.unwrap();
+        let code = format!("{:06}", totp_code(&secret, counter + 1));
+        let session = service.login(&code, peer).await.unwrap();
+        assert!(matches!(
+            service
+                .login(&code, std::net::Ipv4Addr::new(127, 0, 0, 2).into())
+                .await,
+            Err(AuthFailure::InvalidTotpCode)
+        ));
+        let identity = service
+            .authenticate(&session.session_token, Some(&session.csrf_token), "POST")
+            .await
+            .unwrap();
+        assert_eq!(identity.actor, "operator");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn standalone_auth_regenerates_setup_code_when_auth_file_is_missing() {
+        let directory = test_directory();
+        drop(AuthService::load_for_mode(&directory, true).unwrap());
+        let setup_file = directory.join(SETUP_CODE_FILE);
+        let first = fs::read_to_string(&setup_file).unwrap();
+        drop(AuthService::load_for_mode(&directory, true).unwrap());
+        assert_eq!(fs::read_to_string(&setup_file).unwrap(), first);
+        fs::remove_file(directory.join("auth.json")).unwrap();
+        drop(AuthService::load_for_mode(&directory, true).unwrap());
+        assert_ne!(fs::read_to_string(&setup_file).unwrap(), first);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn standalone_auth_throttle_locks_doubles_and_caps() {
+        let mut throttle = VerificationThrottle::default();
+        let peer = std::net::Ipv4Addr::LOCALHOST.into();
+        let mut now = Instant::now();
+        for _ in 0..4 {
+            throttle.check(peer, now).unwrap();
+            throttle.failed(peer, now);
+        }
+        for seconds in [60, 120, 240, 480, 960, 1_920, 3_600, 3_600] {
+            throttle.check(peer, now).unwrap();
+            throttle.failed(peer, now);
+            now += Duration::from_secs(seconds - 1);
+            assert_eq!(throttle.check(peer, now), Err(AuthFailure::TooManyAttempts));
+            now += Duration::from_secs(1);
+        }
+        throttle.succeeded(peer);
+        throttle.failed(peer, now);
+        assert!(throttle.check(peer, now).is_ok());
+    }
+
+    #[test]
+    fn standalone_auth_global_pause_applies_to_other_peers() {
+        let mut throttle = VerificationThrottle::default();
+        let now = Instant::now();
+        for suffix in 1..=30 {
+            let peer = std::net::Ipv4Addr::new(192, 0, 2, suffix).into();
+            throttle.check(peer, now).unwrap();
+            throttle.failed(peer, now);
+        }
+        let other = std::net::Ipv4Addr::LOCALHOST.into();
+        assert_eq!(
+            throttle.check(other, now + Duration::from_secs(299)),
+            Err(AuthFailure::TooManyAttempts)
+        );
+        assert!(
+            throttle
+                .check(other, now + Duration::from_secs(300))
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_auth_throttles_setup_and_totp_attempts_together() {
+        let directory = test_directory();
+        let service = AuthService::load_for_mode(&directory, true).unwrap();
+        let peer = std::net::Ipv4Addr::LOCALHOST.into();
+        let setup_code = fs::read_to_string(directory.join(SETUP_CODE_FILE)).unwrap();
+        service
+            .begin_totp_enrollment(Some(&setup_code), peer)
+            .await
+            .unwrap();
+        for _ in 0..4 {
+            assert!(matches!(
+                service
+                    .confirm_totp_enrollment("invalid", Some(&setup_code), peer)
+                    .await,
+                Err(AuthFailure::InvalidTotpCode)
+            ));
+        }
+        assert!(matches!(
+            service.begin_totp_enrollment(None, peer).await,
+            Err(AuthFailure::InvalidSetupCode)
+        ));
+        assert!(matches!(
+            service.begin_totp_enrollment(Some(&setup_code), peer).await,
+            Err(AuthFailure::TooManyAttempts)
+        ));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
@@ -459,10 +809,18 @@ mod tests {
             Err(AuthFailure::InvalidCsrf)
         ));
 
-        let logged_in = service.login(&current_totp_code(&secret)).await.unwrap();
+        let logged_in = service
+            .login(
+                &current_totp_code(&secret),
+                std::net::Ipv4Addr::LOCALHOST.into(),
+            )
+            .await
+            .unwrap();
         assert_ne!(logged_in.session_token, session.session_token);
         assert!(matches!(
-            service.login("invalid").await,
+            service
+                .login("invalid", std::net::Ipv4Addr::LOCALHOST.into())
+                .await,
             Err(AuthFailure::InvalidTotpCode)
         ));
         fs::remove_dir_all(directory).unwrap();
@@ -479,6 +837,96 @@ mod tests {
             .oneshot(request.body(axum::body::Body::empty()).unwrap())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn standalone_auth_protects_control_router_before_binding() {
+        use arb_domain::PairCatalogEntry;
+        use arb_engine_core::{MarketStore, PairCatalogStore, TickStore};
+        use arb_ports::SubscriptionCoordinator;
+        use axum::{
+            body::Body,
+            http::{Method, Request, StatusCode, header},
+        };
+        use tower::ServiceExt;
+
+        struct OfflineSubscriptions;
+
+        #[async_trait::async_trait]
+        impl SubscriptionCoordinator for OfflineSubscriptions {
+            async fn ensure_bbo_many(&self, _: &[PairCatalogEntry]) -> Result<()> {
+                unreachable!()
+            }
+
+            async fn reconcile_watched_catalog(&self, _: &[PairCatalogEntry]) -> Result<()> {
+                unreachable!()
+            }
+
+            async fn replace_bbo_lease(&self, _: u64, _: &[PairCatalogEntry]) -> Result<()> {
+                unreachable!()
+            }
+        }
+
+        let directory = test_directory();
+        let auth = Arc::new(AuthService::load_for_mode(&directory, true).unwrap());
+        let (app, accounts) = crate::test_control_router::build(
+            &directory,
+            auth,
+            Arc::new(PairCatalogStore::new()),
+            Arc::new(TickStore::new()),
+            Arc::new(MarketStore::new()),
+            Arc::new(OfflineSubscriptions),
+            crate::test_control_router::RouterFixtureControl {
+                reset: Arc::default(),
+                access_tokens: crate::test_support::access_token_service(),
+                control_state: crate::test_support::control_state(),
+                event_stream: None,
+                shutdown: tokio_util::sync::CancellationToken::new(),
+            },
+        );
+
+        for (method, path) in [
+            (Method::GET, "/api/v1/bootstrap"),
+            (Method::GET, "/api/v1/stream"),
+            (Method::GET, "/api/v1/exchange/fills"),
+            (Method::GET, "/api/v1/exchange/alerts"),
+            (Method::GET, "/api/v1/ui-preferences"),
+            (Method::PUT, "/api/v1/ui-preferences"),
+            (Method::POST, "/api/v1/auth/logout"),
+            (Method::DELETE, "/api/v1/auth/totp"),
+            (Method::POST, "/api/v1/accounts"),
+        ] {
+            assert_eq!(
+                send_auth_request(&app, Request::builder().method(method).uri(path))
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}",
+            );
+        }
+        for path in ["/api/v1/health", "/api/v1/setup/status"] {
+            assert_eq!(
+                send_auth_request(&app, Request::get(path)).await.status(),
+                StatusCode::OK
+            );
+        }
+        let response = app
+            .oneshot(
+                Request::post("/api/v1/setup")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], "invalid_setup_code");
+        accounts.join().await.unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
