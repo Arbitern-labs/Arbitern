@@ -372,6 +372,9 @@ async fn execute(
     let id = random_resource_id()?;
     let started_at = OffsetDateTime::now_utc().format(&Rfc3339)?;
     let mut routes: HashMap<(Venue, MarketType), Vec<Subscription>> = HashMap::new();
+    for product in deps.public.catalog_products() {
+        routes.entry(product).or_default();
+    }
     for account in deps
         .accounts
         .list()

@@ -125,6 +125,23 @@ impl PublicChecks {
         }
     }
 
+    /// Every `(venue, market)` product with a public catalog, so a fresh install with no accounts
+    /// or subscriptions still checks all supported public endpoints.
+    pub(super) fn catalog_products(&self) -> Vec<(Venue, MarketType)> {
+        let mut products = Vec::new();
+        for adapter in &self.catalogs {
+            for scope in adapter.scopes() {
+                for market in scope.market_types {
+                    let product = (adapter.venue(), *market);
+                    if !products.contains(&product) {
+                        products.push(product);
+                    }
+                }
+            }
+        }
+        products
+    }
+
     async fn catalog_samples(
         &self,
         checks: &mut Checks,
