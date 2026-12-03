@@ -6,6 +6,8 @@ export type Channel = {
   kind: "lark" | "bark" | "telegram";
   cards: string[];
   symbols: string[];
+  /** Opt in to the process-wide self-check completion stream. */
+  selfChecks?: boolean;
   url: string;
   chatId?: string;
   host: string;
@@ -21,7 +23,8 @@ export function channelsFrom(value: unknown): Channel[] {
     if (!row || typeof row.id !== "string" || !/^[a-z0-9_-]{1,48}$/.test(row.id) || ids.has(row.id) ||
       typeof row.name !== "string" || !row.name.trim() || row.name.length > 80 ||
       !["lark", "bark", "telegram"].includes(row.kind) || !validSubjects(row.cards) ||
-      !validSubjects(row.symbols) || (row.kind === "telegram" &&
+      !validSubjects(row.symbols) || (row.selfChecks !== undefined && typeof row.selfChecks !== "boolean") ||
+      (row.kind === "telegram" &&
         (typeof row.chatId !== "string" || !row.chatId.trim()))) {
       throw new Error("invalid channel settings");
     }
@@ -30,7 +33,11 @@ export function channelsFrom(value: unknown): Channel[] {
       throw new Error("invalid channel endpoint");
     }
     ids.add(row.id);
-    return { ...row, host: `${url.hostname}:${url.port || (url.protocol === "https:" ? 443 : 80)}` };
+    return {
+      ...row,
+      selfChecks: row.selfChecks === true,
+      host: `${url.hostname}:${url.port || (url.protocol === "https:" ? 443 : 80)}`,
+    };
   });
 }
 

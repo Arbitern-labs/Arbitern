@@ -61,6 +61,8 @@ import type {
   PluginPackageUpdateRequest,
   PluginPackageView,
   PluginRegistryEntry,
+  SelfCheckResponse,
+  SelfCheckSettings,
 } from "./contracts";
 import { t, type Language } from "../i18n";
 
@@ -955,6 +957,19 @@ export async function renameAccessToken(id: string, alias: string): Promise<void
 
 export async function revokeAccessToken(id: string): Promise<void> {
   return deleteResource(`${API_BASE}/tokens/${encodeURIComponent(id)}`);
+}
+
+export async function loadSelfCheck(signal?: AbortSignal): Promise<SelfCheckResponse> {
+  return getJson(`${API_BASE}/self-check`, signal, { cache: "no-store" });
+}
+
+export async function saveSelfCheckSettings(settings: SelfCheckSettings): Promise<SelfCheckSettings> {
+  return writeJson(`${API_BASE}/self-check/settings`, "PUT", settings);
+}
+
+/** Starts a read-only self-check. The console endpoint acknowledges with HTTP 202 and no body. */
+export async function runSelfCheck(): Promise<void> {
+  return writeVoid(`${API_BASE}/self-check/run`, "POST", {});
 }
 
 /** Read the release manifest and host-updater progress for the standalone installer. */

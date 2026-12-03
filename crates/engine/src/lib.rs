@@ -48,6 +48,7 @@ mod position_ladder;
 mod repair_runtime;
 mod runtime_hedging;
 pub mod runtime_support;
+pub mod self_check;
 mod spread_history;
 mod spread_history_runtime;
 mod spread_math;

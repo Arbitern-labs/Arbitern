@@ -10,6 +10,7 @@ paper-bench = []
 [dependencies]
 anyhow.workspace = true
 arb-domain.workspace = true
+arb-history-service.workspace = true
 arb-ports.workspace = true
 async-trait.workspace = true
 base32.workspace = true

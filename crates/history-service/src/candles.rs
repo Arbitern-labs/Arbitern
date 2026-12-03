@@ -77,6 +77,24 @@ struct MinuteCandleView {
 }
 
 impl HistoryService {
+    /// Reads and validates the latest closed minute directly from the public source.
+    ///
+    /// # Errors
+    /// Returns an error when the source is unsupported, unavailable or returns malformed candles.
+    pub async fn latest_closed_minute(
+        pipelines: &dyn ControlMarketQuery,
+        request: &Subscription,
+        now_ns: i64,
+    ) -> Result<Option<KlinePoint>, HistoryError> {
+        let to_ns = now_ns.div_euclid(MINUTE_NS) * MINUTE_NS;
+        let from_ns = to_ns.saturating_sub(MINUTE_NS);
+        let points = pipelines
+            .fetch_minute_candles(request, from_ns, to_ns)
+            .await
+            .map_err(|error| fetch_error(&error))?;
+        Ok(minute_points(points, from_ns, to_ns, now_ns)?.pop())
+    }
+
     /// Reads ordered, unique and closed trade candles for one product.
     ///
     /// # Errors

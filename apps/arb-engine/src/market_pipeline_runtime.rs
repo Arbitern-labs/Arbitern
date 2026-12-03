@@ -295,6 +295,13 @@ async fn start_pipeline(
 
 #[async_trait::async_trait]
 impl arb_ports::ControlMarketQuery for MarketPipelineManager {
+    async fn fetch_instrument_metadata(
+        &self,
+        subscription: &Subscription,
+    ) -> Result<InstrumentMetadata> {
+        self.fetch_instrument_metadata(subscription).await
+    }
+
     async fn fetch_rest_snapshot(
         &self,
         subscription: &Subscription,

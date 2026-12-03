@@ -225,6 +225,7 @@ impl Manifest {
             let channels: Vec<ChannelPermissions> = serde_json::from_str(value)
                 .map_err(|_| anyhow::anyhow!("invalid channel settings"))?;
             ensure!(channels.len() <= 16, "too many notification channels");
+            let self_check = channels.iter().any(|channel| channel.self_checks);
             for channel in channels {
                 requested.net.insert(network_address(&channel.url)?);
                 requested.core.grants.card_ids.extend(channel.cards);
@@ -234,7 +235,8 @@ impl Manifest {
             ensure!(
                 requested.net.len() <= 32
                     && grants.is_valid()
-                    && grants.card_ids.len() + grants.symbol_keys.len() <= 128,
+                    && grants.card_ids.len() + grants.symbol_keys.len() + usize::from(self_check)
+                        <= 128,
                 "channel permissions exceed quota"
             );
         }
@@ -276,6 +278,8 @@ struct ChannelPermissions {
     url: String,
     cards: BTreeSet<String>,
     symbols: BTreeSet<String>,
+    #[serde(default, rename = "selfChecks")]
+    self_checks: bool,
 }
 
 fn network_address(value: &str) -> Result<String> {

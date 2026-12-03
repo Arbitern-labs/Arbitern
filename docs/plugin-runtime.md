@@ -53,7 +53,7 @@ Supervisor 最多啓用 8 個插件，每 5 秒探測健康，管道每訊框最
 
 ### 通知設定
 
-在「系統設定 → 插件 → 通知 → 授權與設定」填入寫入後不回顯的 `channels` JSON 陣列。最多 16 個渠道、合計 128 個不同主體，設定字串最多 4096 位元組。每項使用穩定的 `id`、顯示用 `name`、`kind`（`lark`、`bark` 或 `telegram`）、精確的 `cards`／`symbols` 陣列和完整 `url`。Telegram 使用含 bot token 的完整 sendMessage URL，另填字串 `chatId`。URL 及 chat ID 都在同一敏感設定內。更新須重新提交整個陣列，填 `[]` 清空。更換目的地時使用新的渠道 ID。
+在「系統設定 → 插件 → 通知 → 授權與設定」填入寫入後不回顯的 `channels` JSON 陣列。最多 16 個渠道、合計 128 個不同主體，設定字串最多 4096 位元組。渠道可設 `selfChecks: true` 接收自檢完成事件，所有自檢渠道共用一個主體名額，並需批准 `read:selfcheck`。每項使用穩定的 `id`、顯示用 `name`、`kind`（`lark`、`bark` 或 `telegram`）、精確的 `cards`／`symbols` 陣列和完整 `url`。Telegram 使用含 bot token 的完整 sendMessage URL，另填字串 `chatId`。URL 及 chat ID 都在同一敏感設定內。更新須重新提交整個陣列，填 `[]` 清空。更換目的地時使用新的渠道 ID。
 
 保存渠道會列出待批准的 `host:port`、卡片 ID 及完整品種鍵。批准所需的地址、`read:events`、卡片所需的 `read:cards` 及對應主體，再保存。渠道只接收同時命中自身設定與批准範圍的事件。相同主體共用串流，每連線最多 64 個主體，每實例最多兩條連線。面板顯示渠道狀態和缺口，測試操作向已批准主機發送一條測試訊息。HTTP 重新導向停用。
 

@@ -72,13 +72,26 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 
 訂閱被拒絕時保留上一份租約品種。未首次訂閱的連線最多保留 30 秒。首訂後按最後一次續租計算 TTL，替換和重同步沿用當前期限。每連線最多排隊兩個輸出幀，另有最多一個寫入中的幀。佇列滿、寫入超過 2 秒、斷線、TTL 到期、令牌撤銷或服務停機均關閉流並釋放租約。暫時無法移除物理訂閱時，背景重試，連線名額立即歸還。
 
+## 交易所自檢
+
+以下是 Core v1 的新增端點。
+
+| 方法與路徑 | Scope | 結果 |
+| --- | --- | --- |
+| `GET /api/core/v1/self-check` | `read:selfcheck` | `{settings, latest, history, running}`。其中 `latest` 可為空，`history` 由新到舊，最多 30 次。 |
+| `POST /api/core/v1/self-check/run` | `run:selfcheck` | 空請求或 `{}`，受理回 `202`。已有自檢時回 `409 self_check_busy`。 |
+
+`settings` 含 `enabled` 和 `time_utc`（`HH:MM`）。報告含 `id`、`trigger`、`started_at` 和 `finished_at`（UTC RFC 3339）、`version`、`summary`（`pass`、`fail`、`skipped`、`instruments_halted`、`specs_rejected`）、`checks` 及 `data_anomalies`。每項檢查保留交易所、產品、`category`（`public`、`private` 或 `order_chain`）、可選的本地賬戶 ID、公開品種、檢查名、狀態、錯誤類型、欄位、訊息及耗時毫秒數。`account` 保持可空；目前啟用的報告只產生 `category=public`，公共檢查的賬戶為 `null`，`private` 和 `order_chain` 僅為向後兼容的預留類別，現在不會出現在報告中。Core 只提供唯讀自檢，排程設定由控制台管理。未知請求欄位回 `400 invalid_self_check_run`。
+
+現有 REST 快照提供最新成交價，因此 `rest_bbo` 會標記為 `skipped`。WS BBO 新鮮度使用 `TickStore` 已提交的行情。資金費即時值使用已訂閱品種的公開報價，與最新已結算費率比較。缺少可比較值時，報告會顯示原因。`instruments_halted` 和 `specs_rejected` 計算已抽查品種中停牌或規格驗證失敗的數量。
+
 ## 事件流
 
 `GET /api/core/v1/events/stream` 使用 WebSocket 升級和 `Authorization: Bearer <token>`。在 URL 查詢中重複 `card_id` 或 `symbol` 指定固定篩選集合。完整品種鍵格式為 `venue:market_type:instrument`。每條連線需要 1 至 64 個不同主體，每令牌最多兩條事件連線。連線期間撤銷令牌會關閉會話。
 
-所有連線需要 `read:events`。卡片事件另需 `read:cards`，且每個卡片 ID 都要在令牌的 `grants.cardIds` 內。品種事件的完整鍵都要在 `grants.symbolKeys` 內。升級前會拒絕任何未授權的主體，即時與回放套用相同條件。控制台令牌經 `POST /api/v1/tokens` 配置授權，變更時簽發新令牌並撤銷舊令牌。Deno 實例使用操作者批准的插件授權。
+所有連線需要 `read:events`。卡片事件另需 `read:cards`，且每個卡片 ID 都要在令牌的 `grants.cardIds` 內。品種事件的完整鍵都要在 `grants.symbolKeys` 內。指定 `self_check=true` 可訂閱全實例自檢完成事件，另需 `read:selfcheck`，並佔一個主體名額。升級前會拒絕任何未授權的主體，即時與回放套用相同條件。控制台令牌經 `POST /api/v1/tokens` 配置授權，變更時簽發新令牌並撤銷舊令牌。Deno 實例使用操作者批准的插件授權。
 
-事件信封含 `id`、`cursor`、`occurred_at_ms`、`type`、`subject` 和 `data`。主體為 `{card_id}` 或 `{symbol}`。定點十進制使用字串，時間使用整數 Unix 毫秒。
+事件信封含 `id`、`cursor`、`occurred_at_ms`、`type`、`subject` 和 `data`。主體為 `{card_id}`、`{symbol}` 或 `{self_check: true}`。定點十進制使用字串，時間使用整數 Unix 毫秒。
 
 `notification_lines` 是可省略的頂層欄位，值為非空字串陣列。Core 實際產生的閾值和價格提醒附帶既有投遞文案，保留名稱、腿標籤和格式。停牌和復牌附帶品種標籤和原生狀態，同一事件的品種授權不暴露相關策略名稱。其他事件省略此欄位。消費者可按欄位存在與否選擇投遞；其缺失沒有額外判定語義。
 
@@ -92,6 +105,7 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 | `instrument.halted`、`instrument.resumed` | `trading_status`。首次掃描觀察到停牌時發出停牌事件 |
 | `card.execution.failed` | `leg`、`phase`、`reason_code`。包括提交結果不明；成交仍由原確認鏈路判定 |
 | `card.stop_trade.changed` | `stopped`、`reason_code` |
+| `selfcheck.completed` | `run_id`、`status`（`pass` 或 `fail`）、`failed_checks`、`venues_failed`。報告成功保存後發出。 |
 
 市場與事件流的連線名額各自計算。事件篩選在本次連線內固定，變更篩選時建立新會話。新會話從分發器當前位置開始。使用相同篩選重連時，在查詢參數 `cursor` 傳入最後已處理的游標，分發器從該位置之後續送。按 `id` 去重，將游標當作不透明字串保存。控制幀 `{"type":"checkpoint","cursor":"…"}` 標記起點或推進已過濾事件的位置。先處理前面的可見事件，再保存 checkpoint。
 

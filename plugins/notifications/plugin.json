@@ -2,8 +2,8 @@
   "id": "notifications",
   "version": "0.1.0",
   "title": "通知",
-  "description": "投遞已授權的閾值、價格及品種狀態提醒。",
-  "permissions": { "net": [], "core": { "scopes": ["read:events", "read:cards"] } },
+  "description": "投遞已授權的閾值、價格、品種狀態及自檢完成提醒。",
+  "permissions": { "net": [], "core": { "scopes": ["read:events", "read:cards", "read:selfcheck"] } },
   "channelPermissionsSetting": "channels",
   "settingsSchema": { "channels": { "type": "string", "secret": true } },
   "panel": { "entry": "index.html", "operations": ["channels", "channel.test"] }

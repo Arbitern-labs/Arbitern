@@ -6,7 +6,8 @@ use adapter_sqlite::SqlitePersistenceAdapter;
 use arb_control_api::test_control_router::{RouterFixtureControl, build_offline_plugins};
 use arb_domain::{AccessTokenGrant, AccessTokenScope, Subscription};
 use arb_engine_core::{
-    MarketChangeHub, MarketStore, SubscriptionRegistry, TickStore, core_events::EventDispatcher,
+    MarketChangeHub, MarketStore, SubscriptionRegistry, TickStore,
+    core_events::{EventDispatcher, EventPublisher, EventSubject, Judgement},
 };
 use arb_ports::{MarketPipelineControl, MarketRoute};
 use reqwest::{Client, StatusCode};
@@ -202,6 +203,7 @@ struct Server {
     private: String,
     client: Client,
     tasks: Vec<JoinHandle<()>>,
+    publisher: EventPublisher,
 }
 
 impl Server {
@@ -264,7 +266,6 @@ impl Server {
             serve(api.listener, core, shutdown.clone()),
             tokio::spawn(async move {
                 events.join().await;
-                drop(publisher);
                 accounts.join().await.unwrap();
             }),
         ];
@@ -280,6 +281,7 @@ impl Server {
                 .build()
                 .unwrap(),
             tasks,
+            publisher,
         }
     }
 
@@ -978,7 +980,7 @@ async fn bundled_notifications_uses_approved_hosts_and_subjects() {
         .map(|i| format!("okx:swap:TEST{i}-USDT-SWAP"))
         .collect();
     let settings = json!({"channels":json!([{
-        "id":"fixture","name":"Local","kind":"lark","cards":[],"symbols":symbols,
+        "id":"fixture","name":"Local","kind":"lark","cards":[],"symbols":symbols,"selfChecks":true,
         "url":format!("http://{host}/fixture?secret=fixture-secret")
     }]).to_string()});
     assert_eq!(
@@ -995,7 +997,10 @@ async fn bundled_notifications_uses_approved_hosts_and_subjects() {
     );
     assert!(messages.try_recv().is_err());
 
-    let mut approved = approval(&["read:events"], &["okx:swap:ETH-USDT-SWAP"]);
+    let mut approved = approval(
+        &["read:events", "read:selfcheck"],
+        &["okx:swap:ETH-USDT-SWAP"],
+    );
     approved["net"] = json!([host]);
     assert_eq!(
         server.change(id, json!({"approval": approved})).await,
@@ -1026,6 +1031,23 @@ async fn bundled_notifications_uses_approved_hosts_and_subjects() {
             .await
             .unwrap(),
         Some(json!({"msg_type":"text","content":{"text":"通知渠道測試\nArbitern"}}))
+    );
+    server.publisher.publish(
+        EventSubject::SelfCheck,
+        Judgement::SelfCheckCompleted {
+            run_id: "public-run".into(),
+            failed_checks: 1,
+            venues_failed: vec![arb_domain::Venue::Okx],
+        },
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), messages.recv())
+            .await
+            .unwrap(),
+        Some(json!({
+            "msg_type": "text",
+            "content": {"text": "自檢完成：public-run\n結果：fail，失敗檢查：1\n失敗交易所：okx"}
+        }))
     );
     assert!(
         directory

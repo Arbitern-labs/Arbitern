@@ -16,6 +16,21 @@ pub trait ControlMarketQuery: Send + Sync {
         None
     }
 
+    /// Fetches and parses the public trading specification for one instrument without starting
+    /// a realtime producer or writing a market store.
+    ///
+    /// # Errors
+    ///
+    /// The default implementation reports that the query is unavailable; market pipeline
+    /// implementations should provide the public adapter read.
+    async fn fetch_instrument_metadata(
+        &self,
+        subscription: &Subscription,
+    ) -> anyhow::Result<InstrumentMetadata> {
+        let _ = subscription;
+        anyhow::bail!("instrument metadata query is unavailable")
+    }
+
     async fn fetch_rest_snapshot(
         &self,
         subscription: &Subscription,

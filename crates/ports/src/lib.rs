@@ -17,6 +17,7 @@ mod operator;
 mod order_execution;
 mod persistence;
 pub mod plugins;
+pub mod self_check;
 mod spread_history;
 pub mod trading_reset;
 

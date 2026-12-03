@@ -25,7 +25,7 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 
 ## 訪問令牌
 
-控制台透過 `/api/v1/tokens` 管理令牌。簽發請求包含 `alias` 及至少一項 `scopes`，支援 `read:catalog`、`read:markets`、`read:events`、`read:cards` 和 `cmd:cards`。卡片讀取與事件可見性由 `grants.cardIds` 授權，品種事件由 `grants.symbolKeys` 授權。卡片命令另需 `cmd:cards` 和 `grants.commandCardIds`。新權限預設沒有任何卡片授權。列表與簽發回傳的元資料包含權限和非空授權清單，明文只在簽發回應中顯示一次。修改權限需另行簽發並撤銷舊令牌。見 [Core v1 卡片狀態與命令](./core-api-v1.md#卡片狀態與命令)。
+控制台透過 `/api/v1/tokens` 管理令牌。簽發請求包含 `alias` 及至少一項 `scopes`，支援 `read:catalog`、`read:markets`、`read:events`、`read:cards`、`cmd:cards`、`read:selfcheck` 和 `run:selfcheck`。卡片讀取與事件可見性由 `grants.cardIds` 授權，品種事件由 `grants.symbolKeys` 授權。卡片命令另需 `cmd:cards` 和 `grants.commandCardIds`。新權限預設沒有任何卡片授權。列表與簽發回傳的元資料包含權限和非空授權清單，明文只在簽發回應中顯示一次。修改權限需另行簽發並撤銷舊令牌。見 [Core v1 卡片狀態與命令](./core-api-v1.md#卡片狀態與命令)。
 
 `/api/v1` 一律拒絕 Bearer，並依控制台認證模式校驗會話及寫請求 CSRF。`/api/core/v1` 的只讀 REST 和行情 WebSocket 使用獨立的 Bearer 鑑權。缺少、無效或已撤銷的令牌回傳 401，缺少所需 scope 回傳 403。兩個 scope 的品種授權集合均為當前公開目錄。行情流以令牌 ID 限制連線及品種，撤銷後即取消已有流。見 [Core v1 行情 WebSocket](./core-api-v1.md#行情-websocket)。
 
@@ -113,3 +113,9 @@ cargo audit
 ### 通知插件
 
 通知插件的渠道管理沿用工作臺的 Cookie／CSRF 保護。Core 的插件管理 API 省略敏感渠道設定，實例只接收獲批卡片與品種的事件，且僅可投遞至已批准的精確主機與端口。控制資料卷和備份包含渠道憑據，應按敏感資料保護。HTTP 投遞禁止重導向。見[通知設定](plugin-runtime.md#通知設定)。
+
+## 交易所自檢
+
+`read:selfcheck` 讀取全實例自檢報告，並可配合 `read:events` 訂閱完成事件。`run:selfcheck` 只授權發起唯讀探測。兩項權限各自簽發，皆不受卡片或品種授權清單限制。每日排程透過既有控制台操作權限管理。
+
+目前自檢只執行不需要 API Key 的公開讀取，報告只含公開品種和固定診斷欄位；`account` 可空且目前公開結果為 `null`。`category` 的 `public`、`private`、`order_chain` 值為可擴展結果模型，後兩類目前不會執行或出現在報告中。自檢不發起私有帳戶讀取或下單鏈路，因此不會把私有回應原文、交易所賬戶 ID、訂單定位資訊或簽名寫入報告或完成事件。完成事件只含執行 ID、結果及失敗統計。

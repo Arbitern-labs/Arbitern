@@ -41,6 +41,15 @@ pub struct SubscriptionRegistry {
 }
 
 impl SubscriptionRegistry {
+    pub(crate) async fn self_check_subscriptions(&self) -> Vec<Subscription> {
+        self.routes
+            .lock()
+            .await
+            .values()
+            .flat_map(RouteState::desired)
+            .collect()
+    }
+
     /// 注册每个 `(Venue, MarketType)` 的受支持惰性工厂；重复或缺失工厂会使启动失败。
     ///
     /// # Errors

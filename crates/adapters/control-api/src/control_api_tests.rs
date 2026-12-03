@@ -40,6 +40,13 @@ struct HistoryMarketFixture;
 
 #[async_trait::async_trait]
 impl ControlMarketQuery for HistoryMarketFixture {
+    async fn fetch_instrument_metadata(
+        &self,
+        _: &Subscription,
+    ) -> anyhow::Result<InstrumentMetadata> {
+        unreachable!()
+    }
+
     async fn fetch_rest_snapshot(&self, _: &Subscription) -> Result<(InstrumentMetadata, Decimal)> {
         unreachable!()
     }
