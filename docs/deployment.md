@@ -5,8 +5,9 @@
 應用版本遵循 [SemVer](https://semver.org/)：`MAJOR.MINOR.PATCH`，開發版本帶 `-dev.N` 後綴。唯一來源是 `web/control-ui/package.json`，`package-lock.json` 同步修改，界面原樣顯示 `v<版本>`。
 
 - `dev`：版本爲下一個發佈目標加 `-dev.N`，每次提交 `N` 遞增 1，例如 `1.4.0-dev.4 → 1.4.0-dev.5`。按 SemVer 排序，`1.4.0-dev.N` 小於 `1.4.0`。
-- 上線（`dev` 合入 `main`）：去掉後綴，`1.4.0-dev.N → 1.4.0`。之後 `dev` 的目標變爲下一個小版本，從 `1.5.0-dev.1` 開始。
-- 線上緊急修復：直接在 `main` 上遞增 `PATCH`，例如 `1.4.0 → 1.4.1`，並合回 `dev`。
+- 候選發布：在 `dev` 將套件及 lockfile 改為 `X.Y.Z-rc.N`（例如 `1.4.0-rc.1`），提交後推送同版本的附註標籤。候選版發為 GitHub prerelease，推送對應版本鏡像和 `:rc`。僅測試主機訂閱此頻道，下單鏈路驗收僅在候選版進行。若需修正，遞增 `N` 並發布下一個候選版。
+- 正式發布：候選版驗收通過後，將 `dev` 合入 `main`，移除套件及 lockfile 的後綴並推送正式標籤。正式版推送對應版本鏡像和 `:latest`。之後 `dev` 的目標變爲下一個小版本，從 `1.5.0-dev.1` 開始。
+- 線上緊急修復：遞增 `PATCH`，例如 `1.4.0 → 1.4.1`。同樣先發布候選版並完成測試主機驗收，再發布到 `main`。
 - 標籤：每次推送 `main` 都打帶註釋標籤 `v<版本>`（如 `v1.4.0`），與 `main` 一起推送；已發佈的標籤不移動、不覆蓋。
 - `MAJOR`：只在有不兼容變更並明確決定時遞增，`dev` 目標改爲 `2.0.0-dev.N`。
 - 發佈失敗後修復重推沿用同一發佈版本號。
@@ -61,7 +62,17 @@ sudo docker compose --env-file /etc/arbitern/arbitern.env -f /opt/arbitern/docke
 sudo arbitern-update reset-auth
 ```
 
-`reset-auth` 重啓容器、重置 TOTP 綁定並打印新初始化碼，保留認證密鑰。每個正式發布提供 `latest.json`、`install.sh`、`docker-compose.yml`、宿主機更新器與 systemd 單元。標籤、控制檯套件版本和 `release/changelog.json` 的首筆版本必須一致。鏡像內的 `ARBITERN_VERSION` 由發布工作流注入最終構建階段，默認為 `dev`。控制服務只在設置 `ARBITERN_UPDATE_DIR` 後輪詢發布清單，間隔 10 分鐘，可用 `ARBITERN_RELEASE_MANIFEST_URL` 指定清單來源。主機更新器獨立校驗正式發布清單和鏡像標籤，容器無 Docker socket。
+`reset-auth` 重啓容器、重置 TOTP 綁定並打印新初始化碼，保留認證密鑰。每個正式發布提供 `latest.json`、`install.sh`、`docker-compose.yml`、宿主機更新器與 systemd 單元。標籤必須與控制檯套件版本完全一致。`release/changelog.json` 每個正式版本只保留一筆，首筆須對應發布的基礎版本。候選清單使用帶後綴的版本和該基礎版本的更新內容。鏡像內的 `ARBITERN_VERSION` 由發布工作流注入最終構建階段，默認為 `dev`。控制服務只在設置 `ARBITERN_UPDATE_DIR` 後輪詢發布清單，間隔 10 分鐘，可用 `ARBITERN_RELEASE_MANIFEST_URL` 指定清單來源。主機更新器獨立校驗發布清單和精確鏡像標籤，容器無 Docker socket。
+
+### 候選測試頻道
+
+只在測試主機安裝候選版：
+
+```bash
+curl -fsSL https://github.com/Arbitern-labs/Arbitern/releases/download/rc-channel/install.sh | sudo ARBITERN_RELEASE_CHANNEL=rc bash
+```
+
+安裝器將 `ARBITERN_RELEASE_CHANNEL` 寫入環境文件。預設 `stable` 使用 `releases/latest/download/latest.json`，並拒絕候選版本。候選主機以 `rc` 使用 `releases/download/rc-channel/latest-rc.json`，同一基礎版本按候選序號遞增，正式版排在候選版之後。可用 `ARBITERN_RELEASE_MANIFEST_URL` 覆寫頻道的預設清單。重跑安裝器時再次指定 `rc` 以留在測試頻道。
 
 ## 從源碼啓動
 

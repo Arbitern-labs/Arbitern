@@ -26,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 const MANIFEST_URL: &str =
     "https://github.com/Arbitern-labs/Arbitern/releases/latest/download/latest.json";
+const RC_MANIFEST_URL: &str =
+    "https://github.com/Arbitern-labs/Arbitern/releases/download/rc-channel/latest-rc.json";
 const IMAGE_REPOSITORY: &str = "ghcr.io/arbitern-labs/arbitern";
 const CHECK_INTERVAL: Duration = Duration::from_secs(600);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -118,17 +120,41 @@ struct UpdateSettings {
     failed_versions: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy)]
+enum ReleaseChannel {
+    Stable,
+    Rc,
+}
+
+impl ReleaseChannel {
+    fn manifest_url(self) -> &'static str {
+        match self {
+            Self::Stable => MANIFEST_URL,
+            Self::Rc => RC_MANIFEST_URL,
+        }
+    }
+
+    fn accepts(self, release: &str) -> bool {
+        version(release).is_some_and(|(_, is_final, _)| is_final || matches!(self, Self::Rc))
+    }
+}
+
 pub(super) struct SelfUpdate {
     current_version: String,
     control_dir: PathBuf,
     update_dir: PathBuf,
     manifest_url: String,
+    channel: ReleaseChannel,
     latest: RwLock<Option<Manifest>>,
 }
 
 impl SelfUpdate {
     pub(super) fn from_env(control_dir: &Path) -> Option<Self> {
         let update_dir = env::var_os("ARBITERN_UPDATE_DIR")?;
+        let channel = match env::var("ARBITERN_RELEASE_CHANNEL").as_deref() {
+            Ok("rc") => ReleaseChannel::Rc,
+            _ => ReleaseChannel::Stable,
+        };
         Self::new(
             control_dir,
             PathBuf::from(update_dir),
@@ -136,7 +162,8 @@ impl SelfUpdate {
             env::var("ARBITERN_RELEASE_MANIFEST_URL")
                 .ok()
                 .filter(|url| !url.is_empty())
-                .unwrap_or_else(|| MANIFEST_URL.into()),
+                .unwrap_or_else(|| channel.manifest_url().into()),
+            channel,
         )
     }
 
@@ -145,12 +172,14 @@ impl SelfUpdate {
         update_dir: PathBuf,
         current_version: String,
         manifest_url: String,
+        channel: ReleaseChannel,
     ) -> Option<Self> {
         (!update_dir.as_os_str().is_empty()).then(|| Self {
             current_version,
             control_dir: control_dir.to_owned(),
             update_dir,
             manifest_url,
+            channel,
             latest: RwLock::new(None),
         })
     }
@@ -171,7 +200,7 @@ impl SelfUpdate {
             loop {
                 let result = tokio::select! {
                     () = shutdown.cancelled() => break,
-                    result = fetch_manifest(&client, &self.manifest_url) => result,
+                    result = fetch_manifest(&client, &self.manifest_url, self.channel) => result,
                 };
                 match result {
                     Ok(manifest) => {
@@ -376,7 +405,10 @@ impl SelfUpdate {
     }
 
     fn write_request(&self, target: &str) -> Result<()> {
-        ensure!(version(target).is_some(), "invalid release version");
+        ensure!(
+            self.channel.accepts(target),
+            "invalid release version for channel"
+        );
         write_atomic(&self.request_path(), format!("{target}\n").as_bytes())
     }
 
@@ -496,7 +528,11 @@ async fn has_running_cards(store: &dyn ControlStatePort) -> Result<bool> {
         .any(|card| card.state.hedging.status == HedgingStatus::Running))
 }
 
-async fn fetch_manifest(client: &reqwest::Client, url: &str) -> Result<Manifest> {
+async fn fetch_manifest(
+    client: &reqwest::Client,
+    url: &str,
+    channel: ReleaseChannel,
+) -> Result<Manifest> {
     let manifest = client
         .get(url)
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
@@ -505,12 +541,12 @@ async fn fetch_manifest(client: &reqwest::Client, url: &str) -> Result<Manifest>
         .error_for_status()?
         .json::<Manifest>()
         .await?;
-    manifest.validate()?;
+    manifest.validate(channel)?;
     Ok(manifest)
 }
 
 impl Manifest {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, channel: ReleaseChannel) -> Result<()> {
         ensure!(
             self.image == format!("{IMAGE_REPOSITORY}:v{}", self.release.version),
             "unexpected release image"
@@ -518,8 +554,8 @@ impl Manifest {
         ensure!(self.history.len() <= 5, "invalid release history");
         for release in std::iter::once(&self.release).chain(&self.history) {
             ensure!(
-                version(&release.version).is_some(),
-                "invalid release version"
+                channel.accepts(&release.version),
+                "invalid release version for channel"
             );
             ensure!(
                 (1..=4).contains(&release.changes.len())
@@ -539,19 +575,30 @@ fn current_version() -> String {
     version.strip_prefix('v').unwrap_or(&version).to_owned()
 }
 
-fn version(value: &str) -> Option<[u64; 3]> {
-    let mut parts = value.split('.');
-    let mut result = [0; 3];
-    for component in &mut result {
-        let part = parts.next()?;
-        if !part.bytes().all(|byte| byte.is_ascii_digit())
-            || (part.len() > 1 && part.starts_with('0'))
+fn version(value: &str) -> Option<([u64; 3], bool, u64)> {
+    fn number(value: &str) -> Option<u64> {
+        if !value.bytes().all(|byte| byte.is_ascii_digit())
+            || (value.len() > 1 && value.starts_with('0'))
         {
             return None;
         }
-        *component = part.parse().ok()?;
+        value.parse().ok()
     }
-    parts.next().is_none().then_some(result)
+
+    let (base, is_final, candidate) = match value.split_once("-rc.") {
+        Some((base, candidate)) => (base, false, number(candidate)?),
+        None => (value, true, 0),
+    };
+    let mut parts = base.split('.');
+    let mut result = [0; 3];
+    for component in &mut result {
+        *component = number(parts.next()?)?;
+    }
+    // A final release sorts after all candidates with the same base version.
+    parts
+        .next()
+        .is_none()
+        .then_some((result, is_final, candidate))
 }
 
 fn newer(candidate: &str, current: &str) -> bool {
@@ -605,7 +652,14 @@ mod tests {
         assert!(!newer("1.3.0", "1.3.0"));
         assert!(!newer("1.3.0", "dev"));
         assert!(version("01.3.0").is_none());
-        assert!(version("1.3.0-rc.1").is_none());
+        assert!(newer("1.4.0-rc.2", "1.4.0-rc.1"));
+        assert!(newer("1.4.0-rc.10", "1.4.0-rc.2"));
+        assert!(newer("1.4.0", "1.4.0-rc.10"));
+        assert!(newer("1.4.0-rc.1", "1.3.9"));
+        assert!(!newer("1.4.0-rc.10", "1.4.0"));
+        assert!(!newer("1.4.0-rc.1", "dev"));
+        assert!(version("1.3.0-rc.01").is_none());
+        assert!(version("1.3.0-rc.").is_none());
         assert!(version("1.3").is_none());
     }
 
@@ -618,12 +672,15 @@ mod tests {
             "history": [],
             "notes": "在線更新"
         }))?;
-        assert!(manifest.validate().is_ok());
+        assert!(manifest.validate(ReleaseChannel::Stable).is_ok());
         manifest.release.changes[0].en.clear();
-        assert!(manifest.validate().is_err());
+        assert!(manifest.validate(ReleaseChannel::Stable).is_err());
         manifest.release.changes[0].en = "Update".into();
-        manifest.image = format!("{IMAGE_REPOSITORY}:v1.2.0");
-        assert!(manifest.validate().is_err());
+        manifest.release.version = "1.3.0-rc.1".into();
+        assert!(manifest.validate(ReleaseChannel::Rc).is_err());
+        manifest.image = format!("{IMAGE_REPOSITORY}:v1.3.0-rc.1");
+        assert!(manifest.validate(ReleaseChannel::Rc).is_ok());
+        assert!(manifest.validate(ReleaseChannel::Stable).is_err());
         Ok(())
     }
 
@@ -702,6 +759,7 @@ mod tests {
             update.update_dir.clone(),
             "1.2.0".into(),
             MANIFEST_URL.into(),
+            ReleaseChannel::Stable,
         )
         .context("enabled update")?;
         assert!(update.view().await?.auto_update);
@@ -732,8 +790,14 @@ mod tests {
         let handoff = root.join("update");
         fs::create_dir_all(&control)?;
         fs::create_dir(&handoff)?;
-        let update = SelfUpdate::new(&control, handoff, "1.2.0".into(), MANIFEST_URL.into())
-            .context("enabled update")?;
+        let update = SelfUpdate::new(
+            &control,
+            handoff,
+            "1.2.0".into(),
+            MANIFEST_URL.into(),
+            ReleaseChannel::Stable,
+        )
+        .context("enabled update")?;
         Ok((root, update))
     }
 
@@ -742,10 +806,18 @@ mod tests {
         let (root, update) = update_fixture()?;
         let control = &update.control_dir;
         assert!(
-            SelfUpdate::new(control, PathBuf::new(), "1.2.0".into(), MANIFEST_URL.into()).is_none()
+            SelfUpdate::new(
+                control,
+                PathBuf::new(),
+                "1.2.0".into(),
+                MANIFEST_URL.into(),
+                ReleaseChannel::Stable
+            )
+            .is_none()
         );
         assert!(!update.pending());
         assert!(update.write_request("1.3.0/invalid").is_err());
+        assert!(update.write_request("1.3.0-rc.1").is_err());
         update.write_request("1.3.0")?;
         assert!(update.pending());
         assert_eq!(fs::read_to_string(update.request_path())?, "1.3.0\n");

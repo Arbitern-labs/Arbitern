@@ -19,11 +19,18 @@ jobs:
         run: |
           version="$(node -p "require('./web/control-ui/package.json').version")"
           test "v${version}" = "${GITHUB_REF_NAME}"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-      - name: Validate changelog
-        env:
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: python3 scripts/release/validate-changelog.py --version "$RELEASE_VERSION"
+          python3 scripts/release/validate-changelog.py --version "$version"
+          case "$version" in
+            *-rc.*) channel=rc; manifest=latest-rc.json; image_alias=rc ;;
+            *) channel=stable; manifest=latest.json; image_alias=latest ;;
+          esac
+          python3 scripts/release/generate-latest.py "$version" release/changelog.json "$manifest"
+          {
+            echo "version=$version"
+            echo "channel=$channel"
+            echo "manifest=$manifest"
+            echo "image_alias=$image_alias"
+          } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -40,7 +47,7 @@ jobs:
           push: true
           tags: |
             ${{ steps.image.outputs.name }}:${{ github.ref_name }}
-            ${{ steps.image.outputs.name }}:latest
+            ${{ steps.image.outputs.name }}:${{ steps.version.outputs.image_alias }}
           build-args: |
             ARBITERN_VERSION=${{ steps.version.outputs.version }}
           labels: |
@@ -51,11 +58,32 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_CHANNEL: ${{ steps.version.outputs.channel }}
+          RELEASE_MANIFEST: ${{ steps.version.outputs.manifest }}
         run: |
-          python3 scripts/release/generate-latest.py \
-            "$RELEASE_VERSION" release/changelog.json latest.json
-          gh release create "${GITHUB_REF_NAME}" \
+          flags=()
+          if [[ "$RELEASE_CHANNEL" == rc ]]; then
+            if [[ "$(gh release view "$GITHUB_REF_NAME" --json isPrerelease,isDraft \
+                --jq '.isPrerelease and (.isDraft | not)' 2>/dev/null)" == true ]]; then
+              exit 0
+            fi
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" \
             deploy/install.sh deploy/docker-compose.yml deploy/arbitern-update \
-            deploy/arbitern-update.path deploy/arbitern-update.service latest.json \
-            --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+            deploy/arbitern-update.path deploy/arbitern-update.service "$RELEASE_MANIFEST" \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag "${flags[@]}"
+      - name: Publish the RC channel download
+        if: steps.version.outputs.channel == 'rc'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view rc-channel >/dev/null 2>&1; then
+            gh release upload rc-channel deploy/install.sh --clobber
+            gh release upload rc-channel latest-rc.json --clobber
+          else
+            gh release create rc-channel deploy/install.sh latest-rc.json \
+              --target "$(git rev-parse HEAD)" --title "Release candidate channel" \
+              --notes "Current release candidate installer and update manifest." \
+              --prerelease --latest=false
+          fi
