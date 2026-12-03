@@ -1,5 +1,5 @@
-//! 解析 Gate 行情 REST/WS JSON，并把价格、数量、成交量、持仓量和资金费字段编码成 `MarketFrame`。
-//! REST 只输出非盘口字段，Stock 双边价格由 WS 输出；输入 Gate 原始文本、instrument 和接收时间，输出精确十进制的领域 tick 或协议错误。
+//! 解析 Gate Spot/Futures 行情 REST JSON，并把价格、数量、成交量、持仓量和资金费字段编码成 `MarketFrame`。
+//! 只输出非盘口字段；输入 Gate 原始文本、instrument 和接收时间，输出精确十进制的领域 tick 或协议错误。
 //! 本模块不建立网络连接、不管理订阅/重连，也不负责元数据和账户协议。
 
 use adapter_polling::{PollingError, frames, premium_index, seconds_to_nanoseconds};
@@ -181,44 +181,6 @@ fn parse_spot_item(
     )?)
 }
 
-pub(crate) fn parse_stock_orderbooks_ws(
-    text: &str,
-    received: i64,
-) -> Result<Option<(String, Vec<MarketFrame>)>, GateProtocolError> {
-    let root: Value = serde_json::from_str(text)?;
-    if root["channel"] != "stock.orderbooks" || root["event"] != "update" {
-        return Ok(None);
-    }
-    let item = &root["result"];
-    let instrument = item["symbol"]
-        .as_str()
-        .ok_or(GateProtocolError::MissingField("symbol"))?;
-    let Some(bid) = item["bids"].as_array().and_then(|levels| levels.first()) else {
-        return Ok(None);
-    };
-    let Some(ask) = item["asks"].as_array().and_then(|levels| levels.first()) else {
-        return Ok(None);
-    };
-    let timestamp = integer(&root, "time")
-        .ok()
-        .map(seconds_to_nanoseconds)
-        .transpose()?
-        .unwrap_or(received);
-    let output = frames(
-        Venue::Gate,
-        MarketType::Stock,
-        instrument,
-        None,
-        timestamp,
-        received,
-        &[
-            (TickType::BidPrice, decimal_value("bids", bid)?),
-            (TickType::AskPrice, decimal_value("asks", ask)?),
-        ],
-    )?;
-    Ok(Some((instrument.to_owned(), output)))
-}
-
 pub(crate) fn decimal_value(
     field: &'static str,
     value: &Value,
@@ -241,7 +203,7 @@ fn decimal(item: &Value, field: &'static str) -> Result<Decimal, GateProtocolErr
     }
     Err(GateProtocolError::MissingField(field))
 }
-fn integer(item: &Value, field: &'static str) -> Result<i64, GateProtocolError> {
+pub(crate) fn integer(item: &Value, field: &'static str) -> Result<i64, GateProtocolError> {
     item[field]
         .as_i64()
         .or_else(|| item[field].as_str().and_then(|v| v.parse().ok()))
@@ -314,19 +276,6 @@ mod tests {
             .find(|value| value.kind == TickType::BaseOpenInterest)
             .unwrap();
         assert_eq!(base_open_interest.value(), Decimal::new(663_406_408, 4));
-    }
-
-    #[test]
-    fn parses_gate_stock_websocket_prices_in_one_frame() {
-        let (_, frames) = parse_stock_orderbooks_ws(
-            r#"{"time":1786783728,"channel":"stock.orderbooks","event":"update","result":{"symbol":"NASDAQ_AAPL","bids":["231.24"],"asks":["231.25"]}}"#,
-            1_786_783_729_000_000_000,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].values()[0].kind, TickType::BidPrice);
-        assert_eq!(frames[0].values()[1].kind, TickType::AskPrice);
     }
 
     #[test]

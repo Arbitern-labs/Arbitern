@@ -1,5 +1,9 @@
 # Aster Adapter
 
+## 公共行情
+
+Futures 的公共 `<symbol>@markPrice` 與盘口共用訂閱與有界行情隊列，每 3 秒發布同幀的 `FundingRateNext` 和 `SettleTimeNext`。轉換與時間來源見 [公共行情契約](public-market-pollers.md#訂閱行情)。[Aster Mark Price Stream](https://asterdex.github.io/aster-api-website/futures-v3/websocket-market-streams/#mark-price-stream)
+
 ## 下單
 
 Aster Spot 和 Futures 都使用各自的簽名 v3 REST `/api/v3/order` 與 `/fapi/v3/order`。兩條產品

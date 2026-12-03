@@ -2,7 +2,7 @@
 //! 输入所选订阅、市场帧发送队列、生命周期报告器和取消令牌，持续输出股票 orderbook 帧。
 //! 本模块不做目录获取、账户认证或通用轮询；行情字段解析委托给行情功能的 `shared::protocol`。
 
-use crate::market_data::shared::protocol::parse_stock_orderbooks_ws;
+use super::protocol::parse_stock_orderbooks_ws;
 use adapter_polling::{LifecycleReporter, SourceError, unix_timestamp_ns};
 use arb_domain::{MarketFrame, MarketType, Subscription, Venue};
 use arb_ports::AdapterState;

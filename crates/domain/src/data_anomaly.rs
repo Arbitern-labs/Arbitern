@@ -8,7 +8,8 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 
 const DAY_NS: i64 = 86_400_000_000_000;
-const FUNDING_LIMIT: Decimal = Decimal::from_parts(5, 0, 0, false, 2);
+/// Maximum absolute normalized funding rate accepted by market validation.
+pub const FUNDING_LIMIT: Decimal = Decimal::from_parts(5, 0, 0, false, 2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]

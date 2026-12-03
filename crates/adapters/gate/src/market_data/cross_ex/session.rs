@@ -1,8 +1,11 @@
 //! 运行 Gate `CrossEx` 公共行情的 watched 与 scanned 两条 WebSocket 会话。
 //! 输入产品订阅和路由器提供的扫描 symbol 集，负责批量订阅、心跳、重连并向队列输出统一行情帧。
-//! 本模块不决定上游路由、不获取目录或元数据；身份映射由 `router`、字段解析由公共协议模块负责。
+//! 本模块解析公共 `ticker` 与 `funding_rate` 推送；上游路由、目录和元数据由其他模块负责。
 
-use adapter_polling::{LifecycleReporter, PollingError, SourceError, frames, unix_timestamp_ns};
+use adapter_polling::{
+    LifecycleReporter, PollingError, SourceError, frames, milliseconds_to_nanoseconds,
+    unix_timestamp_ns,
+};
 use arb_domain::{MarketFrame, MarketType, Subscription, TickType, Venue};
 use arb_ports::AdapterState;
 use futures_util::{Sink, SinkExt, StreamExt};
@@ -312,15 +315,23 @@ where
         unix_timestamp_ns().map_err(|error| CrossExStreamError::Protocol(error.to_string()))?;
     match parse_public_message(&text, market_type, mode, received) {
         Ok(Some((instrument, frames))) if accepted.contains(&instrument) => {
+            // Funding can arrive before the ticker and only the ticker confirms the BBO subscription.
+            let observed_bbo = mode == ConnectionMode::Watch
+                && frames.first().is_some_and(|frame| {
+                    frame
+                        .values()
+                        .iter()
+                        .any(|value| value.kind == TickType::BidPrice)
+                });
             for frame in frames {
                 market_tx
                     .send(frame)
                     .await
                     .map_err(|_| CrossExStreamError::MarketQueueClosed)?;
             }
-            if mode == ConnectionMode::Watch {
+            if observed_bbo {
                 lifecycle.observed_instrument(&instrument);
-            } else {
+            } else if mode == ConnectionMode::Scan {
                 lifecycle.connected();
             }
         }
@@ -352,7 +363,9 @@ fn parse_public_message(
     let instrument = text_field(item, "s")?;
     let timestamp = item["ts"]
         .as_i64()
-        .and_then(|value| value.checked_mul(1_000_000))
+        .or_else(|| root["time_ms"].as_i64())
+        .map(milliseconds_to_nanoseconds)
+        .transpose()?
         .unwrap_or(received);
     let mut values = Vec::new();
     match root["channel"].as_str() {
@@ -377,12 +390,17 @@ fn parse_public_message(
                 push_optional(&mut values, item, "q", TickType::QuoteVolume)?;
             }
         }
-        Some("funding_rate")
-            if mode == ConnectionMode::Scan && market_type == MarketType::Futures =>
-        {
+        Some("funding_rate") if market_type == MarketType::Futures => {
             push_optional(&mut values, item, "r", TickType::FundingRateNext)?;
             if let Some(value) = optional_decimal(item, "T")? {
-                values.push((TickType::SettleTimeNext, value));
+                let millis = i64::try_from(value)
+                    .ok()
+                    .filter(|millis| Decimal::from(*millis) == value)
+                    .ok_or_else(|| CrossExStreamError::InvalidNumber("T", value.to_string()))?;
+                values.push((
+                    TickType::SettleTimeNext,
+                    Decimal::from(milliseconds_to_nanoseconds(millis)?),
+                ));
             }
         }
         _ => return Ok(None),
@@ -573,23 +591,31 @@ mod tests {
     }
 
     #[test]
-    fn accepts_numeric_cross_ex_values_without_dropping_ticks() {
-        let (_, frames) = parse_public_message(
-            r#"{"channel":"funding_rate","event":"update","result":{"s":"DERIBIT_FUTURE_BTC_USDT","ts":1,"r":0.0001,"T":1786809600000}}"#,
-            MarketType::Futures,
-            ConnectionMode::Scan,
-            2_000_000,
-        )
-        .unwrap()
-        .unwrap();
-        let kinds = frames
-            .iter()
-            .flat_map(MarketFrame::values)
-            .map(|value| value.kind)
-            .collect::<HashSet<_>>();
-        assert_eq!(
-            kinds,
-            HashSet::from([TickType::FundingRateNext, TickType::SettleTimeNext])
-        );
+    fn captured_funding_update_is_accepted_on_watch_and_scan() {
+        let text = r#"{"time":1796295302,"channel":"funding_rate","event":"update","result":{"s":"BYBIT_FUTURE_S_USDT","r":"0.00005","T":1796299200000},"time_ms":1796295302483}"#;
+        let received = 1_796_295_303_000_000_000;
+        for mode in [ConnectionMode::Watch, ConnectionMode::Scan] {
+            let (instrument, frames) =
+                parse_public_message(text, MarketType::Futures, mode, received)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(instrument, "BYBIT_FUTURE_S_USDT");
+            assert_eq!(frames.len(), 1);
+            let frame = &frames[0];
+            assert_eq!(frame.time_ns, 1_796_295_302_483_000_000);
+            assert_eq!(frame.values()[0].kind, TickType::FundingRateNext);
+            assert_eq!(frame.values()[0].value(), Decimal::new(5, 5));
+            assert_eq!(frame.values()[1].kind, TickType::SettleTimeNext);
+            assert_eq!(
+                frame.values()[1].value(),
+                Decimal::from(1_796_299_200_000_000_000_i64)
+            );
+            assert!(arb_domain::data_anomaly::validate_market_frame(frame, received).is_ok());
+            assert!(
+                parse_public_message(text, MarketType::Spot, mode, received)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 }

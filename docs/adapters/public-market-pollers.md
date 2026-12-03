@@ -1,6 +1,6 @@
 # 多 Venue 公共行情輪詢契約
 
-本文記錄 `adapter-polling` 以及 Bybit、Bitget、Gate、Gate CrossEx、Hyperliquid、Aster、Kraken、OKX Spot/Cross Margin、Binance Stock 的生產數據契約。每個 Venue/MarketType 都是獨立 `MarketDataAdapter`：擁有一個 desired-subscription watch、一條容量 8192 的 `mpsc<MarketFrame[192B]>` 和一個專屬 Consumer。desired 只表達靜態配置、顯式監控與 active Hedging 明確擁有的 instrument；BBO 僅由公共 WS 提供四字段幀，REST ticker 只輸出非 BBO 字段，純盤口 REST 請求已刪除，量、OI、週期/上下限等輔助字段爲 30 秒，不存在賬戶產品全目錄行情慢車道。逐 instrument 的輪詢最多 16 路併發；Binance Spot/Cross Margin 改用小批量多 symbol 請求。成功週期從本輪開始時間計算，避免把 HTTP 耗時額外疊加到一秒 cadence；失敗按約 1/2/4/8/16/30 秒退避並帶不突破上限的隨機抖動。Gate CrossEx、Gate Stock 與 Binance Stock 還從同一個 watch 啓動公共 WS Producer；Aster Futures/Spot 使用 `depth20@100ms` WS 和 v3 exchangeInfo 元數據刷新。按需生成的 `InstrumentMetadata` 寫共享 MarketStore。
+本文記錄 `adapter-polling` 以及 Bybit、Bitget、Gate、Gate CrossEx、Hyperliquid、Aster、Kraken、OKX Spot/Cross Margin、Binance Stock 的生產數據契約。每個 Venue/MarketType 都是獨立 `MarketDataAdapter`：擁有一個 desired-subscription watch、一條容量 8192 的 `mpsc<MarketFrame[192B]>` 和一個專屬 Consumer。desired 只表達靜態配置、顯式監控與 active Hedging 明確擁有的 instrument；BBO 僅由公共 WS 提供四字段幀，REST ticker 只輸出非 BBO 字段，純盤口 REST 請求已刪除，量、OI、週期/上下限等輔助字段爲 30 秒，不存在賬戶產品全目錄行情慢車道。逐 instrument 的輪詢最多 16 路併發；Binance Spot/Cross Margin 改用小批量多 symbol 請求。成功週期從本輪開始時間計算，避免把 HTTP 耗時額外疊加到一秒 cadence；失敗按約 1/2/4/8/16/30 秒退避並帶不突破上限的隨機抖動。Gate CrossEx、Gate Stock 與 Binance Stock 還從同一個 watch 啓動公共 WS Producer；Aster Futures/Spot 使用 `depth20@100ms` WS 和 v3 exchangeInfo 元數據刷新，Futures 同一會話另訂閱 `markPrice`。按需生成的 `InstrumentMetadata` 寫共享 MarketStore。
 
 ## 字段與來源
 
@@ -45,12 +45,12 @@
 | Bitget Spot | [`books1` UTA v3 公共 WS](https://www.bitget.com/docs/uta/websocket/public/Order-Book-Channel) + Spot `market/tickers` | WS `data[0].b[0]`/`data[0].a[0]`、`data[0].ts`、可選 `data[0].seq`；REST last、base/quote volume | — | `books1` 每幀按 snapshot 解析 |
 | Gate Futures | [`futures.book_ticker` 公共 WS](https://www.gate.com/docs/developers/futures/ws/en/) + Futures `tickers`/`contracts/{contract}` | WS `b/B/a/A`、`t`、`u`；REST last、mark、index、base/quote volume、合約 OI、funding limit/interval/next time | WS B/A 與 REST 合約數量均按 `quanto_multiplier` 從合約張數換成 base；`quote OI=base OI×mark`；premium 與對稱 lower；lot step 按 arbitern 使用 `quanto_multiplier × (enable_decimal ? 0.1 : 1)` | WS 訂閱結算域固定爲 USDT |
 | Gate Spot | [`spot.book_ticker` 公共 WS](https://www.gate.com/docs/developers/apiv4/ws/en/) + Spot `tickers` | WS `b/B/a/A`、`t`、`u`；REST last、base/quote volume | — | — |
-| Gate Stock | 公共 WS `stock.orderbooks` | bid/ask 價格 | — | last、bid/ask 數量；因此不能形成交易所需的完整 BBO |
-| Gate CrossEx Futures | 公共 WS `ticker` + 可路由上游的非 BBO 幀 | last、bid/ask 價量及可路由的 volume/funding schedule | premium | funding upper/lower；BBO 無公共 REST 快照兜底 |
+| Gate Stock | 公共 WS `stock.orderbooks` | bid/ask 價格 | 外層 `time` 毫秒 × 10⁶ 得到來源納秒 | last、bid/ask 數量；因此不能形成交易所需的完整 BBO |
+| Gate CrossEx Futures | 公共 WS `ticker`、`funding_rate` + 可路由上游的非 BBO 幀 | last、bid/ask 價量、volume；watch 與 scan 均發布 `r` 原生有符號小數費率和 `T` 下次結算時間 | premium；`T` 毫秒 × 10⁶ 得到納秒，來源時間優先取 `result.ts`，其次外層 `time_ms`，兩者均為毫秒 | funding upper/lower；BBO 無公共 REST 快照兜底 |
 | Gate CrossEx Spot | 公共 WS `ticker` + 可路由上游的非 BBO 幀 | last、bid/ask 價量及可路由的 volume | — | BBO 無公共 REST 快照兜底 |
 | Hyperliquid Futures | Info `metaAndAssetCtxs` + WS `l2Book`；`recentTrades` 只用於一次性 REST 補價，不持續輸出 last | bid/ask 價量、mark、oracle、premium、base/quote volume、base OI、funding | `l2Book.levels[0][0/1]` 的 `px/sz` 原子映射 BidPrice/BidSize/AskPrice/AskSize；元數據按當前 mid/mark 同時應用產品小數上限和五位有效數字規則，輸出當前可執行價格步長；缺少 premium 時由 mark/oracle 派生；`quote OI=base OI×mark`；官方小時規則推導下一個整點；官方固定上限映射 `upper=0.04`、`lower=-0.04` | — |
 | Hyperliquid Spot | Info `spotMetaAndAssetCtxs` + WS `l2Book`；`recentTrades` 只用於一次性 REST 補價，不持續輸出 last | bid/ask 價量、base/quote volume | `l2Book.levels[0][0/1]` 的 `px/sz` 原子映射 BidPrice/BidSize/AskPrice/AskSize；Spot universe 稀疏時按 context 的 `coin` 關聯，不能按數組下標對齊；元數據按當前 mid/mark 輸出滿足小數上限和五位有效數字規則的價格步長 | — |
-| Aster Futures / Spot | WS `depth20@100ms` | bid/ask 價量；以四字段原子幀輸出 | — | — |
+| Aster Futures / Spot | WS `depth20@100ms`；Futures 另訂閱 `markPrice` | bid/ask 價量四字段同幀；Futures 發布 `r` 原生有符號小數費率與 `T` 下次結算時間 | 資金費幀以 `E` 為來源時間，`E` 與 `T` 毫秒 × 10⁶ 得到納秒 | — |
 | Kraken Futures | [`ticker` v1 公共 WS](https://docs.kraken.com/exchange/api-reference/futures-websocket/ticker) + Futures `derivatives/api/v3/tickers` | WS 完整 ticker 中的 `bid`/`bid_size`/`ask`/`ask_size`、`time`；REST last、mark、index、base/quote volume、base OI、funding | PF_ 線性合約的 WS size 已按現有 REST 邊界作爲 base 數量；premium；`quote OI=base OI×mark`；funding interval 按官方小時費率語義爲 1h | 公共 ticker 更新由 Kraken 約每 1 秒節流；funding upper/lower、離散 next funding time |
 | Kraken Spot | [`ticker` v2 公共 WS](https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/ticker) (`event_trigger=bbo`) + Spot `0/public/Ticker`/`AssetPairs` | WS v2 symbol 使用 AssetPairs `wsname` 歸一化（`XBT/USD→BTC/USD`、`XDG/USD→DOGE/USD`），字段 `bid`/`bid_qty`/`ask`/`ask_qty`、RFC3339 `timestamp`；REST 仍按原生 instrument | `quote volume=base volume×24h VWAP` | WS symbol 歸一化，內部 instrument/PairId 保留 `XBTUSD`/`XDGUSD`；tokenized 後綴 x/X 大小寫保留 |
 
@@ -80,7 +80,7 @@ Kraken Spot 別名緩存只在短鎖內讀寫；5 分鐘後的按需刷新由獨
 
 ## 認證與失敗語義
 
-本節涉及的 BBO 快照和公共 WS 均不需要認證。Gate CrossEx BBO 使用官方公共 `ticker` WS；當前公共行情運行時不調用簽名的 `crossex/market/tickers`，非 BBO 慢字段來自可路由的上游公開行情。
+本節涉及的 BBO 快照和公共 WS 均不需要認證。Gate CrossEx BBO 使用官方公共 `ticker` WS；當前公共行情運行時不調用簽名的 `crossex/market/tickers`，非 BBO 慢字段可來自可路由的上游公開行情，Futures 的公共 `funding_rate` WS 也直接提供費率與下次結算時間。
 
 新增十條 BBO WS 與 REST poller 共讀同一個 desired watch、使用同一容量 8192 的有界 `MarketFrame` 隊列；REST 不再輸出 BBO，也不覆蓋低流量、稀疏或停滯 WS；剩餘 ticker/輔助檔沿用其原節拍。Gate Spot 只保留 30 秒 ticker，Gate Stock 不再輪詢盤口；Hyperliquid 的結算週期/下次結算時間隨 30 秒 context 更新。共享 `adapter_polling::public_ws` 會話的連接、發送、訂閱準備和等待均可取消，訂閱準備最長 10 秒，心跳間隔 10 秒，空閒 45 秒判定，重連退避 1–30 秒；重連使用最新 desired，只有首個有效 frame 入隊後才報告 `Subscribed`。這些參數描述實現邊界，不代表每個頻道都保證固定毫秒推送或絕不發生過期。
 

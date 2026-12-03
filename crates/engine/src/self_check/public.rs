@@ -8,7 +8,7 @@ use crate::{MarketSnapshot, TickStore, runtime_support::unix_timestamp_ns};
 use arb_domain::{
     InstrumentMetadata, MarketChannel, MarketStats, MarketType, PairCatalogEntry, Subscription,
     TickType, Venue,
-    data_anomaly::{DataParseError, validate_instrument},
+    data_anomaly::{DataParseError, FUNDING_LIMIT, validate_instrument},
     market_pair_id,
     self_check::Category,
 };
@@ -614,21 +614,27 @@ fn fresh_funding_rate(value: crate::LatestTickValue, now_ns: i64) -> Result<Deci
 }
 
 fn funding_units(realtime: Option<Decimal>, history: Decimal) -> Outcome {
-    let Some(realtime) = realtime.filter(|value| !value.is_zero() && !history.is_zero()) else {
-        return Outcome::Skip("Funding values are zero or unavailable");
-    };
-    let smaller = realtime.abs().min(history.abs());
-    let larger = realtime.abs().max(history.abs());
-    // Overflow here means the threshold exceeds any representable rate.
-    if smaller
-        .checked_mul(Decimal::TEN)
-        .is_some_and(|threshold| larger > threshold)
-    {
+    const COMPARISON_FLOOR: Decimal = Decimal::from_parts(1, 0, 0, false, 7);
+    const SCALE_RATIO: Decimal = Decimal::from_parts(1_000, 0, 0, false, 0);
+
+    let history = history.abs();
+    let realtime = realtime.map(|rate| rate.abs());
+    let outside_bound =
+        history > FUNDING_LIMIT || realtime.is_some_and(|rate| rate > FUNDING_LIMIT);
+    let different_scale = !outside_bound
+        && realtime.is_some_and(|rate| {
+            let smaller = rate.min(history);
+            let larger = rate.max(history);
+            smaller > COMPARISON_FLOOR && larger >= smaller * SCALE_RATIO
+        });
+    if outside_bound || different_scale {
         Outcome::Fail {
             kind: "unit",
             field: Some("funding_rate".into()),
-            message: "Realtime and historical funding units differ",
+            message: "Funding rate exceeds the plausibility bound or differs by at least 1000×",
         }
+    } else if realtime.is_none_or(|rate| rate.is_zero()) || history.is_zero() {
+        Outcome::Skip("Funding values are zero or unavailable")
     } else {
         Outcome::Pass
     }
@@ -791,23 +797,46 @@ mod tests {
     }
 
     #[test]
-    fn funding_unit_comparison_is_inclusive_and_uses_magnitude() {
-        let realtime = Some(Decimal::new(-1, 4));
+    fn funding_units_checks_scale_above_the_floor() {
+        for (live, history) in [
+            (Decimal::new(-1, 4), Decimal::new(1, 2)),
+            (Decimal::new(1, 3), Decimal::new(1, 8)),
+            (Decimal::new(1, 4), Decimal::new(1, 7)),
+            (Decimal::new(-999, 6), Decimal::new(1, 6)),
+        ] {
+            assert!(matches!(funding_units(Some(live), history), Outcome::Pass));
+        }
+        for (live, history) in [
+            (Decimal::new(-1, 3), Decimal::new(1, 6)),
+            (Decimal::new(5, 7), Decimal::new(4, 2)),
+        ] {
+            assert!(matches!(
+                funding_units(Some(live), history),
+                Outcome::Fail { kind: "unit", .. }
+            ));
+        }
         assert!(matches!(
-            funding_units(realtime, Decimal::new(1, 3)),
-            Outcome::Pass
-        ));
-        assert!(matches!(
-            funding_units(realtime, Decimal::new(1, 5)),
-            Outcome::Pass
-        ));
-        assert!(matches!(
-            funding_units(realtime, Decimal::new(1, 2)),
-            Outcome::Fail { kind: "unit", .. }
-        ));
-        assert!(matches!(
-            funding_units(realtime, Decimal::ZERO),
+            funding_units(Some(Decimal::new(1, 4)), Decimal::ZERO),
             Outcome::Skip(_)
+        ));
+    }
+
+    #[test]
+    fn funding_units_checks_plausibility_even_without_a_comparable_rate() {
+        let outside_bound = Decimal::new(-51, 3);
+        for (live, history) in [
+            (Some(outside_bound), Decimal::ZERO),
+            (None, outside_bound),
+            (Some(outside_bound), outside_bound),
+        ] {
+            assert!(matches!(
+                funding_units(live, history),
+                Outcome::Fail { kind: "unit", .. }
+            ));
+        }
+        assert!(matches!(
+            funding_units(Some(FUNDING_LIMIT), -FUNDING_LIMIT),
+            Outcome::Pass
         ));
     }
 }
