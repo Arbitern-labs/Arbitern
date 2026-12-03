@@ -2,7 +2,7 @@
 
 ## 當前狀態
 
-當前生產程序連接公開市場數據，並會爲本地已保存賬戶啓動私有賬戶數據面與賬戶綁定的執行能力。一個邏輯賬戶保存一份 Venue 憑據集合、禁用狀態、多個啓用產品市場，以及上一次成功發現的可用產品、賬戶模式、資金權限狀態和驗證時間；全部八個 Venue 都嘗試驗證交易所身份、賬戶模式和實際交易權限；按 2026-10-12 用戶確認的規則，驗證失敗仍以 `unverified` 加密保存，不啓動私有同步或執行，也不僞造交易所 UID。普通啓動和賬戶設置更新只讀取這份持久化能力快照；新增賬戶、未驗證記錄啓動重試、舊記錄遷移或用戶顯式刷新才訪問權限端點，刷新失敗不會清空上一次有效結果。能夠從官方 Key 信息觀察到提現或資金 Transfer 寫權限時，後臺保存該狀態並由前端持續提示，但不阻止保存、同步或交易；Gate 仍拒絕當前運行時無法完整約束的交易對白名單。發現成功與失敗的憑據均進入本地 AES-256-GCM 加密庫，失敗原因只通過脫敏診斷展示。保存後的運行時纔爲各啓用產品分別取得快照並啓動私有流；某個產品暫時不可用會記錄爲該產品運行狀態，不回滾或刪除已經發現並加密保存的邏輯賬戶。只有首次快照成功且仍爲 `running` 的精確賬戶產品才註冊 prepare/place/query/cancel/history 能力，停止時同步註銷。Kraken 因官方 Spot/Futures 憑據彼此獨立，在同一密文中保存兩組 Key/Secret；其他 Venue 繼續保存其協議要求的一組憑據。實時及補拉的 Order/Fill/Funding、派生 Episode、通知配置與訪問令牌摘要寫入同一受保護控制目錄的 SQLite。控制 API 與 PWA 仍是同一個 Docker 鏡像/進程：Cloudflare Access 在上游負責默認身份與准入，應用 HTTP 層不再保存本地用戶名、密碼或初始化 Token；TOTP 可選，綁定後才增加短期 Session 和寫請求 CSRF。這些狀態不進入交易 Engine、Domain 或逐 Tick 熱路徑。默認僅綁定 loopback，Docker 通過顯式認證開關允許容器監聽 `0.0.0.0`。資金劃轉仍未接入。
+當前生產程序連接公開市場數據，並會爲本地已保存賬戶啓動私有賬戶數據面與賬戶綁定的執行能力。一個邏輯賬戶保存一份 Venue 憑據集合、禁用狀態、多個啓用產品市場，以及上一次成功發現的可用產品、賬戶模式、資金權限狀態和驗證時間；全部八個 Venue 都嘗試驗證交易所身份、賬戶模式和實際交易權限；按 2026-10-12 用戶確認的規則，驗證失敗仍以 `unverified` 加密保存，不啓動私有同步或執行，也不僞造交易所 UID。普通啓動和賬戶設置更新只讀取這份持久化能力快照；新增賬戶、未驗證記錄啓動重試、舊記錄遷移或用戶顯式刷新才訪問權限端點，刷新失敗不會清空上一次有效結果。能夠從官方 Key 信息觀察到提現或資金 Transfer 寫權限時，後臺保存該狀態並由前端持續提示，但不阻止保存、同步或交易；Gate 仍拒絕當前運行時無法完整約束的交易對白名單。發現成功與失敗的憑據均進入本地 AES-256-GCM 加密庫，失敗原因只通過脫敏診斷展示。保存後的運行時纔爲各啓用產品分別取得快照並啓動私有流；某個產品暫時不可用會記錄爲該產品運行狀態，不回滾或刪除已經發現並加密保存的邏輯賬戶。只有首次快照成功且仍爲 `running` 的精確賬戶產品才註冊 prepare/place/query/cancel/history 能力，停止時同步註銷。Kraken 因官方 Spot/Futures 憑據彼此獨立，在同一密文中保存兩組 Key/Secret；其他 Venue 繼續保存其協議要求的一組憑據。實時及補拉的 Order/Fill/Funding、派生 Episode、通知配置與訪問令牌摘要寫入同一受保護控制目錄的 SQLite。控制 API 與 PWA 由同一進程提供。控制台支援上游身分准入與獨立 TOTP 兩種模式，認證狀態不進入交易 Engine、Domain 或逐 Tick 熱路徑。資金劃轉仍未接入。
 
 WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Cargo 清單](/Cargo.toml)。全局 Rust lint 禁止 unsafe code。
 
@@ -17,7 +17,7 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 - 各 Venue 的 `src/execution/<market>/`：對外實現已按精確賬戶產品裝配的 prepare/place/query/cancel/history 協議；`src/shared` 只保存同 Venue 可複用且不跨產品共享運行時實例的認證、協議與傳輸輔助。憑據對象的 `Debug` 會脫敏 secret/private key，不提供默認環境變量加載器。
 - 各 Venue 的 `src/account/<market>/`：實現已由賬戶運行時裝配的私有 REST 快照和 WS 賬戶流；登錄、訂閱和續期錯誤只返回脫敏類別，不記錄認證幀、完整私有消息、ListenKey/token 或賬戶載荷。
 - [Playground](/apps/playground)：可發起外部 HTTP 請求，必須與生產數據路徑隔離。
-- [控制 API](/crates/adapters/control-api/src/lib.rs)：固定使用端口 `8787`，默認綁定 `127.0.0.1:8787`；Docker 顯式設置 `ARBITERN_AUTH_REQUIRED=true` 後才允許非 loopback 綁定。未綁定 TOTP 時業務 API 直接信任已經完成的上游 Access 准入；綁定後除 health、綁定和登錄入口外統一校驗 HttpOnly 會話 Cookie 與寫請求 CSRF token。一般控制請求體上限爲 32 KiB。插件上傳及面板轉發分別使用 10 MiB 與 60 KiB 上限；賬戶驗證只返回產品、交易所錯誤碼、最多 240 個無控制字符的錯誤消息和固定權限摘要，不返回 header、簽名、請求 URL 或完整私有響應。
+- [控制 API](/crates/adapters/control-api/src/lib.rs)：固定使用端口 `8787`，默認綁定 `127.0.0.1:8787`。控制台的非 loopback 監聽、會話、CSRF 與首次綁定規則見下方。一般控制請求體上限爲 32 KiB。插件上傳及面板轉發分別使用 10 MiB 與 60 KiB 上限；賬戶驗證只返回產品、交易所錯誤碼、最多 240 個無控制字符的錯誤消息和固定權限摘要，不返回 header、簽名、請求 URL 或完整私有響應。
 - [賬戶憑據與能力庫](/apps/arb-engine/src/account_store.rs)：schema v3 分離交易所 `exchange_account_id` 與全局唯一用戶 `alias`，持久化上一次成功發現的產品能力和賬戶模式，並以邏輯記錄 ID、Venue 和交易所 UID 作爲 AES-256-GCM AAD；Kraken 密文包含 Spot/Futures 兩組 Key/Secret，Aster 只保存 EVM 私鑰。v1/v2 記錄原子升級後標記爲待身份重發現，早期缺少身份標誌的 v3 記錄按待重發現兼容讀取並原子補寫，Gate CrossEx 同憑據舊記錄併入 Gate 邏輯賬戶；遷移後與已有 arbitern `(exchange account ID, Venue)` 主鍵碰撞的舊記錄不會啓動重複賬戶運行時。Unix 目錄/文件權限分別爲 `0700`/`0600`，臨時文件落盤後原子替換。
 - [賬戶運行時](/apps/arb-engine/src/account_runtime.rs)：向 API 暴露逐市場階段、計數、成功時間與狀態說明；已知錯誤映射爲固定診斷，其他 Adapter 錯誤去控制字符並截斷到 180 字符。Adapter 錯誤類型不得包含 header、簽名、憑據或完整私有載荷，祕密只保留在服務端 Adapter 實例。
 - [SQLite 賬本](/crates/adapters/sqlite/src/lib.rs)：由事實/控制/Operator 狀態 Port 注入，默認路徑爲控制目錄下 `ledger.sqlite3`；會話和訪問令牌只存 SHA-256 摘要，插件敏感設定則保存在 `plugins.settings_json`，其中通知渠道可含 webhook URL 或目的地憑據，因此數據庫、WAL、SHM 與備份必須作爲同一高敏感數據集保護。
@@ -27,7 +27,7 @@ WebSocket 客戶端使用 rustls 與 Web PKI 根證書，依賴配置見 [根 Ca
 
 控制台透過 `/api/v1/tokens` 管理令牌。簽發請求包含 `alias` 及至少一項 `scopes`，支援 `read:catalog`、`read:markets`、`read:events`、`read:cards` 和 `cmd:cards`。卡片讀取與事件可見性由 `grants.cardIds` 授權，品種事件由 `grants.symbolKeys` 授權。卡片命令另需 `cmd:cards` 和 `grants.commandCardIds`。新權限預設沒有任何卡片授權。列表與簽發回傳的元資料包含權限和非空授權清單，明文只在簽發回應中顯示一次。修改權限需另行簽發並撤銷舊令牌。見 [Core v1 卡片狀態與命令](./core-api-v1.md#卡片狀態與命令)。
 
-`/api/v1` 拒絕 Bearer，包含 TOTP 尚未綁定或應用認證關閉時。控制台沿用既有上游准入，以及 TOTP 綁定後的 Cookie 和寫請求 CSRF。`/api/core/v1` 的只讀 REST 和行情 WebSocket 使用獨立的 Bearer 鑑權。缺少、無效或已撤銷的令牌回傳 401，缺少所需 scope 回傳 403。兩個 scope 的品種授權集合均為當前公開目錄。行情流以令牌 ID 限制連線及品種，撤銷後即取消已有流。見 [Core v1 行情 WebSocket](./core-api-v1.md#行情-websocket)。
+`/api/v1` 一律拒絕 Bearer，並依控制台認證模式校驗會話及寫請求 CSRF。`/api/core/v1` 的只讀 REST 和行情 WebSocket 使用獨立的 Bearer 鑑權。缺少、無效或已撤銷的令牌回傳 401，缺少所需 scope 回傳 403。兩個 scope 的品種授權集合均為當前公開目錄。行情流以令牌 ID 限制連線及品種，撤銷後即取消已有流。見 [Core v1 行情 WebSocket](./core-api-v1.md#行情-websocket)。
 
 受管插件使用 Core 簽發的短期實例令牌，僅可連接專用 loopback Core v1 入口。令牌只在進程內保存摘要，退出、停用或重新配置時撤銷。公開 Core v1 使用操作者簽發的持久令牌。見[插件運行時](plugin-runtime.md#實例與-sdk)。
 
@@ -49,8 +49,15 @@ SQLite 的 `access_tokens` 建表定義直接增加必要的 `scopes_json` 欄�
 - 下單憑據應與行情只讀憑據、不同 Venue 和測試/生產環境隔離；只授予所需產品的交易權限，建議關閉提現，並在服務支持時限制來源 IP。系統檢測到資金操作權限時只告警，不把它當作交易門禁。
 - Hyperliquid 必須使用專用 API wallet/private key，不復用保管資金的主錢包；私鑰不得進入 panic、錯誤鏈、結構化日誌或測試 fixture。
 - 控制賬戶庫默認位於 `$XDG_DATA_HOME/arbitern/control` 或運行用戶的 `.local/share/arbitern/control`。生產環境應通過 `ARBITERN_CONTROL_MASTER_KEY` 注入獨立保存的 32 字節 Base64 主密鑰；未配置時程序會生成同目錄 `master.key`，這隻能防止賬戶文件單獨泄露，不能抵禦整個目錄同時被複制。
-- PWA 首次進入時提供可跳過的 TOTP 建議，設置頁允許後續綁定或移除；TOTP Secret 使用 `ARBITERN_AUTH_MASTER_KEY` 加密，綁定後的 session/CSRF 只保存摘要。舊 schema v1 會保留已綁定的加密 TOTP、作廢所有舊會話，並刪除用戶名、密碼摘要、初始化 Token 與 `setup-token.txt`。
-- 默認只允許 loopback 監聽。只有 `ARBITERN_AUTH_REQUIRED=true` 時才接受非 loopback 的 `ARBITERN_CONTROL_HOST`；該開關允許應用內可選 TOTP，但不驗證 Cloudflare 身份。未綁定 TOTP 時應用不會再提供一層身份校驗，因此生產部署必須讓 origin 僅能經 Cloudflare Tunnel 到達，並在 Tunnel 中啓用 Access Token 校驗；否則必須在其他可信反向代理中校驗 `Cf-Access-Jwt-Assertion`。參見 Cloudflare 的 [Access JWT 校驗說明](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/) 與 [Protect with Access 配置](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/#access)。
+- 兩種模式共用加密 TOTP 密鑰與 12 小時會話。使用 `ARBITERN_AUTH_MASTER_KEY` 或控制目錄的 `auth.key` 加密，`auth.json` 只保存 Session 與 CSRF 摘要。舊 schema v1 仍會保留已綁定的加密 TOTP、作廢舊會話並移除舊帳密與初始化 Token。
+
+### 控制台認證模式
+
+- `ARBITERN_AUTH_MODE=cloudflare` 是默認設定。Cloudflare Access 負責身分准入，`ARBITERN_AUTH_REQUIRED=true` 允許非 loopback 監聽並開啓可選 TOTP。首次綁定可以跳過，綁定後要求 HttpOnly 會話 Cookie 及寫請求 CSRF，操作者可在設定移除 TOTP。生產 origin 應只允許經可信 Tunnel 或反向代理到達，並在該邊界校驗 Access JWT。應用依賴該校驗結果。
+- `ARBITERN_AUTH_MODE=standalone` 允許非 loopback 監聽並強制 TOTP。健康檢查、認證引導及靜態資源公開。所有其他控制 API（包括 WebSocket、插件面板 RPC 及語言設定）需要有效的 HttpOnly 會話 Cookie，寫請求仍需 `X-CSRF-Token`。Core v1 與插件 loopback 監聽器各自校驗 Bearer。
+- 尚未綁定時，控制目錄會存放 mode `0600` 的 `setup-code.txt`。初始化碼是 40 位隨機值，格式為 `XXXX-XXXX`。取得並確認 TOTP 綁定都需要此碼。成功綁定後初始化碼作廢並刪除，程序日誌不記錄其內容。啓動時缺少 `auth.json` 會生成新碼。獨立模式的設定頁只顯示綁定狀態，API 拒絕移除 TOTP。
+- 獨立模式以實際 TCP 對端 IP 計算失敗次數，成功驗證會清除該 IP 的連續失敗。同一 IP 連續失敗 5 次鎖定 60 秒，之後每次失敗使鎖定時間翻倍，最多 1 小時。全局 10 分鐘內失敗 30 次會暫停驗證 5 分鐘。初始化碼和 TOTP 共用限制，受限請求返回 HTTP 429。各 TOTP 時間步只接受一次，綁定後登入需等驗證器顯示新碼。限制與防重放狀態在重啓時重置。
+- 獨立模式可直接使用 HTTP。初始化碼、TOTP 與瀏覽器會話在 HTTP 上沒有傳輸加密，跨不可信網路應經 TLS 反向代理訪問。交易所 API Key 應停用提現權限並配置 IP 白名單。
 - `arbitern_` 訪問令牌資源仍只在簽發響應中顯示明文，SQLite 只保存 SHA-256 摘要；它不構成 PWA 的瀏覽器會話。
 
 ## 常用檢查
@@ -85,7 +92,7 @@ cargo audit
 - 依賴版本有 [Cargo.lock](/Cargo.lock)，但沒有記錄審計頻率和責任人。
 - 連接端點寫在源碼中，未來若直接替換爲私有代理地址，可能意外提交內部 URL。
 - 控制檯會輸出完整公共行情和協議錯誤；已裝配簽名支線只輸出脫敏 endpoint 錯誤。下單 Adapter 當前不主動記錄私有響應，但未來裝配時仍需集中日誌過濾與審計策略。
-- Docker 默認只通過宿主機 `127.0.0.1:8888`（容器內 8787）提供 origin HTTP；Cloudflare Access/Tunnel 終止瀏覽器側 HTTPS 並校驗訪問身份。應用默認不再追加驗證，只有綁定 TOTP 後才校驗 HttpOnly Session 和 CSRF。不能把 origin 端口直接暴露到公網，否則會繞過唯一必需的 Cloudflare 身份准入。
+- 默認 Cloudflare 模式的 Docker 配置通過宿主機 `127.0.0.1:8888`（容器內 8787）提供 origin HTTP；Cloudflare Access/Tunnel 終止瀏覽器側 HTTPS 並校驗訪問身份。應用默認不再追加驗證，只有綁定 TOTP 後才校驗 HttpOnly Session 和 CSRF。不能把 origin 端口直接暴露到公網，否則會繞過唯一必需的 Cloudflare 身份准入。
 - arbitern 20 個產品級賬戶/執行/history 運行時已有確定性協議、裝配和恢復測試，但尚無覆蓋所有交易所的持續真實賬戶集成測試與統一跨產品限頻協調；脫敏 fixture 與單元簽名向量不能替代測試網和故障注入驗證。Coin-M/inverse 當前沒有生產 Adapter。
 - [Playground](/apps/playground) 能獨立發起網絡請求，當前沒有出站域名策略。
 

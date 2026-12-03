@@ -21,7 +21,7 @@
 
 ## 目標與當前邊界
 
-[控制檯](/web/control-ui) 已按“交易 / 監控 / 利潤 / 交易所 / 事件 / 設置 / 日誌”七個全寬 Tab 實現，設置使用頁面內分組與詳情，後臺基礎控件使用 Ant Design 緊湊主題，倉位/訂單與成交事實/Episode/診斷長表使用 AG Grid，服務端歷史的兩腿價格及策略方向價差使用 shadcn Chart / Recharts 週期末值折線，普通事實統計使用 ECharts；底層繼續保持 arbitern 的 Opportunity/Hedging 業務語義。`arb-engine` 固定在端口 `8787` 提供同源靜態 PWA、health/bootstrap/WebSocket、動態機會與賬戶/資源 API；Vite 開發/預覽 PWA 固定監聽 `127.0.0.1:5173` 並代理到 `127.0.0.1:8787`，端口占用時不自動換號。控制服務位於 Cloudflare Access 後方：Access 是默認身份邊界，應用 HTTP 層不再保存本地用戶名、密碼或初始化 Token；TOTP 可以跳過，只有綁定後纔要求短期 Session 和寫請求 CSRF。這些狀態不進入交易 Engine 或逐 Tick 熱路徑。默認僅允許 loopback，Docker 在顯式開啓認證功能時允許容器監聽非 loopback 地址。
+[控制檯](/web/control-ui) 已按“交易 / 監控 / 利潤 / 交易所 / 事件 / 設置 / 日誌”七個全寬 Tab 實現，設置使用頁面內分組與詳情，後臺基礎控件使用 Ant Design 緊湊主題，倉位/訂單與成交事實/Episode/診斷長表使用 AG Grid，服務端歷史的兩腿價格及策略方向價差使用 shadcn Chart / Recharts 週期末值折線，普通事實統計使用 ECharts；底層繼續保持 arbitern 的 Opportunity/Hedging 業務語義。`arb-engine` 固定在端口 `8787` 提供同源靜態 PWA、health/bootstrap/WebSocket、動態機會與賬戶/資源 API；Vite 開發/預覽 PWA 固定監聽 `127.0.0.1:5173` 並代理到 `127.0.0.1:8787`，端口占用時不自動換號。控制台可使用 Cloudflare Access 與可選 TOTP，或以獨立模式強制 TOTP。認證狀態不進入交易 Engine 或逐 Tick 熱路徑。
 
 當前寫操作包括保存並啓動純監控 PairStrategyWorker、新增/更新/刪除 arbitern Formula Strategy/Metric/Threshold/Hedging 資源和邏輯賬戶、管理插件與訪問令牌資源。運行期監控定義和 tombstone 寫入控制狀態並在重啓時恢復；監控只計算毛價差，不生成目標。舊 `kind=strategy`、entry/exit threshold、target quantity 與 slippage 字段僅作爲兼容輸入讀取並立即 tombstone，不進入生產交易路徑。HedgingRuntime 只由兩腿行情 `Watch` 喚醒，讀取進程內快照並取得精確組合鎖；每條已批准的腿獨立經過本產品的 pre-trade/prepare，允許一條腿沒有可執行計劃，不再使用雙腿 `Ready` 總門禁。獨立 `RepairCoordinator` 每 333ms 掃描未決訂單和顯式只減倉工作：只按原 client ID 查詢原單，或執行明確的 reduce-only 命令，不爲普通/FR/SR 倉位差創建自動補倉。一個邏輯賬戶綁定一個 Venue、一份憑據和多個啓用產品市場；新增賬戶先按各 Venue 的規則發現交易所身份、賬戶模式與產品能力；成功時探測錢包權益、加密保存並啓動各產品 Supervisor，失敗時仍加密保存爲未驗證記錄並返回脫敏診斷。產品只讀快照屬於保存後的運行時健康，不再是賬戶落盤硬門禁。API 不返回已保存的交易所 API Secret、通知密鑰或令牌摘要。
 
@@ -32,7 +32,7 @@ PairStrategyState ─┐
 AdapterStatus ─────┼─→ ControlProjection ─→ GET /api/v1/bootstrap ─→ React PWA
                                       └→ WS  /api/v1/stream ───→ 增量更新
 
-PWA（生產）→ Cloudflare Access → 同源 `/api/v1/*` → 可選 TOTP（綁定後啓用 Session/CSRF）→ 控制面
+PWA → Cloudflare Access 與可選 TOTP，或獨立 TOTP → 同源 `/api/v1/*` → 控制面
 控制服務 ─────────────→ 默認 loopback；Docker 顯式啓用認證功能後可監聽容器地址
 
 React 賬戶表單 ─→ POST /accounts ─→ Venue 賬戶發現 Adapter
@@ -95,10 +95,10 @@ Adapter 路由）分組：通過現有分頁 `/catalog` API 讀取每條路由�
 
 ## 訪問邊界
 
-- 控制服務默認使用 `127.0.0.1:8787`；非 loopback 地址只有在 `ARBITERN_AUTH_REQUIRED=true` 時允許，Docker Compose 已爲容器配置該模式。
-- PWA 提供可跳過的首次 TOTP 建議、設置頁綁定/移除入口與啓用後的動態碼驗證頁面；會話使用 HttpOnly Cookie，寫請求使用獨立 CSRF token。未綁定時不創建應用會話；控制目錄只保存已綁定後的 session/CSRF 摘要與加密 TOTP Secret，不保存本地用戶名、密碼或初始化 Token。
-- `arbitern_` 訪問令牌保留爲可簽發、列表、改名和撤銷的自動化憑據資源；明文只在簽發響應中顯示一次，SQLite 只保存 SHA-256 摘要。它不恢復 PWA 的配對或瀏覽器會話門禁。
-- 應用不自行校驗 `Cf-Access-Jwt-Assertion`；生產 origin 必須只允許 Cloudflare Tunnel 到達，並啓用 Tunnel 的 Access Token 校驗。不能直接公開 origin HTTP 端口，否則會繞過 Cloudflare 身份准入。
+- 控制服務默認使用 `127.0.0.1:8787`。`ARBITERN_AUTH_MODE=cloudflare`（默認）沿用上游 Access 身分准入，`ARBITERN_AUTH_REQUIRED=true` 允許非 loopback 監聽並開啓可選 TOTP。綁定後才建立瀏覽器會話並要求寫請求 CSRF。首次引導可跳過，設定頁可綁定或移除 TOTP。Cloudflare 模式的 origin 應透過啓用 Access Token 校驗的 Tunnel 或可信反向代理提供。
+- `ARBITERN_AUTH_MODE=standalone` 允許非 loopback 監聽，且從啓動起要求控制 API 提供有效的會話 Cookie。公開入口只有健康檢查、認證狀態、開始／確認綁定、登入和靜態資源。業務 bootstrap、WebSocket、插件面板 RPC、語言 API 及登出均受保護。寫請求需 `X-CSRF-Token`。首次進入須使用初始化碼綁定 TOTP，再用新的動態碼登入。
+- Core v1 公開 API 及插件 loopback 監聽器沿用各自的 Bearer 鑑權。控制 API 拒絕 Bearer。訪問令牌明文只於簽發時回傳，SQLite 只保存 SHA-256 摘要。
+
 
 ## 第一批必須接入的接口
 
@@ -315,8 +315,9 @@ PWA 卡片、詳情與輪次記錄的主標題取 `hedging.long/short` 對應目
 - Formula Strategy、Metric、Threshold 的新增/更新/刪除公開寫響應全部爲 void；底層生成的資源 ID 和 Strategy 參數清理布爾值不暴露給瀏覽器，PWA 成功後重新讀取列表。內置 Strategy 的名稱、說明、表達式、參數數量/標籤/維度由服務端和 UI 同時鎖定，僅參數 min/max/step/default 數值可調；啓動遷移會恢復結構並保留這些數值。
 - 插件套件管理、授權和面板 API 見[工作臺介面](plugin-runtime.md#工作臺介面)。
 - `/api/v1/tokens` 提供列表/簽發，`PUT` 改名、`DELETE` 撤銷；明文只在簽發響應出現一次。
-- 界面語言：`GET /api/v1/ui-preferences` 公開返回 `{"language": "zh-TW" | "en" | null}`，`null` 表示全新部署尚未選擇，PWA 會先顯示語言選擇頁。`PUT /api/v1/ui-preferences` 接收 `{"language": ...}` 並寫入控制數據目錄的 `ui-preferences.json`；尚未選擇前允許在 TOTP 登錄前寫入，選定後修改需要正常會話與 CSRF。語言隻影響 PWA 文案，後端錯誤、日誌和交易所返回文本仍爲原文。
-- 控制 API 的 `GET /api/v1/setup/status` 返回 `totp_enabled` 與部署開關；未綁定時業務 API 直接沿用 Cloudflare Access 身份。`POST /api/v1/setup` 生成 TOTP 綁定信息，`POST /api/v1/setup/confirm` 校驗首次動態碼並建立會話；綁定後 `POST /api/v1/auth/login` 只接收 `totp_code`，`GET /api/v1/auth/session` 與 `POST /api/v1/auth/logout` 管理短期瀏覽器會話。`DELETE /api/v1/auth/totp` 需要已驗證會話和 CSRF，移除 TOTP 後恢復爲僅使用 Zero Trust。首次引導可跳過，設置頁可後續綁定或移除。
+- 界面語言由 `GET /api/v1/ui-preferences` 讀取，`PUT /api/v1/ui-preferences` 保存設定。Cloudflare 模式公開讀取及首次寫入。獨立模式的讀寫都需要會話，登入前界面沿用瀏覽器的語言快取，默認爲中文。
+- `GET /api/v1/setup/status` 返回 `totp_enabled`、`auth_required` 與 `standalone`。`POST /api/v1/setup` 返回 `secret` 和 `otpauth_uri`，獨立模式需提交 `{"setup_code": "XXXX-XXXX"}`。`POST /api/v1/setup/confirm` 接收 `code`（六位 TOTP），獨立模式也需提交同一 `setup_code`。確認成功返回 `totp_enabled: true`，Cloudflare 模式同時建立瀏覽器會話；獨立模式需另行登入。
+- `POST /api/v1/auth/login` 接收 `{"totp_code": "..."}` 並建立短期會話。`GET /api/v1/auth/session` 驗證會話，`POST /api/v1/auth/logout` 撤銷會話並清除 Cookie。`DELETE /api/v1/auth/totp` 需要會話和 CSRF，獨立模式返回 `403 totp_required`。初始化碼錯誤返回 `401 invalid_setup_code`，獨立模式驗證受限時返回 `429 too_many_attempts`。
 - 當前通用事實賬本 `/records` 仍沒有條件分頁。`markets.json` 已按 1 秒 last-known-good 語義熱重載，控制 API 的註冊市場讀取同一份當前快照；`strategy.json` 仍只在啓動時讀取。統計頁只彙總明確已加載的數據。真實交易只由運行中的 Hedging 倉位收斂閉環觸發，不提供繞過策略/賬戶風險邊界的“立即開倉”或直接透傳交易所訂單 HTTP 端點。
 
 ### 9. 運行日誌

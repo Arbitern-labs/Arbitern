@@ -219,7 +219,7 @@ use auth_api::*;
 #[cfg(not(test))]
 use auth_api::{
     auth_required, auth_session, confirm_setup, control_ui_directory, disable_totp, login, logout,
-    require_auth, setup, setup_status,
+    require_auth, setup, setup_status, standalone_auth,
 };
 
 #[path = "control_api_episodes.rs"]
@@ -511,7 +511,10 @@ pub async fn start_control_api(
         subscriptions,
         ..
     } = dependencies;
-    let auth = Arc::new(AuthService::load(&control_directory)?);
+    let auth = Arc::new(AuthService::load_for_mode(
+        &control_directory,
+        standalone_auth()?,
+    )?);
     let auth_required = auth_required();
     let ui_preferences = Arc::new(UiPreferences::load(
         &control_directory,

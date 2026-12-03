@@ -1,7 +1,7 @@
-//! 控制面可选 TOTP、会话与监听配置。这里负责第二道验证边界和相关 HTTP 协议，不处理业务资源。
+//! 控制面认证模式、会话中间件与 TOTP HTTP 协议。
 //!
-//! Cloudflare Access 必须在请求到达本服务前完成身份准入；未绑定 TOTP 时请求直接沿用该
-//! 身份边界，绑定后才要求应用会话与写请求 CSRF。业务 Handler、投影和账户生命周期不属于本模块。
+//! 默认模式沿用上游 Access 身份准入及可选 TOTP。独立模式在首次绑定前封闭业务接口，
+//! 绑定后统一校验会话与写请求 CSRF。Core Bearer API 使用独立路由。
 
 use super::{
     AUTH_REQUIRED_ENV, ApiError, AuthFailure, AuthenticatedSession, CONTROL_HOST_ENV, CONTROL_PORT,
@@ -11,6 +11,7 @@ use super::{
 };
 
 use arb_ports::AuthPort;
+use axum::{Extension, extract::ConnectInfo};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -30,6 +31,9 @@ impl From<&ControlApiState> for ControlAuthState {
     }
 }
 
+const AUTH_MODE_ENV: &str = "ARBITERN_AUTH_MODE";
+type Peer = Extension<ConnectInfo<SocketAddr>>;
+
 const SESSION_COOKIE: &str = "arbitern_session";
 const CSRF_COOKIE: &str = "arbitern_csrf";
 
@@ -43,12 +47,20 @@ pub(super) struct LoginRequest {
 #[serde(deny_unknown_fields)]
 pub(super) struct TotpConfirmRequest {
     code: String,
+    setup_code: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SetupRequest {
+    setup_code: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub(super) struct SetupStatusResponse {
     totp_enabled: bool,
     auth_required: bool,
+    standalone: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -78,16 +90,19 @@ pub(super) async fn require_auth(
     {
         return auth_failure_response(AuthFailure::InvalidSession);
     }
-    // 登录页本身也要按所选语言渲染，因此界面语言读取与认证引导路由同样公开；
-    // 写入只在全新部署尚未选择语言时公开，之后修改仍需要会话。
+    let standalone = state.auth.standalone();
+    // 代理模式延续登录前的语言引导。独立模式保护语言 API，登录前由浏览器回退。
     let public = is_public_auth_path(path)
-        || (path == "/api/v1/ui-preferences"
-            && (request.method() == axum::http::Method::GET
-                || !state.ui_preferences.chosen().await));
-    let session_required = totp_session_required(
-        state.auth_required,
-        state.auth_required && state.auth.totp_enabled().await,
-    );
+        || (!standalone
+            && (path == "/api/v1/auth/logout"
+                || (path == "/api/v1/ui-preferences"
+                    && (request.method() == axum::http::Method::GET
+                        || !state.ui_preferences.chosen().await))));
+    let session_required = standalone
+        || totp_session_required(
+            state.auth_required,
+            state.auth_required && state.auth.totp_enabled().await,
+        );
     if !session_required {
         if state.auth_required && path.starts_with("/api/") && !public {
             let mut request = request;
@@ -98,7 +113,7 @@ pub(super) async fn require_auth(
         }
         return next.run(request).await;
     }
-    if !path.starts_with("/api/") || public {
+    if public {
         return next.run(request).await;
     }
     let Some(session_token) = cookie_value(request.headers(), SESSION_COOKIE) else {
@@ -133,7 +148,6 @@ fn is_public_auth_path(path: &str) -> bool {
             | "/api/v1/setup"
             | "/api/v1/setup/confirm"
             | "/api/v1/auth/login"
-            | "/api/v1/auth/logout"
             | "/api/v1/health"
             | "/healthz"
     )
@@ -144,16 +158,24 @@ pub(super) async fn setup_status(
 ) -> Json<SetupStatusResponse> {
     Json(SetupStatusResponse {
         totp_enabled: state.auth.totp_enabled().await,
-        auth_required: state.auth_required,
+        auth_required: state.auth_required || state.auth.standalone(),
+        standalone: state.auth.standalone(),
     })
 }
 
 pub(super) async fn setup(
     State(state): State<ControlApiState>,
+    peer: Option<Peer>,
+    payload: Result<Json<SetupRequest>, JsonRejection>,
 ) -> Result<Json<TotpEnrollmentResponse>, ApiError> {
+    let setup_code = if state.auth.standalone() {
+        control_json(payload, "TOTP 初始化")?.0.setup_code
+    } else {
+        None
+    };
     let (secret, otpauth_uri) = state
         .auth
-        .begin_totp_setup()
+        .begin_totp_enrollment(setup_code.as_deref(), peer_ip(peer))
         .await
         .map_err(map_auth_failure)?;
     Ok(Json(TotpEnrollmentResponse {
@@ -164,25 +186,30 @@ pub(super) async fn setup(
 
 pub(super) async fn confirm_setup(
     State(state): State<ControlApiState>,
+    peer: Option<Peer>,
     payload: Result<Json<TotpConfirmRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(request) = control_json(payload, "TOTP 绑定")?;
     let session = state
         .auth
-        .confirm_totp_setup(&request.code)
+        .confirm_totp_enrollment(&request.code, request.setup_code.as_deref(), peer_ip(peer))
         .await
         .map_err(map_auth_failure)?;
-    Ok(auth_session_response(&session))
+    Ok(session.as_ref().map_or_else(
+        || Json(AuthSessionResponse { totp_enabled: true }).into_response(),
+        auth_session_response,
+    ))
 }
 
 pub(super) async fn login(
     State(state): State<ControlApiState>,
+    peer: Option<Peer>,
     payload: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(request) = control_json(payload, "登录")?;
     let session = state
         .auth
-        .login(&request.totp_code)
+        .login(&request.totp_code, peer_ip(peer))
         .await
         .map_err(map_auth_failure)?;
     Ok(auth_session_response(&session))
@@ -205,15 +232,17 @@ pub(super) async fn logout(
 pub(super) async fn disable_totp(
     State(state): State<ControlApiState>,
 ) -> Result<Response, ApiError> {
-    if !state
-        .auth
-        .disable_totp()
-        .await
-        .map_err(ApiError::internal)?
-    {
+    if !state.auth.disable_totp().await.map_err(map_auth_failure)? {
         return Err(map_auth_failure(AuthFailure::SetupRequired));
     }
     Ok(clear_session_response())
+}
+
+fn peer_ip(peer: Option<Peer>) -> IpAddr {
+    peer.map_or(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        |Extension(ConnectInfo(address))| address.ip().to_canonical(),
+    )
 }
 
 fn clear_session_response() -> Response {
@@ -312,12 +341,39 @@ fn map_auth_failure(error: AuthFailure) -> ApiError {
             "no_pending_totp",
             "没有待确认的 TOTP 绑定。",
         ),
+        AuthFailure::InvalidSetupCode => (
+            StatusCode::UNAUTHORIZED,
+            "invalid_setup_code",
+            "初始化码无效。",
+        ),
+        AuthFailure::TooManyAttempts => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_attempts",
+            "验证尝试过多，请稍后重试。",
+        ),
+        AuthFailure::TotpRequired => (
+            StatusCode::FORBIDDEN,
+            "totp_required",
+            "独立模式必须启用 TOTP。",
+        ),
+        AuthFailure::Storage => {
+            return ApiError::internal(anyhow::anyhow!("auth state storage failed"));
+        }
     };
     ApiError::new(status, code, message)
 }
 
 pub(super) fn control_host() -> Result<IpAddr> {
     parse_control_host(env::var(CONTROL_HOST_ENV).ok().as_deref())
+}
+
+pub(super) fn standalone_auth() -> Result<bool> {
+    match env::var(AUTH_MODE_ENV) {
+        Ok(mode) if mode == "standalone" => Ok(true),
+        Ok(mode) if mode == "cloudflare" => Ok(false),
+        Err(env::VarError::NotPresent) => Ok(false),
+        _ => anyhow::bail!("{AUTH_MODE_ENV} must be cloudflare or standalone"),
+    }
 }
 
 pub(super) fn auth_required() -> bool {
@@ -336,9 +392,10 @@ pub(super) fn parse_control_host(value: Option<&str>) -> Result<IpAddr> {
             .parse::<IpAddr>()
             .with_context(|| format!("{CONTROL_HOST_ENV} must be a valid IP address"))
     })?;
+    let standalone = standalone_auth()?;
     anyhow::ensure!(
-        host.is_loopback() || auth_required(),
-        "{CONTROL_HOST_ENV} must be loopback unless {AUTH_REQUIRED_ENV}=true"
+        host.is_loopback() || standalone || auth_required(),
+        "{CONTROL_HOST_ENV} must be loopback unless {AUTH_MODE_ENV}=standalone or {AUTH_REQUIRED_ENV}=true"
     );
     Ok(host)
 }
