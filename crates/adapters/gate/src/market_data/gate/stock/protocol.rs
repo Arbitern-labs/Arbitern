@@ -1,13 +1,15 @@
-//! 解析 Gate Stock 公共盘口推送为原子价格帧，连接和订阅由会话管理。
+//! 解析 Gate Stock 公共盘口推送为原子 BBO，使用对应品种的参考数据补全数量。
 use crate::market_data::shared::protocol::{GateProtocolError, decimal_value, integer};
-use adapter_polling::{frames, milliseconds_to_nanoseconds};
-use arb_domain::{MarketFrame, MarketType, TickType, Venue};
+use adapter_polling::{SourceError, milliseconds_to_nanoseconds, public_ws::bbo_frame};
+use arb_domain::{MarketFrame, MarketType, Venue};
+use rust_decimal::Decimal;
 use serde_json::Value;
 
 pub(super) fn parse_stock_orderbooks_ws(
     text: &str,
     received: i64,
-) -> Result<Option<(String, Vec<MarketFrame>)>, GateProtocolError> {
+    max_order_volume: impl FnOnce(&str) -> Option<Decimal>,
+) -> Result<Option<(String, MarketFrame)>, SourceError> {
     let root: Value = serde_json::from_str(text)?;
     if root["channel"] != "stock.orderbooks" || root["event"] != "update" {
         return Ok(None);
@@ -16,6 +18,9 @@ pub(super) fn parse_stock_orderbooks_ws(
     let instrument = item["symbol"]
         .as_str()
         .ok_or(GateProtocolError::MissingField("symbol"))?;
+    let Some(size) = max_order_volume(instrument).filter(|size| *size > Decimal::ZERO) else {
+        return Ok(None);
+    };
     let Some(bid) = item["bids"].as_array().and_then(|levels| levels.first()) else {
         return Ok(None);
     };
@@ -27,37 +32,67 @@ pub(super) fn parse_stock_orderbooks_ws(
         .map(milliseconds_to_nanoseconds)
         .transpose()?
         .unwrap_or(received);
-    let output = frames(
+    // User-approved Gate Stock exception: max_order_volume is an order ceiling,
+    // not displayed liquidity. Depth-based limits cannot protect this leg from
+    // partial fills. Those use the normal pending/repair path.
+    let frame = bbo_frame(
         Venue::Gate,
         MarketType::Stock,
         instrument,
         None,
         timestamp,
         received,
-        &[
-            (TickType::BidPrice, decimal_value("bids", bid)?),
-            (TickType::AskPrice, decimal_value("asks", ask)?),
+        [
+            decimal_value("bids", bid)?,
+            size,
+            decimal_value("asks", ask)?,
+            size,
         ],
     )?;
-    Ok(Some((instrument.to_owned(), output)))
+    Ok(Some((instrument.to_owned(), frame)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arb_domain::TickType;
+
+    const BOOK: &str = r#"{"time":1796296377734,"channel":"stock.orderbooks","event":"update","result":{"symbol":"AAPL","bids":["348.35"],"asks":["348.49"]}}"#;
+    const RECEIVED: i64 = 1_796_296_377_900_000_000;
 
     #[test]
-    fn parses_gate_stock_websocket_prices_in_one_frame() {
-        let (instrument, frames) = parse_stock_orderbooks_ws(
-            r#"{"time":1796296377734,"channel":"stock.orderbooks","event":"update","result":{"t":1796296374825,"ut":1796296370193,"symbol":"AAPL","mode":1,"bids":["348.35"],"asks":["348.49"],"exchange":"us"}}"#,
-            1_796_296_377_900_000_000,
-        )
-        .unwrap()
-        .unwrap();
+    fn stock_prices_and_assumed_sizes_share_one_frame() {
+        let size = Decimal::new(162_125, 2);
+        let (instrument, frame) =
+            parse_stock_orderbooks_ws(BOOK, RECEIVED, |symbol| (symbol == "AAPL").then_some(size))
+                .unwrap()
+                .unwrap();
         assert_eq!(instrument, "AAPL");
-        assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].time_ns, 1_796_296_377_734_000_000);
-        assert_eq!(frames[0].values()[0].kind, TickType::BidPrice);
-        assert_eq!(frames[0].values()[1].kind, TickType::AskPrice);
+        assert_eq!(frame.time_ns, 1_796_296_377_734_000_000);
+        assert_eq!(frame.timeliness_ns, 166_000_000);
+        assert_eq!(
+            frame
+                .values()
+                .iter()
+                .map(|value| (value.kind, value.value()))
+                .collect::<Vec<_>>(),
+            [
+                (TickType::BidPrice, Decimal::new(34835, 2)),
+                (TickType::BidSize, size),
+                (TickType::AskPrice, Decimal::new(34849, 2)),
+                (TickType::AskSize, size),
+            ]
+        );
+    }
+
+    #[test]
+    fn stock_prices_without_positive_reference_size_produce_no_frame() {
+        for size in [None, Some(Decimal::ZERO)] {
+            assert!(
+                parse_stock_orderbooks_ws(BOOK, RECEIVED, |_| size)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 }

@@ -14,6 +14,7 @@ import type {
 } from "./api/contracts";
 import { ControlApiError, loadStoreDebugSnapshot } from "./api/control-api";
 import { t } from "./i18n";
+import { displayTickValues } from "./bookDepth";
 
 type StoreTab = "tick" | "market";
 
@@ -159,7 +160,7 @@ function TickMarketRow({ market, changed }: { market: TickMarketDebugView; chang
       <div className="debug-store-table-wrap">
         <TradingGrid
           className="debug-store-table"
-          rows={market.values}
+          rows={displayTickValues(market)}
           columns={TICK_VALUE_COLUMNS}
           emptyLabel={t("该市场暂无 Tick 值")}
           getRowId={({ data }) => data.tick_type}

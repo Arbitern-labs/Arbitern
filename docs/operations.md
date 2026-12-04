@@ -212,8 +212,8 @@ OKX Spot/Cross Margin、Bybit/Bitget/Gate/Kraken Futures/Spot 的公共 BBO 只�
 ### 運行中的策略顯示行情過期或暫無
 
 1. Engine 的交易門禁仍要求兩腿完整 BBO 均在固定 2 秒 TTL 內。啓動等待 WS 首幀；清淡市場或斷流沒有 WS 更新時，不再使用 REST 延長盤口有效期。
-2. 先按腿檢查是否同時存在 BidPrice/BidSize/AskPrice/AskSize；只收到價格而缺數量不能交易。全部受支持產品均依賴公共 WS 的完整四值，REST ticker 中即使含四值也不寫入盤口。
-3. Gate Stock 是已知能力例外：當前公開上游只提供買賣價而沒有買賣量，Adapter 會保持 BBO 不完整並上報能力告警，因此不能作爲正常交易腿。不要填入虛假數量繞過檢查。
+2. 先按腿檢查是否同時存在 BidPrice/BidSize/AskPrice/AskSize；只收到價格而缺數量不能交易。Gate Stock 僅在同一幀價格有效且 metadata 提供正 `max_order_volume` 時由 Adapter 補齊兩側 size；其他產品依賴公共 WS 的完整四值。REST ticker 中即使含四值也不寫入盤口。
+3. Gate Stock 是用戶批准的已知能力例外：公共 WS 同幀只提供買賣價；只有現有 `/stock/symbols/detail` instrument metadata 已緩存正 `max_order_volume`，且同一幀價格有效、freshness 與 plausibility 通過時，Adapter 才將 bid/ask size 都設爲該值並建立/保留訂閱。metadata 缺失、失效、無效或非正時撤銷/不建立訂閱並 fail closed，不能交易。該 size 只是下單容量假設，不代表實際盤口流動性；不可用的真實流動性仍可能導致部分成交，按正常 pending/repair 確認和修復。不要把此 size 當作可成交深度或填入其他虛假數量繞過檢查。
 4. 若支持的路由超過 TTL，檢查該 instrument 的 WS 訂閱確認、消息間隔、重連狀態和隊列背壓。Gate Futures multiplier、Kraken Spot AssetPairs 等訂閱前置元數據仍需 REST 成功。不要通過恢復 REST 盤口覆蓋、延長 TTL 或僞造接收時間掩蓋斷流。
 5. REST `received_at` 應對應響應 body 讀完的時間，不是 HTTP 發起時間。底欄“交易所延遲”是獨立 HTTP 探測耗時，不等於某個幣種的 BBO 年齡；定位時應讀取該腿 TickStore 的四個 BBO 字段與時間，不僅看底欄。
 

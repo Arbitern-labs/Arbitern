@@ -2,9 +2,9 @@
 //! 输入所选订阅、市场帧发送队列、生命周期报告器和取消令牌，持续输出股票 orderbook 帧。
 //! 本模块不做目录获取、账户认证或通用轮询；行情字段解析委托给行情功能的 `shared::protocol`。
 
-use super::protocol::parse_stock_orderbooks_ws;
+use super::{protocol::parse_stock_orderbooks_ws, source::StockOrderVolumes};
 use adapter_polling::{LifecycleReporter, SourceError, unix_timestamp_ns};
-use arb_domain::{MarketFrame, MarketType, Subscription, Venue};
+use arb_domain::{MarketFrame, Subscription};
 use arb_ports::AdapterState;
 use futures_util::{Sink, SinkExt, StreamExt};
 use serde_json::json;
@@ -24,45 +24,13 @@ const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(30);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SUBSCRIPTION_BATCH_SIZE: usize = 100;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum GateStreamProfile {
-    StockOrderbook,
-}
-
-impl GateStreamProfile {
-    const fn url(self) -> &'static str {
-        match self {
-            Self::StockOrderbook => STOCK_WS_URL,
-        }
-    }
-
-    const fn venue(self) -> Venue {
-        match self {
-            Self::StockOrderbook => Venue::Gate,
-        }
-    }
-
-    const fn market_type(self) -> MarketType {
-        match self {
-            Self::StockOrderbook => MarketType::Stock,
-        }
-    }
-
-    const fn channel(self) -> &'static str {
-        match self {
-            Self::StockOrderbook => "stock.orderbooks",
-        }
-    }
-}
-
-pub(crate) async fn run_public_stream(
-    profile: GateStreamProfile,
+pub(super) async fn run_public_stream(
+    order_volumes: &StockOrderVolumes,
     mut desired_rx: watch::Receiver<HashSet<Subscription>>,
     market_tx: mpsc::Sender<MarketFrame>,
     lifecycle: LifecycleReporter,
     shutdown: CancellationToken,
 ) -> Result<(), SourceError> {
-    let mut desired = instruments(&desired_rx.borrow_and_update());
     let mut reconnect_delay = RECONNECT_INITIAL_DELAY;
 
     loop {
@@ -70,14 +38,13 @@ pub(crate) async fn run_public_stream(
             return Ok(());
         }
 
-        let connection = time::timeout(CONNECT_TIMEOUT, connect_async(profile.url())).await;
+        let connection = time::timeout(CONNECT_TIMEOUT, connect_async(STOCK_WS_URL)).await;
         let result = match connection {
             Ok(Ok((socket, _))) => {
                 reconnect_delay = RECONNECT_INITIAL_DELAY;
                 run_session(
-                    profile,
+                    order_volumes,
                     socket,
-                    &mut desired,
                     &mut desired_rx,
                     &market_tx,
                     &lifecycle,
@@ -101,24 +68,14 @@ pub(crate) async fn run_public_stream(
                 error.to_string(),
             );
             tracing::warn!(
-                venue = profile.venue().as_str(),
-                market_type = profile.market_type().as_str(),
+                venue = "gate",
+                market_type = "stock",
                 %error,
                 "Gate public websocket session ended"
             );
-            let sleep = time::sleep(delay);
-            tokio::pin!(sleep);
-            loop {
-                tokio::select! {
-                    () = shutdown.cancelled() => return Ok(()),
-                    () = &mut sleep => break,
-                    changed = desired_rx.changed() => {
-                        if changed.is_err() {
-                            return Ok(());
-                        }
-                        desired = instruments(&desired_rx.borrow_and_update());
-                    }
-                }
+            tokio::select! {
+                () = shutdown.cancelled() => return Ok(()),
+                () = time::sleep(delay) => {}
             }
             reconnect_delay = reconnect_delay.saturating_mul(2).min(RECONNECT_MAX_DELAY);
         }
@@ -126,11 +83,10 @@ pub(crate) async fn run_public_stream(
 }
 
 async fn run_session(
-    profile: GateStreamProfile,
+    order_volumes: &StockOrderVolumes,
     socket: tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
-    desired: &mut HashSet<String>,
     desired_rx: &mut watch::Receiver<HashSet<Subscription>>,
     market_tx: &mpsc::Sender<MarketFrame>,
     lifecycle: &LifecycleReporter,
@@ -138,7 +94,8 @@ async fn run_session(
 ) -> Result<(), GateStreamError> {
     let (mut writer, mut reader) = socket.split();
     lifecycle.connected();
-    send_operation(&mut writer, profile, "subscribe", desired).await?;
+    let mut requested = HashSet::new();
+    sync_subscriptions(&mut writer, &mut requested, desired_rx, order_volumes).await?;
     let mut heartbeat = time::interval(HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
 
@@ -152,12 +109,10 @@ async fn run_session(
                 if changed.is_err() {
                     return Ok(());
                 }
-                let next = instruments(&desired_rx.borrow_and_update());
-                let removed = desired.difference(&next).cloned().collect::<HashSet<_>>();
-                let added = next.difference(desired).cloned().collect::<HashSet<_>>();
-                send_operation(&mut writer, profile, "unsubscribe", &removed).await?;
-                send_operation(&mut writer, profile, "subscribe", &added).await?;
-                *desired = next;
+                sync_subscriptions(&mut writer, &mut requested, desired_rx, order_volumes).await?;
+            }
+            () = order_volumes.availability_changed.notified() => {
+                sync_subscriptions(&mut writer, &mut requested, desired_rx, order_volumes).await?;
             }
             _ = heartbeat.tick() => {
                 writer.send(Message::Text(r#"{"channel":"stock.ping"}"#.into())).await?;
@@ -168,12 +123,12 @@ async fn run_session(
                 };
                 match message? {
                     Message::Text(text) => {
-                        process_text(&text, desired, market_tx, lifecycle).await?;
+                        process_text(&text, &requested, order_volumes, market_tx, lifecycle).await?;
                     }
                     Message::Binary(bytes) => {
                         let text = std::str::from_utf8(&bytes)
                             .map_err(|error| GateStreamError::Protocol(error.to_string()))?;
-                        process_text(text, desired, market_tx, lifecycle).await?;
+                        process_text(text, &requested, order_volumes, market_tx, lifecycle).await?;
                     }
                     Message::Ping(payload) => writer.send(Message::Pong(payload)).await?,
                     Message::Close(frame) => {
@@ -188,43 +143,59 @@ async fn run_session(
     }
 }
 
+// Wait for reference data before subscribing, so an initial quote can be used even
+// on quiet symbols that only send a snapshot after subscribe.
+async fn sync_subscriptions<S>(
+    writer: &mut S,
+    requested: &mut HashSet<String>,
+    desired_rx: &mut watch::Receiver<HashSet<Subscription>>,
+    order_volumes: &StockOrderVolumes,
+) -> Result<(), GateStreamError>
+where
+    S: Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let next = order_volumes.available(&desired_rx.borrow_and_update());
+    let removed = requested.difference(&next).cloned().collect();
+    let added = next.difference(requested).cloned().collect();
+    send_operation(writer, "unsubscribe", &removed).await?;
+    send_operation(writer, "subscribe", &added).await?;
+    *requested = next;
+    Ok(())
+}
+
 async fn process_text(
     text: &str,
-    desired: &HashSet<String>,
+    requested: &HashSet<String>,
+    order_volumes: &StockOrderVolumes,
     market_tx: &mpsc::Sender<MarketFrame>,
     lifecycle: &LifecycleReporter,
 ) -> Result<(), GateStreamError> {
     let received =
         unix_timestamp_ns().map_err(|error| GateStreamError::Protocol(error.to_string()))?;
-    let item = parse_stock_orderbooks_ws(text, received).map_err(report_protocol(lifecycle))?;
-    if let Some((instrument, frames)) = item
-        && desired.contains(&instrument)
-    {
-        for frame in frames {
-            market_tx
-                .send(frame)
-                .await
-                .map_err(|_| GateStreamError::MarketQueueClosed)?;
-        }
+    let item = parse_stock_orderbooks_ws(text, received, |instrument| {
+        requested
+            .contains(instrument)
+            .then(|| order_volumes.get(instrument))
+            .flatten()
+    })
+    .map_err(|error| {
+        lifecycle.report(AdapterState::ProtocolError(format!(
+            "Gate websocket: {error}"
+        )));
+        GateStreamError::Protocol(error.to_string())
+    })?;
+    if let Some((instrument, frame)) = item {
+        market_tx
+            .send(frame)
+            .await
+            .map_err(|_| GateStreamError::MarketQueueClosed)?;
         lifecycle.observed_instrument(&instrument);
     }
     Ok(())
 }
 
-fn report_protocol(
-    lifecycle: &LifecycleReporter,
-) -> impl FnOnce(crate::market_data::shared::protocol::GateProtocolError) -> GateStreamError + '_ {
-    move |error| {
-        lifecycle.report(AdapterState::ProtocolError(format!(
-            "Gate websocket: {error}"
-        )));
-        GateStreamError::Protocol(error.to_string())
-    }
-}
-
 async fn send_operation<S>(
     writer: &mut S,
-    profile: GateStreamProfile,
     event: &str,
     instruments: &HashSet<String>,
 ) -> Result<(), GateStreamError>
@@ -243,7 +214,7 @@ where
         let payload = json!(batch);
         let message = json!({
             "time": seconds,
-            "channel": profile.channel(),
+            "channel": "stock.orderbooks",
             "event": event,
             "payload": payload,
         });
@@ -252,13 +223,6 @@ where
             .await?;
     }
     Ok(())
-}
-
-fn instruments(subscriptions: &HashSet<Subscription>) -> HashSet<String> {
-    subscriptions
-        .iter()
-        .map(|subscription| subscription.instrument.clone())
-        .collect()
 }
 
 #[derive(Debug, Error)]

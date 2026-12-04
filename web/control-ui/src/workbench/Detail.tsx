@@ -10,6 +10,7 @@ import { FUTURES_RATIO_POSITION_STRATEGY_ID, TRADING_MODES, futuresRatioSetting,
 import { ratioToRegressionPercent } from "../futuresRatio";
 import { bpsText, countdownText, executedHint, executedText, fundingDiff, moneyText, qtyText, signedText, stopLossText, symbolOf, type CardView, type LegView } from "./cardModel";
 import { isOneClickOpen, oneClickSaved } from "./oneClick";
+import { assumedDepthLabel, hasAssumedDepth } from "../bookDepth";
 import { nullableTotal } from "../profit-display";
 import { useCardErrors, type CardError } from "./errorLog";
 import { ChartTools, SpreadChart, type ChartRange } from "./SpreadChart";
@@ -327,6 +328,11 @@ export function DetailSide({ record, view, draft, busy, onClose, onEdit, onToggl
   );
 }
 
+function watchDepthLabel(leg: OpportunityView["a_leg"], showColumnLabel = false): string {
+  if (hasAssumedDepth(leg.venue, leg.market_type)) return assumedDepthLabel();
+  return showColumnLabel ? t("一档量 {0}", [leg.size]) : leg.size;
+}
+
 /** 只看行情的报价：毛价差（或比值）与两腿盘口价；与 DetailStats 一样两处渲染、由 CSS 选一份显示。 */
 function WatchStats({ watch, view, where }: { watch: OpportunityView; view: CardView; where: "center" | "side" }) {
   return (
@@ -335,8 +341,8 @@ function WatchStats({ watch, view, where }: { watch: OpportunityView; view: Card
         {view.ratio
           ? <div className="q"><span className="k">{t("比值")}</span><span className={`v ${view.stale ? "mute" : ""}`}>{view.ratioText?.open}</span><span className="s">{view.ratioBase ? t("相对回归比例 {0}", [view.ratioBase]) : t("不同标的按比值开平")}</span></div>
           : <div className="q"><span className="k">{t("价差")}</span><span className={`v ${view.stale ? "mute" : ""}`}>{bpsText(view.midBps)}</span><span className="s">{t("A 买 / B 卖 · 毛价差")}</span></div>}
-        <div className="q"><span className="k">{t("A 盘口价")}</span><span className={`v num ${view.stale ? "mute" : ""}`}>{watch.a_leg.price}</span><span className="s">{t("一档量")} {watch.a_leg.size}</span></div>
-        <div className="q"><span className="k">{t("B 盘口价")}</span><span className={`v num ${view.stale ? "mute" : ""}`}>{watch.b_leg.price}</span><span className="s">{t("一档量")} {watch.b_leg.size}</span></div>
+        <div className="q"><span className="k">{t("A 盘口价")}</span><span className={`v num ${view.stale ? "mute" : ""}`}>{watch.a_leg.price}</span><span className="s">{watchDepthLabel(watch.a_leg, true)}</span></div>
+        <div className="q"><span className="k">{t("B 盘口价")}</span><span className={`v num ${view.stale ? "mute" : ""}`}>{watch.b_leg.price}</span><span className="s">{watchDepthLabel(watch.b_leg, true)}</span></div>
       </div>
     </div>
   );
@@ -377,7 +383,7 @@ export function WatchCenter({ watch, view, period, onPeriod, range, onRange, mis
             <thead><tr><th>{t("腿")}</th><th>{t("交易所 · 产品")}</th><th>{t("原生品种")}</th><th className="r">{t("盘口价")}</th><th className="r">{t("一档量")}</th></tr></thead>
             <tbody>{legs.map(([l, leg, label]) => (
               <tr key={l.marker}><td><span className={`legtag ${l.marker.toLowerCase()}`}>{label}</span></td><td>{l.short}</td><td className="num">{leg.instrument}</td>
-                <td className="r num">{leg.price}</td><td className="r num">{leg.size}</td></tr>))}</tbody>
+                <td className="r num">{leg.price}</td><td className="r num">{watchDepthLabel(leg)}</td></tr>))}</tbody>
           </table>
         </div>
       </div>
