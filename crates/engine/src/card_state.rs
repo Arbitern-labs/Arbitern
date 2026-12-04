@@ -5,16 +5,36 @@
 //! 默认比值使用开仓成交更新的卡片比例，缺失时缓存首次平仓比例；全局风控传播至所有卡片，
 //! 总持仓以未删除卡片的两腿开仓成本汇总并缓存 8 秒。账本持有审计与分账，输出共享句柄或内存快照。
 //! 已判定的事件由本模块转发给 Core v1 事件分发器。
-//! 本模块不持久化、不计算交易信号、不分配组合锁，也不提供 Episode 开仓许可或自动补仓批次。
+//! 本模块还拥有 Worker 安装状态和独立的后台写入循环，通过控制端口保存卡片检查点与利润。
+//! 交易信号、组合锁、Episode 决策和原单修复由各自的运行时负责。
 
-use arb_domain::{Hedging, HedgingLeg, HedgingRecord, StoredHedging};
+use crate::{
+    RatioQuantityRange, SpreadThresholdCyclePhase, hedging_runtime::HedgingTickObservation,
+};
+use arb_domain::{Hedging, HedgingLeg, HedgingRecord, HedgingStatus, StoredHedging};
+use arb_ports::ControlStatePort;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
+    time::Duration,
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, MutexGuard, RwLock};
+use tokio_util::sync::CancellationToken;
+
+const CARD_PERSISTENCE_INTERVAL: Duration = Duration::from_millis(333);
 
 pub type SharedRuntimeHedgingRecord = Arc<RwLock<HedgingRecord>>;
+
+/// Per-install state. The card handle is reused when a Worker is replaced.
+pub(crate) struct RuntimeHedgingState {
+    pub(crate) record: SharedRuntimeHedgingRecord,
+    pub(crate) spread_cycle_phase: Mutex<Option<SpreadThresholdCyclePhase>>,
+    pub(crate) ratio_ranges: Mutex<(Option<RatioQuantityRange>, Option<RatioQuantityRange>)>,
+    pub(crate) card: Arc<Mutex<crate::CardState>>,
+    pub(crate) observation: Mutex<Option<HedgingTickObservation>>,
+}
+
+pub(crate) type SharedRuntimeHedging = Arc<RuntimeHedgingState>;
 
 #[derive(Clone)]
 struct ClosingRatio {
@@ -27,7 +47,7 @@ struct ClosingRatio {
 #[derive(Default)]
 pub struct RuntimeHedgingStore {
     // Control commands and background settings writes serialize here. Tick does not acquire it.
-    pub(crate) card_persistence: Mutex<()>,
+    settings: Mutex<()>,
     events: std::sync::OnceLock<crate::core_events::EventPublisher>,
     pub positions: Arc<crate::StrategyPositions>,
     records: RwLock<HashMap<String, SharedRuntimeHedgingRecord>>,
@@ -35,8 +55,6 @@ pub struct RuntimeHedgingStore {
     cards: RwLock<HashMap<String, Arc<Mutex<crate::CardState>>>>,
     rate_windows: Mutex<HashMap<(arb_domain::Venue, arb_domain::RateBucket), VecDeque<i64>>>,
     started_at_ns: std::sync::OnceLock<i64>,
-    pub hl_close_allow_reverse_position: std::sync::atomic::AtomicBool,
-    pub clock_offset_ms: std::sync::atomic::AtomicI64,
     global_settings: RwLock<Option<arb_domain::CardGlobalSettings>>,
     held_cost: Mutex<Option<(i64, rust_decimal::Decimal)>>,
 }
@@ -48,6 +66,24 @@ fn rate_key(leg: &HedgingLeg) -> ((arb_domain::Venue, arb_domain::RateBucket), u
 }
 
 impl RuntimeHedgingStore {
+    pub(crate) async fn lock_settings(&self) -> MutexGuard<'_, ()> {
+        self.settings.lock().await
+    }
+
+    pub(crate) async fn install_worker(
+        &self,
+        id: &str,
+        record: HedgingRecord,
+    ) -> SharedRuntimeHedging {
+        Arc::new(RuntimeHedgingState {
+            record: self.install(record).await,
+            spread_cycle_phase: Mutex::new(None),
+            ratio_ranges: Mutex::new((None, None)),
+            card: self.card(id).await,
+            observation: Mutex::new(None),
+        })
+    }
+
     /// Installs the producer before starting the card workers.
     ///
     /// # Panics
@@ -357,6 +393,99 @@ impl RuntimeHedgingStore {
         };
         record.write().await.state = state;
         true
+    }
+}
+
+/// Acknowledged checkpoints for the background writer and its final flush.
+#[derive(Default)]
+pub(crate) struct CardPersistence {
+    saved_cards: Mutex<HashMap<String, arb_domain::CardCheckpoint>>,
+}
+
+impl CardPersistence {
+    /// The background owner saves card cache and consumed configuration; Tick only mutates memory.
+    /// Persists dirty card state through the configured control port.
+    ///
+    /// # Errors
+    /// Returns the first persistence error.
+    pub(crate) async fn persist_card_state(
+        &self,
+        runtime_hedgings: &RuntimeHedgingStore,
+        positions: &crate::StrategyPositions,
+        state: Option<&dyn ControlStatePort>,
+    ) -> anyhow::Result<()> {
+        let _persistence = runtime_hedgings.lock_settings().await;
+        let Some(state) = state else {
+            return Ok(());
+        };
+        for record in runtime_hedgings.snapshot().await {
+            let h = &record.state.hedging;
+            let card = runtime_hedgings.card(&h.id).await;
+            let (single_leg, disable_open, stop_loss, adjustment, pause) = {
+                let card = card.lock().await;
+                (
+                    card.single_leg,
+                    card.disable_open,
+                    (card.stop_loss_closing, card.stop_loss_at_ms),
+                    card.adjustment_to_persist,
+                    card.pause_to_persist,
+                )
+            };
+            if pause {
+                if h.status == HedgingStatus::Disabled {
+                    state.pause_card(&h.id).await?;
+                }
+                card.lock().await.pause_to_persist = false;
+            }
+            if let Some(at_ms) = adjustment {
+                state.apply_card_adjustment(&h.id, at_ms).await?;
+                let mut card = card.lock().await;
+                if card.adjustment_to_persist == Some(at_ms) {
+                    card.adjustment_to_persist = None;
+                }
+            }
+            let checkpoint = arb_domain::CardCheckpoint {
+                single_leg,
+                disable_open,
+                position_rate: positions.position_rate(&h.id, &h.long, &h.short).await,
+                stop_loss_closing: stop_loss.0,
+                stop_loss_at_ms: stop_loss.1,
+            };
+            if self.saved_cards.lock().await.get(&h.id) != Some(&checkpoint) {
+                state.save_card_checkpoint(&h.id, checkpoint).await?;
+                self.saved_cards
+                    .lock()
+                    .await
+                    .insert(h.id.clone(), checkpoint);
+            }
+        }
+        let profits = positions.pending_profits().await;
+        for profit in &profits {
+            state.insert_card_profit(profit.clone()).await?;
+        }
+        positions.profits_persisted(profits.len()).await;
+        Ok(())
+    }
+
+    pub(crate) async fn run_card_persistence(
+        &self,
+        runtime_hedgings: &RuntimeHedgingStore,
+        positions: &crate::StrategyPositions,
+        state: Option<&dyn ControlStatePort>,
+        shutdown: &CancellationToken,
+    ) {
+        let mut interval = tokio::time::interval(CARD_PERSISTENCE_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                _ = interval.tick() => {
+                    if let Err(error) = self.persist_card_state(runtime_hedgings, positions, state).await {
+                        tracing::warn!(target: "arb_engine::repair_runtime", %error, "card persistence failed; retrying independently of order queries");
+                    }
+                }
+            }
+        }
     }
 }
 

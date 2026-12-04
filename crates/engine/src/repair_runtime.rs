@@ -6,12 +6,10 @@
 //! 人工全平在挂单与 REST 核验后收尾，包含真实合约已归零但仍有本卡残留分账的情况。
 //! 互不冲突的操作有限并发，每轮 join 后再扫描，取消时 join 所有执行。
 //! prepare/place 期间不访问日志/SQLite，执行返回后一次非阻塞提交日志；判定事件在原组合锁释放后发布。
-//! 卡片配置、checkpoint 和利润由独立后台循环持久化；慢写入或失败不阻塞原单查询。
 //! 本模块不计算正常交易信号，不追逐普通/FR 全局目标，不产生旧版成交比例补齐。
 
 #[cfg(test)]
 use crate::CARD_ORDER_CHECK_DELAY;
-use crate::trade_trace::TradeTraceLog;
 use crate::{
     AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, ExecutionLeg, ExecutionQuote,
     FreshBboSnapshot, HedgingLegRole, LegPlanDecision, LegPlanningInput, MarketStore,
@@ -19,6 +17,7 @@ use crate::{
     StrategistMarketInput, TickStore, bbo_order_quantity, hedging_account_scope as leg_account,
     hedging_pair as leg_pair, minimum_order_quantity, pair_leg_lock_key as pair_lock_key, plan_leg,
 };
+use crate::{card_state::CardPersistence, trade_trace::TradeTraceLog};
 use crate::{execution_client_order_id, unix_timestamp_ns};
 use anyhow::Result;
 #[cfg(test)]
@@ -112,7 +111,7 @@ pub(crate) struct RepairCoordinator {
     runtime_hedgings: Arc<RuntimeHedgingStore>,
     trade_logs: Arc<TradeTraceLog>,
     control_state: Option<Arc<dyn arb_ports::ControlStatePort>>,
-    saved_cards: Mutex<HashMap<String, arb_domain::CardCheckpoint>>,
+    card_persistence: CardPersistence,
     jobs: Mutex<HashMap<String, PairRepairJob>>,
     forced_jobs: Mutex<VecDeque<crate::CardForcedClose>>,
     shutdown: CancellationToken,
@@ -141,7 +140,7 @@ impl RepairCoordinator {
             runtime_hedgings,
             trade_logs,
             control_state: None,
-            saved_cards: Mutex::new(HashMap::new()),
+            card_persistence: CardPersistence::default(),
             jobs: Mutex::new(HashMap::new()),
             forced_jobs: Mutex::new(VecDeque::new()),
             shutdown,
@@ -157,70 +156,14 @@ impl RepairCoordinator {
         self
     }
 
-    /// The background owner saves card cache and consumed configuration; Tick only mutates memory.
-    /// Persists dirty card state through the configured control port.
-    ///
-    /// # Errors
-    /// Returns the first persistence error.
     pub(crate) async fn persist_card_state(&self) -> Result<()> {
-        let _persistence = self.runtime_hedgings.card_persistence.lock().await;
-        let Some(state) = &self.control_state else {
-            return Ok(());
-        };
-        for record in self.runtime_hedgings.snapshot().await {
-            let h = &record.state.hedging;
-            let card = self.runtime_hedgings.card(&h.id).await;
-            let (single_leg, disable_open, stop_loss, adjustment, pause) = {
-                let card = card.lock().await;
-                (
-                    card.single_leg,
-                    card.disable_open,
-                    (card.stop_loss_closing, card.stop_loss_at_ms),
-                    card.adjustment_to_persist,
-                    card.pause_to_persist,
-                )
-            };
-            if pause {
-                if h.status == HedgingStatus::Disabled {
-                    state.pause_card(&h.id).await?;
-                }
-                card.lock().await.pause_to_persist = false;
-            }
-            if let Some(at_ms) = adjustment {
-                state.apply_card_adjustment(&h.id, at_ms).await?;
-                let mut card = card.lock().await;
-                if card.adjustment_to_persist == Some(at_ms) {
-                    card.adjustment_to_persist = None;
-                }
-            }
-            let checkpoint = arb_domain::CardCheckpoint {
-                single_leg,
-                disable_open,
-                position_rate: self
-                    .accounts
-                    .strategy_positions
-                    .position_rate(&h.id, &h.long, &h.short)
-                    .await,
-                stop_loss_closing: stop_loss.0,
-                stop_loss_at_ms: stop_loss.1,
-            };
-            if self.saved_cards.lock().await.get(&h.id) != Some(&checkpoint) {
-                state.save_card_checkpoint(&h.id, checkpoint).await?;
-                self.saved_cards
-                    .lock()
-                    .await
-                    .insert(h.id.clone(), checkpoint);
-            }
-        }
-        let profits = self.accounts.strategy_positions.pending_profits().await;
-        for profit in &profits {
-            state.insert_card_profit(profit.clone()).await?;
-        }
-        self.accounts
-            .strategy_positions
-            .profits_persisted(profits.len())
-            .await;
-        Ok(())
+        self.card_persistence
+            .persist_card_state(
+                &self.runtime_hedgings,
+                &self.accounts.strategy_positions,
+                self.control_state.as_deref(),
+            )
+            .await
     }
 
     pub(crate) async fn start(self: &Arc<Self>) {
@@ -234,7 +177,12 @@ impl RepairCoordinator {
         *task = Some(tokio::spawn(async move {
             tokio::join!(
                 coordinator.clone().run(),
-                coordinator.run_card_persistence()
+                coordinator.card_persistence.run_card_persistence(
+                    &coordinator.runtime_hedgings,
+                    &coordinator.accounts.strategy_positions,
+                    coordinator.control_state.as_deref(),
+                    &coordinator.shutdown,
+                )
             );
         }));
     }
@@ -266,21 +214,6 @@ impl RepairCoordinator {
                 _ = interval.tick() => {
                     if let Err(error) = self.scan_once().await {
                         tracing::warn!(target: "arb_engine::repair_runtime", %error, "independent pair repair scan failed; retrying on the next 333ms round");
-                    }
-                }
-            }
-        }
-    }
-
-    async fn run_card_persistence(&self) {
-        let mut interval = tokio::time::interval(REPAIR_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                () = self.shutdown.cancelled() => return,
-                _ = interval.tick() => {
-                    if let Err(error) = self.persist_card_state().await {
-                        tracing::warn!(target: "arb_engine::repair_runtime", %error, "card persistence failed; retrying independently of order queries");
                     }
                 }
             }
@@ -1347,7 +1280,10 @@ mod tests {
     {
         let mut record = repair_record("reset-cycle");
         record.state.hedging.status = HedgingStatus::Running;
-        let coordinator = repair_fixture(std::slice::from_ref(&record)).await;
+        let control = crate::hedging_runtime::HedgingTestState::new();
+        let coordinator = repair_fixture(std::slice::from_ref(&record))
+            .await
+            .with_control_state(control.clone());
         let snapshot = Arc::new(VerificationSnapshot {
             fail: AtomicBool::new(true),
             balances: Vec::new(),
@@ -1409,6 +1345,12 @@ mod tests {
             .strategy_positions
             .pending_events()
             .await;
+        // Until the retirement marker is durable, even another verified pass cannot
+        // emit the final empty checkpoint or disable the card.
+        coordinator.reduce_card_once(&record).await.unwrap();
+        assert!(control.checkpoints.lock().await.is_empty());
+        assert!(control.pauses.lock().await.is_empty());
+
         let restored = crate::StrategyPositions::default();
         for event in &events {
             restored.replay(event).await;
@@ -1474,10 +1416,14 @@ mod tests {
             .strategy_positions
             .persisted(events.len())
             .await;
-        assert_eq!(
-            coordinator.reduce_card_once(&record).await.unwrap(),
-            RepairPass::Finish
-        );
+        let settings = coordinator.runtime_hedgings.lock_settings().await;
+        let finish = coordinator.reduce_card_once(&record);
+        tokio::pin!(finish);
+        assert!(futures_util::poll!(&mut finish).is_pending());
+        assert!(control.checkpoints.lock().await.is_empty());
+        assert!(control.pauses.lock().await.is_empty());
+        drop(settings);
+        assert_eq!(finish.await.unwrap(), RepairPass::Finish);
         assert_eq!(
             coordinator
                 .runtime_hedgings
@@ -1488,6 +1434,14 @@ mod tests {
                 .hedging
                 .status,
             HedgingStatus::Disabled
+        );
+        assert_eq!(
+            *control.checkpoints.lock().await,
+            [arb_domain::CardCheckpoint::default()]
+        );
+        assert_eq!(
+            *control.pauses.lock().await,
+            [(record.state.hedging.id.clone(), 1)]
         );
         let state = card.lock().await;
         assert!(!state.stopped && !state.single_leg && !state.risk_reduction);
@@ -2999,7 +2953,7 @@ mod tests {
         initial_card_pair(&coordinator, &record).await;
         tokio::time::advance(CARD_ORDER_CHECK_DELAY).await;
         // Simulate a blocked storage write: original-order queries must remain independent.
-        let persistence = coordinator.runtime_hedgings.card_persistence.lock().await;
+        let persistence = coordinator.runtime_hedgings.lock_settings().await;
         tokio::time::timeout(Duration::from_millis(100), coordinator.scan_once())
             .await
             .expect("slow persistence must not delay queries")

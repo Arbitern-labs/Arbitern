@@ -19,6 +19,7 @@ mod card_funding;
 mod card_funding_runtime;
 mod card_price_alert;
 mod card_rebalance;
+mod card_state;
 pub mod core_events;
 mod episode;
 mod episode_runtime;
@@ -47,7 +48,7 @@ mod position_convergence;
 mod position_ladder;
 pub mod recovery;
 mod repair_runtime;
-mod runtime_hedging;
+mod runtime_settings;
 pub mod runtime_support;
 pub mod self_check;
 mod spread_history;
@@ -98,6 +99,7 @@ pub use card_price_alert::{
     evaluate_card_price_alerts,
 };
 pub use card_rebalance::{CardRebalanceInput, CardRebalancePair, plan_card_rebalance};
+pub use card_state::{RuntimeHedgingStore, SharedRuntimeHedgingRecord};
 pub use episode::{
     EPISODE_FINALIZE_DELAY_NS, EPISODE_FINALIZE_RETRY_NS, EPISODE_FUNDING_LOOKBACK_NS,
     EPISODE_ZERO_CONFIRM_NS, EpisodeObservation, EpisodeProjector, EpisodeProjectorError,
@@ -166,7 +168,7 @@ pub use position_ladder::{
     CloseLadderSelection, PositionBatchSignal, PositionBatchSignalInput, position_batch_amounts,
     position_batch_signal, position_batch_signal_with_close_tier,
 };
-pub use runtime_hedging::{RuntimeHedgingStore, SharedRuntimeHedgingRecord};
+pub use runtime_settings::RuntimeSettings;
 pub use runtime_support::{WorkerBackoff, unix_timestamp_ms, unix_timestamp_ns, wait_or_cancel};
 pub use spread_history::{SpreadKeyPointDetector, build_spread_history_sample};
 pub use spread_history_runtime::SpreadHistoryRuntime;

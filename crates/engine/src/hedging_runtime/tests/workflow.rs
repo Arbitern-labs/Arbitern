@@ -381,6 +381,7 @@ impl Workflow {
         repairs.start().await;
         let strategy = HedgingStrategyWorker {
             runtime_hedgings: runtime_store.clone(),
+            runtime_settings: Arc::default(),
             id: ID.into(),
             runtime_state: runtime.clone(),
             ticks: ticks.clone(),

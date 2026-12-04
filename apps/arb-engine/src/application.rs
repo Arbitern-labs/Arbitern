@@ -128,6 +128,7 @@ struct BootstrapState {
     spread_history: Arc<SqliteSpreadHistoryAdapter>,
     episode_projector: Arc<EpisodeProjector>,
     runtime_hedgings: Arc<RuntimeHedgingStore>,
+    runtime_settings: Arc<arb_engine_core::RuntimeSettings>,
     exchange_events: Arc<ExchangeEventHub>,
     operator_log_emitter: log_runtime::OperatorLogEmitter,
     log_task: JoinHandle<()>,
@@ -183,7 +184,7 @@ impl Application {
         .await?;
         // 时钟校准与行情管线并行启动；它只更新进程内偏移，不阻塞配置和 Store 装配。
         let clock_calibration =
-            start_clock_calibration(Arc::clone(&state.runtime_hedgings), state.shutdown.clone());
+            start_clock_calibration(Arc::clone(&state.runtime_settings), state.shutdown.clone());
         println!(
             "启动阶段 2/5 完成：共享状态已就绪，已恢复 SQLite 币对缓存={} 个",
             state.cached_pair_count,
@@ -481,6 +482,7 @@ async fn initialize_state(
         spread_history,
         episode_projector,
         runtime_hedgings,
+        runtime_settings: Arc::default(),
         exchange_events: Arc::new(ExchangeEventHub::new()),
         operator_log_emitter,
         log_task,
@@ -715,7 +717,7 @@ async fn start_control_services(
         .parse::<bool>()
         .context("ARB_HL_CLOSE_ALLOW_REVERSE_POSITION must be true or false")?;
     state
-        .runtime_hedgings
+        .runtime_settings
         .hl_close_allow_reverse_position
         .store(hl_reverse, std::sync::atomic::Ordering::Relaxed);
     let fx = Arc::new(StableFxStore::new());
@@ -735,6 +737,7 @@ async fn start_control_services(
         Arc::clone(&dependencies.account_execution),
         Arc::clone(&state.exchange_events),
         Arc::clone(&state.runtime_hedgings),
+        Arc::clone(&state.runtime_settings),
         fx,
         state.operator_log_emitter.clone(),
         state.shutdown.clone(),

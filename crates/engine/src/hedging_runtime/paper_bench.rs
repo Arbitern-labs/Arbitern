@@ -5,11 +5,11 @@ use super::{
     AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, AccountPosition, Arc,
     CancellationToken, Decimal, ExchangeEventHub, HedgingLeg, HedgingStatus, HedgingStrategyWorker,
     MarketChangeHub, MarketStore, Mutex, OpeningBalancePolicy, PairLockRegistry, PositionSide,
-    Result, RuntimeHedgingState, RuntimeHedgingStore, SharedRuntimeHedging, TickStore,
-    TradeTraceLog, WorkerBackoff, hedging_pair, hedging_pair_id, unix_timestamp_ns,
-    validate_runtime_strategy,
+    Result, RuntimeHedgingStore, SharedRuntimeHedging, TickStore, TradeTraceLog, WorkerBackoff,
+    hedging_pair, hedging_pair_id, unix_timestamp_ns, validate_runtime_strategy,
 };
 use crate::MarketIngestor;
+use crate::card_state::RuntimeHedgingState;
 use arb_domain::{
     AccountScope, HedgingExecutionSettings, HedgingRecord, InstrumentKind, InstrumentMetadata,
     MarketFrame, MarketType, OrderAcknowledgement, OrderSide, PositionKey, ReferenceData,
@@ -353,6 +353,7 @@ where
     }
     let worker = HedgingStrategyWorker {
         runtime_hedgings,
+        runtime_settings: Arc::default(),
         id: hedging_id.clone(),
         runtime_state,
         ticks: Arc::clone(&ticks),

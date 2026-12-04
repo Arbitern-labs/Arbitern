@@ -11,6 +11,9 @@
 //! 两腿为不同 USD 稳定币时，信号、止损与提醒把 B 腿价格乘以内存汇率快照；缺汇率只阻止开仓。
 //! 交易所协议、账本写入、HTTP 请求和进程生命周期由相邻模块与应用负责。
 
+#[cfg(test)]
+use crate::card_state::RuntimeHedgingState;
+use crate::card_state::SharedRuntimeHedging;
 use crate::execution_client_order_id;
 use crate::repair_runtime::RepairCoordinator;
 use crate::runtime_support::{WorkerBackoff, unix_timestamp_ns, wait_or_cancel};
@@ -22,8 +25,8 @@ use crate::{
     MarketChangeHub, MarketSnapshot, MarketStore, OpeningBalancePolicy, PairBboSnapshotError,
     PairLockRegistry, PairNotionalBbo, PlanBlockReason, PositionBatchSignal,
     PositionBatchSignalInput, PositionConvergenceExecutor, QuoteFx, RatioQuantityRange,
-    RuntimeHedgingStore, SharedRuntimeHedgingRecord, SpreadBatchInput, SpreadThresholdCyclePhase,
-    StableFxStore, StrategistMarketInput, TickStore, amount_order_size, common_lot_step,
+    RuntimeHedgingStore, SpreadBatchInput, SpreadThresholdCyclePhase, StableFxStore,
+    StrategistMarketInput, TickStore, amount_order_size, common_lot_step,
     futures_ratio_amount_input, futures_ratio_close_batch, futures_ratio_open_batch,
     futures_ratio_quotes, hedging_account_scope, hedging_pair, hedging_pair_id, hedging_quote_fx,
     pair_leg_lock_key, plan_leg, position_batch_signal_with_close_tier, spread_order_batch,
@@ -76,16 +79,6 @@ struct RunningThresholdMonitor {
     task: JoinHandle<()>,
 }
 
-struct RuntimeHedgingState {
-    record: SharedRuntimeHedgingRecord,
-    spread_cycle_phase: Mutex<Option<SpreadThresholdCyclePhase>>,
-    ratio_ranges: Mutex<(Option<RatioQuantityRange>, Option<RatioQuantityRange>)>,
-    card: Arc<Mutex<crate::CardState>>,
-    observation: Mutex<Option<HedgingTickObservation>>,
-}
-
-type SharedRuntimeHedging = Arc<RuntimeHedgingState>;
-
 /// 为每个 Hedging 管理一条逐 Tick 策略任务，以及共享修复与提醒任务。
 pub struct HedgingRuntime {
     state: Arc<dyn ControlStatePort>,
@@ -104,6 +97,7 @@ pub struct HedgingRuntime {
     reset_paused: AtomicBool,
     tasks: Mutex<HashMap<String, RunningHedging>>,
     runtime_hedgings: Arc<RuntimeHedgingStore>,
+    runtime_settings: Arc<crate::RuntimeSettings>,
     fx: Arc<StableFxStore>,
     threshold_monitor: Mutex<Option<RunningThresholdMonitor>>,
 }
@@ -121,6 +115,7 @@ impl HedgingRuntime {
         execution: Arc<AccountExecutionRegistry>,
         exchange_events: Arc<ExchangeEventHub>,
         runtime_hedgings: Arc<RuntimeHedgingStore>,
+        runtime_settings: Arc<crate::RuntimeSettings>,
         fx: Arc<StableFxStore>,
         operator_log_emitter: crate::OperatorLogEmitter,
         shutdown: CancellationToken,
@@ -157,6 +152,7 @@ impl HedgingRuntime {
             reset_paused: AtomicBool::new(false),
             tasks: Mutex::new(HashMap::new()),
             runtime_hedgings,
+            runtime_settings,
             fx,
             threshold_monitor: Mutex::new(None),
         }
@@ -327,19 +323,14 @@ impl HedgingRuntime {
                     });
             }
         }
-        let runtime_state = Arc::new(RuntimeHedgingState {
-            record: self.runtime_hedgings.install(record).await,
-            spread_cycle_phase: Mutex::new(None),
-            ratio_ranges: Mutex::new((None, None)),
-            card: self.runtime_hedgings.card(id).await,
-            observation: Mutex::new(None),
-        });
+        let runtime_state = self.runtime_hedgings.install_worker(id, record).await;
 
         // ensure_leg 已先扩容 Store allow-list 和物理管线。Worker 每次监督重启时重新取得
         // Watch，这样通知通道异常关闭不会让该 Hedging 永久停止。
         let cancel = self.shutdown.child_token();
         let worker = HedgingStrategyWorker {
             runtime_hedgings: Arc::clone(&self.runtime_hedgings),
+            runtime_settings: Arc::clone(&self.runtime_settings),
             id: id.to_owned(),
             runtime_state: Arc::clone(&runtime_state),
             ticks: Arc::clone(&self.ticks),
@@ -420,7 +411,7 @@ impl HedgingRuntime {
     pub async fn join(&self) {
         self.reset_paused.store(true, Ordering::Release);
         let lifecycle = self.lifecycle.lock().await;
-        // 先在锁内取走句柄，再在锁外等待，避免关闭慢任务阻塞并发 stop/sync。
+        // 取走任务句柄后释放任务表锁。Worker 全部退出前仍持有生命周期锁。
         let tasks = self
             .tasks
             .lock()
@@ -736,6 +727,7 @@ fn validate_runtime_strategy(record: &HedgingRecord) -> Result<()> {
 /// 单个 Hedging 的串行求值器；两腿通知都只负责唤醒，不携带行情值。
 struct HedgingStrategyWorker {
     runtime_hedgings: Arc<RuntimeHedgingStore>,
+    runtime_settings: Arc<crate::RuntimeSettings>,
     id: String,
     runtime_state: SharedRuntimeHedging,
     ticks: Arc<TickStore>,
@@ -756,7 +748,7 @@ struct HedgingInputRevision {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum HedgingTickObservation {
+pub(crate) enum HedgingTickObservation {
     PairLockBusy,
     MissingMetadata {
         role: &'static str,
@@ -1723,7 +1715,7 @@ impl HedgingStrategyWorker {
             let mut card = self.runtime_state.card.lock().await;
             card.books.observe(timestamps);
             let clock_offset_ms = self
-                .runtime_hedgings
+                .runtime_settings
                 .clock_offset_ms
                 .load(Ordering::Relaxed);
             let corrected_now = now_ns / 1_000_000 + clock_offset_ms;
@@ -1814,7 +1806,7 @@ impl HedgingStrategyWorker {
         };
         let context = TargetExecutionContext {
             hl_close_allow_reverse_position: self
-                .runtime_hedgings
+                .runtime_settings
                 .hl_close_allow_reverse_position
                 .load(Ordering::Relaxed),
             fx: self.fx.conversion(
@@ -4474,9 +4466,12 @@ fn notification_leg_label(leg: &HedgingLeg) -> String {
 pub mod paper_bench;
 
 #[cfg(test)]
+pub(crate) use tests::fakes::TestState as HedgingTestState;
+
+#[cfg(test)]
 mod tests {
     use super::{paper_bench::*, *};
-    mod fakes;
+    pub(super) mod fakes;
     mod opening_funds;
     mod workflow;
     use crate::MarketIngestor;
@@ -5024,6 +5019,7 @@ mod tests {
             .await;
         let worker = HedgingStrategyWorker {
             runtime_hedgings: Arc::new(RuntimeHedgingStore::new()),
+            runtime_settings: Arc::default(),
             id: "spread-cycle".into(),
             runtime_state: Arc::clone(&runtime_state),
             ticks: Arc::clone(&ticks),
