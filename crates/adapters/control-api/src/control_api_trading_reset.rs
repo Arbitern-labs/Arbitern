@@ -41,7 +41,7 @@ pub(super) async fn factory_reset(
 }
 
 pub(super) async fn blocks_card_write(state: &ControlApiState) -> bool {
-    state.reset_cleanup.active().await || state.reset_cleanup.incomplete().await
+    state.reset_cleanup.blocks_card_write().await
 }
 
 /// Serialize mutations with reset admission so an already-running enable/save cannot escape pause.

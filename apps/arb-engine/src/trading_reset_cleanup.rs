@@ -506,7 +506,7 @@ impl AccountCleanupMarketPort for CleanupMarkets {
 mod tests;
 
 #[async_trait]
-impl arb_control_api::TradingResetControl for TradingResetCleanup {
+impl arb_ports::trading_reset::TradingResetControl for TradingResetCleanup {
     async fn status(&self) -> ResetStatus {
         self.trading_reset.status().await
     }

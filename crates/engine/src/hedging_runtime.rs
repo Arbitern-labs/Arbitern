@@ -167,11 +167,6 @@ impl HedgingRuntime {
         hedging_quote_fx(&self.markets, &self.fx, long, short, now_ns).await
     }
 
-    /// Called only after a stopped, flat configuration rebind has been persisted.
-    pub async fn clear_closing_ratio(&self, id: &str) {
-        self.runtime_hedgings.clear_closing_ratio(id).await;
-    }
-
     /// 恢复卡片及检查点，启动共享修复与提醒任务。
     ///
     /// # Errors
@@ -500,21 +495,6 @@ impl HedgingRuntime {
         Some(record)
     }
 
-    pub async fn global_settings(&self) -> serde_json::Value {
-        let settings = self.runtime_hedgings.global_settings().await;
-        serde_json::json!({
-            "settings": settings.unwrap_or_default(),
-            "configured": settings.is_some(),
-            "held_cost": self.runtime_hedgings.held_cost(unix_timestamp_ns().unwrap_or_default()).await.to_string(),
-        })
-    }
-
-    pub async fn set_global_settings(&self, settings: arb_domain::CardGlobalSettings) {
-        self.runtime_hedgings
-            .set_global_settings(Some(settings))
-            .await;
-    }
-
     pub async fn runtime_state(&self, id: &str) -> serde_json::Value {
         let pending = self.accounts.active_strategy_orders(id).await;
         let worker_running = self
@@ -613,14 +593,6 @@ impl HedgingRuntime {
             self.repairs.persist_card_state().await?;
         }
         result
-    }
-
-    /// An explicit operator re-enable also ends an unfinished stop-loss close.
-    pub async fn clear_disable_open(&self, id: &str) {
-        let card = self.runtime_hedgings.card(id).await;
-        let mut card = card.lock().await;
-        card.disable_open = false;
-        card.stop_loss_closing = false;
     }
 
     /// 全部已安装卡片当前的执行诊断，供后台诊断日志采样；只读内存。

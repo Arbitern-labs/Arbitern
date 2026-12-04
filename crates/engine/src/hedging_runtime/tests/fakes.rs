@@ -17,6 +17,7 @@ use arb_ports::{
     AppendOutcome, ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort,
     FillAuditTrail, LedgerReplayQuery, OrderAuditTrail, OwnedOrderRecord, PersistedLedgerEvent,
     PersistenceError, PersistencePort, RecoveredOrder, RestartRecovery,
+    card_commands::{CardCommand, CardCommandReceipt, CardCommandRequest},
 };
 use async_trait::async_trait;
 use rust_decimal::Decimal;
@@ -202,6 +203,35 @@ impl ControlStatePort for TestState {
 
     async fn load_hedging(&self, id: &str) -> Result<Option<HedgingRecord>, ControlStateError> {
         Ok(self.hedgings.read().await.get(id).cloned())
+    }
+
+    async fn accept_card_command(
+        &self,
+        request: CardCommandRequest,
+    ) -> Result<CardCommandReceipt, ControlStateError> {
+        if !matches!(request.action, CardCommand::Enable {}) {
+            return control_unavailable();
+        }
+        let mut hedgings = self.hedgings.write().await;
+        let record = hedgings
+            .get_mut(&request.card_id)
+            .ok_or_else(|| ControlStateError::NotFound(request.card_id.clone()))?;
+        record.state.hedging.status = arb_domain::HedgingStatus::Running;
+        Ok(CardCommandReceipt {
+            command_id: request.command_id,
+            fingerprint: request.fingerprint,
+            revision: request.expected_revision + 1,
+        })
+    }
+
+    async fn close_hedging(&self, id: &str) -> Result<StoredHedging, ControlStateError> {
+        let mut hedgings = self.hedgings.write().await;
+        let record = hedgings
+            .get_mut(id)
+            .ok_or_else(|| ControlStateError::NotFound(id.into()))?;
+        record.state.hedging.quantity = Decimal::ZERO;
+        record.state.hedging.status = arb_domain::HedgingStatus::ReduceOnly;
+        Ok(record.state.clone())
     }
 
     async fn list_hedgings(&self) -> Result<Vec<HedgingRecord>, ControlStateError> {

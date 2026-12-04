@@ -1,19 +1,27 @@
 //! 控制台與 Core 共用卡片命令。序列化設定落庫和運行時同步，並登記單次再平衡。
 //! 不釋放交易組合鎖、不提交訂單，也不處理 HTTP 授權與請求頭。
 
+pub mod settings;
+
 use super::{HedgingRuntime, validate_runtime_strategy};
+use crate::{AccessTokenService, AccessTokenServiceError, unix_timestamp_ns};
 use anyhow::{Result, anyhow};
+use arb_domain::{AccessTokenScope, CardGlobalSettings};
 use arb_domain::{CardRebalanceMode, FuturesRatioConfig, HedgingStatus};
+use arb_ports::trading_reset::TradingResetControl;
 use arb_ports::{
     ControlStateError,
     card_commands::{CardCommand, CardCommandReceipt, CardCommandRequest},
 };
 use rust_decimal::Decimal;
+use settings::CardSettingsError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CardCommandError {
     #[error(transparent)]
     Storage(#[from] ControlStateError),
+    #[error("card does not exist")]
+    Missing,
     #[error("card is explicitly closing")]
     Closing,
     #[error("a rebalance is already queued")]
@@ -22,9 +30,170 @@ pub enum CardCommandError {
     Unavailable(anyhow::Error),
 }
 
+/// A decoded If-Match value, scoped to the command's card by the transport.
+#[derive(Clone, Copy)]
+pub enum CardPrecondition {
+    Revision(i64),
+    Any,
+    Mismatch,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CardAdmissionError {
+    #[error(transparent)]
+    Lookup(ControlStateError),
+    #[error(transparent)]
+    Token(#[from] AccessTokenServiceError),
+    #[error("the token is no longer active for card commands")]
+    InactiveToken,
+    #[error(transparent)]
+    Clock(anyhow::Error),
+    #[error("account reset is in progress")]
+    ResetInProgress,
+    #[error("the command key identifies another request")]
+    KeyReused,
+    #[error(transparent)]
+    Command(#[from] CardCommandError),
+}
+
+pub struct CardSnapshot {
+    pub revision: i64,
+    pub status: HedgingStatus,
+    pub quantity: Decimal,
+    pub closing: bool,
+    pub stopped: bool,
+}
+
+pub struct GlobalCardSettingsSnapshot {
+    pub settings: Option<CardGlobalSettings>,
+    pub held_cost: Decimal,
+}
+
 impl HedgingRuntime {
+    /// Reads persisted settings and their live projection within the settings boundary.
+    ///
+    /// # Errors
+    /// Returns storage errors or a missing-card error.
+    pub async fn card_snapshot(&self, id: &str) -> Result<Option<CardSnapshot>, ControlStateError> {
+        let _settings = self.lock_card_settings().await;
+        let Some((stored, revision)) = self.state.load_card_version(id).await? else {
+            return Ok(None);
+        };
+        let current = self.current_record(id).await;
+        let saved = &stored.state.hedging;
+        let live = current
+            .as_ref()
+            .map_or(saved, |record| &record.state.hedging);
+        let closing = saved.is_manual_close() || live.is_manual_close();
+        Ok(Some(CardSnapshot {
+            revision,
+            status: if closing {
+                HedgingStatus::ReduceOnly
+            } else {
+                live.status
+            },
+            quantity: if closing {
+                Decimal::ZERO
+            } else {
+                live.quantity
+            },
+            closing,
+            stopped: self.card_stopped(id).await,
+        }))
+    }
+
+    /// Serializes admission with account reset, then applies or replays the durable command.
+    ///
+    /// # Errors
+    /// Returns authorization, reset, receipt lookup or command admission errors.
+    pub async fn admit_card_command(
+        &self,
+        reset: &dyn TradingResetControl,
+        tokens: &AccessTokenService,
+        mut request: CardCommandRequest,
+        precondition: CardPrecondition,
+    ) -> Result<CardCommandReceipt, CardAdmissionError> {
+        let _guard = reset.lock_mutations().await;
+        if !tokens
+            .has_active_scope(&request.token_id, AccessTokenScope::CommandCards)
+            .await?
+        {
+            return Err(CardAdmissionError::InactiveToken);
+        }
+        request.now_ms = unix_timestamp_ns().map_err(CardAdmissionError::Clock)? / 1_000_000;
+        if reset.blocks_card_write().await {
+            return Err(CardAdmissionError::ResetInProgress);
+        }
+
+        if let Some(receipt) = self
+            .state
+            .card_command_receipt(&request.token_id, &request.key, request.now_ms)
+            .await
+            .map_err(CardAdmissionError::Lookup)?
+        {
+            if receipt.fingerprint != request.fingerprint {
+                return Err(CardAdmissionError::KeyReused);
+            }
+            if !request.action.is_rebalance() {
+                self.recover_card_settings(&request.card_id, receipt.revision)
+                    .await;
+            }
+            return Ok(receipt);
+        }
+
+        let (_, revision) = self
+            .state
+            .load_card_version(&request.card_id)
+            .await
+            .map_err(CardAdmissionError::Lookup)?
+            .ok_or_else(|| {
+                CardCommandError::Storage(ControlStateError::NotFound(format!(
+                    "hedging {}",
+                    request.card_id
+                )))
+            })?;
+        let wildcard_close = matches!(request.action, CardCommand::Close {})
+            && matches!(precondition, CardPrecondition::Any);
+        if !wildcard_close
+            && !matches!(precondition, CardPrecondition::Revision(expected) if expected == revision)
+        {
+            return Err(CardCommandError::Storage(ControlStateError::StaleCardSettings).into());
+        }
+        request.expected_revision = revision;
+        Ok(self.execute_card_command(request, wildcard_close).await?)
+    }
+
+    /// Reads the configured global settings and the current held cost.
+    pub async fn global_card_settings(&self) -> GlobalCardSettingsSnapshot {
+        GlobalCardSettingsSnapshot {
+            settings: self.runtime_hedgings.global_settings().await,
+            held_cost: self
+                .runtime_hedgings
+                .held_cost(unix_timestamp_ns().unwrap_or_default())
+                .await,
+        }
+    }
+
+    /// Persists global card settings before applying them to the live card store.
+    ///
+    /// # Errors
+    /// Returns invalid settings or storage errors.
+    pub async fn save_global_card_settings(
+        &self,
+        settings: CardGlobalSettings,
+    ) -> Result<GlobalCardSettingsSnapshot, CardSettingsError> {
+        if !settings.is_valid() {
+            return Err(CardSettingsError::InvalidGlobalSettings);
+        }
+        self.state.save_card_settings(settings).await?;
+        self.runtime_hedgings
+            .set_global_settings(Some(settings))
+            .await;
+        Ok(self.global_card_settings().await)
+    }
+
     /// Shares the settings boundary with the background card persistence worker.
-    pub async fn lock_card_settings(&self) -> tokio::sync::MutexGuard<'_, ()> {
+    async fn lock_card_settings(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.runtime_hedgings.card_persistence.lock().await
     }
 
@@ -44,12 +213,12 @@ impl HedgingRuntime {
     ///
     /// # Errors
     /// Returns the runtime synchronization error.
-    pub async fn sync_card_settings(&self, id: &str) -> Result<()> {
+    async fn sync_card_settings(&self, id: &str) -> Result<()> {
         self.sync(id, "control-update").await
     }
 
     /// Reconciles a durable settings command after an interrupted runtime installation.
-    pub async fn recover_card_settings(&self, id: &str, revision: i64) {
+    async fn recover_card_settings(&self, id: &str, revision: i64) {
         let _settings = self.lock_card_settings().await;
         if self.runtime_hedgings.current(id).await.is_none()
             && matches!(self.state.load_card_version(id).await, Ok(Some((_, version))) if version == revision)
@@ -65,7 +234,7 @@ impl HedgingRuntime {
     }
 
     /// Returns the command-facing runtime stop flag.
-    pub async fn card_stopped(&self, id: &str) -> bool {
+    async fn card_stopped(&self, id: &str) -> bool {
         self.runtime_hedgings.card(id).await.lock().await.stopped
     }
 
@@ -129,6 +298,9 @@ impl HedgingRuntime {
         id: &str,
         mode: CardRebalanceMode,
     ) -> Result<(), CardCommandError> {
+        if self.current_record(id).await.is_none() && self.state.load_hedging(id).await?.is_none() {
+            return Err(CardCommandError::Missing);
+        }
         let _settings = self.lock_card_settings().await;
         self.check_rebalance(id).await?;
         self.queue_rebalance(id, mode).await;

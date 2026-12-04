@@ -7,8 +7,9 @@ use super::account_discovery_api::{validate_enabled_markets, validate_supported_
 use super::*;
 use crate::test_support::control_state;
 use arb_domain::{
-    HistoricalRatePoint, InstrumentMetadata, KlinePoint, KlineSeries, MarketFrame, MarketType,
-    PairCatalogEntry, PairDefinitionLeg, PairId, Subscription, TradingMode, Venue,
+    HedgingNotionalExecutionSettings, HedgingUpdate, HistoricalRatePoint, InstrumentMetadata,
+    KlinePoint, KlineSeries, MarketFrame, MarketType, PairCatalogEntry, PairDefinitionLeg, PairId,
+    SPREAD_THRESHOLD_POSITION_STRATEGY_ID, StoredHedging, Subscription, TradingMode, Venue,
 };
 use arb_engine_core::{
     FreshBboSnapshot, FreshPairBboSnapshot, MarketStore, PairBboSnapshotError, PairCatalogStore,

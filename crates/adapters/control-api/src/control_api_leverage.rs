@@ -6,7 +6,8 @@ use super::accounts_api::arbitern_account_market_route;
 use super::{
     ApiError, ArbiternLegWire, ControlApiState, HedgingLeg, Json, Query, State, StatusCode,
 };
-use arb_domain::{AccountScope, LeverageLimits, MarketType};
+use arb_domain::{AccountScope, LeverageLimits};
+use arb_engine_core::hedging_runtime::card_commands::settings::supports_leverage;
 use arb_ports::OrderExecutionError;
 use serde::Deserialize;
 use std::time::Duration;
@@ -123,16 +124,6 @@ pub(super) async fn leverage_limits(
     Ok(limits)
 }
 
-pub(super) const fn supports_leverage(market_type: MarketType) -> bool {
-    matches!(
-        market_type,
-        MarketType::Futures
-            | MarketType::Swap
-            | MarketType::UsdmFutures
-            | MarketType::CrossExFutures
-    )
-}
-
 fn unavailable() -> ApiError {
     unavailable_with("交易所杠杆范围获取失败，请稍后重试。")
 }
@@ -172,6 +163,7 @@ fn request_failed(leg: &HedgingLeg, error: OrderExecutionError) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arb_domain::MarketType;
 
     #[test]
     fn leverage_query_requires_exact_account_market_and_pair() {

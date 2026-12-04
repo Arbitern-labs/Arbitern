@@ -3198,3 +3198,167 @@ async fn blocked_ab_back_leg_does_not_preempt_stop_loss() {
     shutdown.cancel();
     dispatcher.join().await;
 }
+
+struct CardCommandSubscriptions {
+    state: Arc<TestState>,
+    expected_status: Mutex<HedgingStatus>,
+}
+
+#[async_trait]
+impl arb_ports::SubscriptionCoordinator for CardCommandSubscriptions {
+    async fn ensure_bbo_many(&self, _: &[arb_domain::PairCatalogEntry]) -> anyhow::Result<()> {
+        let stored = self.state.load_hedging("opening-funds").await?.unwrap();
+        assert_eq!(
+            stored.state.hedging.status,
+            *self.expected_status.lock().await
+        );
+        Ok(())
+    }
+
+    async fn reconcile_watched_catalog(
+        &self,
+        _: &[arb_domain::PairCatalogEntry],
+    ) -> anyhow::Result<()> {
+        unreachable!()
+    }
+
+    async fn replace_bbo_lease(
+        &self,
+        _: u64,
+        _: &[arb_domain::PairCatalogEntry],
+    ) -> anyhow::Result<()> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Exercise one card through failed commit, enable, sync and close.
+async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
+    use arb_ports::card_commands::{CardCommand, CardCommandRequest};
+
+    let fixture = opening_fixture(
+        (100, 100),
+        notional(1_000),
+        (
+            OpeningBalancePolicy::ExchangeMargin,
+            OpeningBalancePolicy::ExchangeMargin,
+        ),
+        HedgingStatus::Disabled,
+        Decimal::ZERO,
+        false,
+    )
+    .await;
+    fixture
+        .set_positions(Decimal::from(5), Decimal::from(3))
+        .await;
+    let id = "opening-funds";
+    let state = test_state();
+    let record = fixture.runtime.record.read().await.clone();
+    state.insert_hedging(record).await.unwrap();
+    let subscriptions = Arc::new(CardCommandSubscriptions {
+        state: state.clone(),
+        expected_status: Mutex::new(HedgingStatus::Running),
+    });
+    let worker = fixture.worker;
+    let (logs, _) = mpsc::channel(1);
+    let runtime = HedgingRuntime::new(
+        state.clone(),
+        worker.ticks,
+        worker.markets,
+        worker.changes,
+        subscriptions.clone(),
+        worker.accounts,
+        worker.execution,
+        worker.exchange_events,
+        worker.runtime_hedgings,
+        worker.fx,
+        crate::OperatorLogEmitter::new(logs, Arc::default()),
+        CancellationToken::new(),
+    );
+    let request = CardCommandRequest {
+        token_id: "token".into(),
+        key: "rebalance".into(),
+        fingerprint: "fingerprint".into(),
+        command_id: "command".into(),
+        card_id: id.into(),
+        action: CardCommand::Rebalance {
+            mode: arb_domain::CardRebalanceMode::Fill,
+        },
+        expected_revision: 0,
+        now_ms: 1,
+    };
+    let error = runtime
+        .execute_card_command(request.clone(), false)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        card_commands::CardCommandError::Storage(arb_ports::ControlStateError::Storage(_))
+    ));
+    assert!(fixture.runtime.card.lock().await.rebalance.is_none());
+
+    let enable = CardCommandRequest {
+        action: CardCommand::Enable {},
+        ..request
+    };
+    fixture.runtime.card.lock().await.stopped = true;
+    runtime
+        .execute_card_command(enable.clone(), false)
+        .await
+        .unwrap();
+    assert!(
+        runtime.runtime_state(id).await["stopped"]
+            .as_bool()
+            .unwrap()
+    );
+    runtime.sync(id, "control-update").await.unwrap();
+    assert!(
+        runtime.runtime_state(id).await["stopped"]
+            .as_bool()
+            .unwrap()
+    );
+    runtime
+        .runtime_hedgings
+        .pause_for_funds(id, "funds".into())
+        .await;
+    runtime.execute_card_command(enable, false).await.unwrap();
+    assert!(
+        !runtime.runtime_state(id).await["stopped"]
+            .as_bool()
+            .unwrap()
+    );
+
+    runtime.stop(id).await;
+    *subscriptions.expected_status.lock().await = HedgingStatus::ReduceOnly;
+    let cancel = CancellationToken::new();
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let task = {
+        let cancel = cancel.clone();
+        let stopped = stopped.clone();
+        let store = runtime.runtime_hedgings.clone();
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            assert!(store.current(id).await.is_none());
+            stopped.store(true, std::sync::atomic::Ordering::Release);
+        })
+    };
+    runtime.tasks.lock().await.insert(
+        id.into(),
+        RunningHedging {
+            cancel,
+            task,
+            runtime_state: fixture.runtime,
+        },
+    );
+    runtime.close_card(id).await.unwrap();
+    assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+    assert!(
+        runtime
+            .current_record(id)
+            .await
+            .unwrap()
+            .state
+            .hedging
+            .is_manual_close()
+    );
+}

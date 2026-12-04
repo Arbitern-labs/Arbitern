@@ -2,7 +2,9 @@
 //! 校驗獨立讀寫授權、設定 `ETag` 和冪等鍵，並映射受理回執。不直接操作卡片運行狀態或交易所。
 
 use arb_domain::{AccessTokenScope, AccessTokenView};
-use arb_engine_core::hedging_runtime::card_commands::CardCommandError;
+use arb_engine_core::hedging_runtime::card_commands::{
+    CardAdmissionError, CardCommandError, CardPrecondition,
+};
 use arb_ports::{
     ControlStateError,
     card_commands::{CardCommand, CardCommandReceipt, CardCommandRequest},
@@ -21,8 +23,7 @@ use sha2::{Digest, Sha256};
 use super::{
     ApiError, ControlApiState,
     core_bearer::{CoreBearerAuth, require_core_bearer},
-    map_access_token_service_error, map_control_state_error, random_resource_id, trading_reset_api,
-    unix_timestamp_ns,
+    map_access_token_service_error, map_control_state_error, random_resource_id, unix_timestamp_ns,
 };
 
 pub(super) fn router(api: ControlApiState) -> Router {
@@ -83,37 +84,24 @@ async fn card(
     if !identity.grants.allows_card(&id) {
         return Err(forbidden_card());
     }
-    let _settings = state.hedging_runtime.lock_card_settings().await;
-    let (stored, revision) = state
-        .control_state
-        .load_card_version(&id)
+    let snapshot = state
+        .hedging_runtime
+        .card_snapshot(&id)
         .await
         .map_err(map_control_state_error)?
         .ok_or_else(card_not_found)?;
-    let current = state.hedging_runtime.current_record(&id).await;
-    let saved = &stored.state.hedging;
-    let live = current
-        .as_ref()
-        .map_or(saved, |record| &record.state.hedging);
-    let closing = saved.is_manual_close() || live.is_manual_close();
-    let status = if closing {
-        arb_domain::HedgingStatus::ReduceOnly
-    } else {
-        live.status
-    };
-    let quantity = if closing {
-        rust_decimal::Decimal::ZERO
-    } else {
-        live.quantity
-    };
     let projection = Json(json!({
         "id": id,
-        "status": status,
-        "quantity": quantity.to_string(),
-        "closing": closing,
-        "stopped": state.hedging_runtime.card_stopped(&id).await,
+        "status": snapshot.status,
+        "quantity": snapshot.quantity.to_string(),
+        "closing": snapshot.closing,
+        "stopped": snapshot.stopped,
     }));
-    Ok(with_etag(projection.into_response(), &id, revision))
+    Ok(with_etag(
+        projection.into_response(),
+        &id,
+        snapshot.revision,
+    ))
 }
 
 fn required_header<'a>(
@@ -156,7 +144,9 @@ fn accepted(card_id: &str, receipt: &CardCommandReceipt) -> Response {
 
 fn map_command_error(error: CardCommandError) -> ApiError {
     match error {
-        CardCommandError::Storage(ControlStateError::NotFound(_)) => card_not_found(),
+        CardCommandError::Missing | CardCommandError::Storage(ControlStateError::NotFound(_)) => {
+            card_not_found()
+        }
         CardCommandError::Storage(
             ControlStateError::InvalidRequest(_) | ControlStateError::Conflict(_),
         )
@@ -171,84 +161,37 @@ fn map_command_error(error: CardCommandError) -> ApiError {
     }
 }
 
-impl ControlApiState {
-    async fn receipt(
-        &self,
-        request: &CardCommandRequest,
-    ) -> Result<Option<CardCommandReceipt>, ApiError> {
-        let Some(receipt) = self
-            .control_state
-            .card_command_receipt(&request.token_id, &request.key, request.now_ms)
-            .await
-            .map_err(map_control_state_error)?
-        else {
-            return Ok(None);
-        };
-        if receipt.fingerprint != request.fingerprint {
-            return Err(ApiError::conflict(
-                "idempotency_key_reused",
-                "此命令鍵已用於其他請求。",
-            ));
+fn map_admission_error(error: CardAdmissionError) -> ApiError {
+    match error {
+        CardAdmissionError::Command(error) => map_command_error(error),
+        CardAdmissionError::Lookup(error) => map_control_state_error(error),
+        CardAdmissionError::Token(error) => map_access_token_service_error(error),
+        CardAdmissionError::Clock(error) => ApiError::internal(error),
+        CardAdmissionError::InactiveToken => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_bearer",
+            "需要有效的訪問令牌。",
+        ),
+        CardAdmissionError::ResetInProgress => {
+            ApiError::conflict("reset_in_progress", "全賬戶清理尚未完成。")
         }
-        Ok(Some(receipt))
+        CardAdmissionError::KeyReused => {
+            ApiError::conflict("idempotency_key_reused", "此命令鍵已用於其他請求。")
+        }
     }
+}
 
-    async fn admit(
-        &self,
-        mut request: CardCommandRequest,
-        if_match: String,
-    ) -> Result<Response, ApiError> {
-        let _guard = self.reset_cleanup.lock_mutations().await;
-        if !self
-            .access_tokens
-            .has_active_scope(&request.token_id, AccessTokenScope::CommandCards)
-            .await
-            .map_err(map_access_token_service_error)?
-        {
-            return Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "invalid_bearer",
-                "需要有效的訪問令牌。",
-            ));
-        }
-        request.now_ms = unix_timestamp_ns().map_err(ApiError::internal)? / 1_000_000;
-        if trading_reset_api::blocks_card_write(self).await {
-            return Err(ApiError::conflict(
-                "reset_in_progress",
-                "全賬戶清理尚未完成。",
-            ));
-        }
-
-        if let Some(receipt) = self.receipt(&request).await? {
-            if !request.action.is_rebalance() {
-                self.hedging_runtime
-                    .recover_card_settings(&request.card_id, receipt.revision)
-                    .await;
-            }
-            return Ok(accepted(&request.card_id, &receipt));
-        }
-
-        let id = request.card_id.clone();
-        let (_, revision) = self
-            .control_state
-            .load_card_version(&id)
-            .await
-            .map_err(map_control_state_error)?
-            .ok_or_else(card_not_found)?;
-        let wildcard_close = matches!(request.action, CardCommand::Close {}) && if_match == "*";
-        if !wildcard_close && settings_etag(&id, revision) != if_match {
-            return Err(map_control_state_error(
-                ControlStateError::StaleCardSettings,
-            ));
-        }
-        request.expected_revision = revision;
-        let receipt = self
-            .hedging_runtime
-            .execute_card_command(request, wildcard_close)
-            .await
-            .map_err(map_command_error)?;
-        Ok(accepted(&id, &receipt))
+fn parse_if_match(id: &str, value: &str) -> CardPrecondition {
+    if value == "*" {
+        return CardPrecondition::Any;
     }
+    // Compare the canonical tag after extracting its revision, including the card identity.
+    let revision = value
+        .strip_suffix('"')
+        .and_then(|tag| tag.strip_prefix(&format!("\"card-settings-{:x}-", Sha256::digest(id))))
+        .and_then(|revision| revision.parse::<i64>().ok())
+        .filter(|revision| settings_etag(id, *revision) == value);
+    revision.map_or(CardPrecondition::Mismatch, CardPrecondition::Revision)
 }
 
 pub(super) fn command_fingerprint(
@@ -275,6 +218,7 @@ async fn command(
     let if_match = required_header(&headers, "if-match", "if_match_required", 128)?;
     let Json(action) = payload
         .map_err(|_| ApiError::bad_request("invalid_card_command", "卡片命令或參數無效。"))?;
+    let precondition = parse_if_match(&id, if_match);
     let request = CardCommandRequest {
         token_id: identity.id,
         key: key.to_owned(),
@@ -285,11 +229,23 @@ async fn command(
         expected_revision: 0,
         now_ms: unix_timestamp_ns().map_err(ApiError::internal)? / 1_000_000,
     };
-    let if_match = if_match.to_owned();
     // Once admitted, disconnecting the HTTP client must not cancel the durable handoff.
-    tokio::spawn(async move { state.admit(request, if_match).await })
-        .await
-        .map_err(|error| ApiError::internal(error.into()))?
+    tokio::spawn(async move {
+        let id = request.card_id.clone();
+        let receipt = state
+            .hedging_runtime
+            .admit_card_command(
+                state.reset_cleanup.as_ref(),
+                &state.access_tokens,
+                request,
+                precondition,
+            )
+            .await
+            .map_err(map_admission_error)?;
+        Ok(accepted(&id, &receipt))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.into()))?
 }
 
 #[cfg(test)]
@@ -308,6 +264,19 @@ mod validation_tests {
         let tag = settings_etag("card", 2);
         assert_ne!(tag, settings_etag("card", 3));
         assert_ne!(tag, settings_etag("another", 2));
+        assert!(matches!(
+            parse_if_match("card", &tag),
+            CardPrecondition::Revision(2)
+        ));
+        assert!(matches!(
+            parse_if_match("another", &tag),
+            CardPrecondition::Mismatch
+        ));
+        assert!(matches!(
+            parse_if_match("card", &tag.replace("-2", "-02")),
+            CardPrecondition::Mismatch
+        ));
+        assert!(matches!(parse_if_match("card", "*"), CardPrecondition::Any));
         headers.append(header::IF_MATCH, HeaderValue::from_str(&tag).unwrap());
         assert_eq!(
             required_header(&headers, "if-match", "if_match_required", 128).unwrap(),

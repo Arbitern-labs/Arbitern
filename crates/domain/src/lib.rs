@@ -43,7 +43,7 @@ mod venue;
 pub use futures_ratio::{
     FUTURES_RATIO_STRATEGY_ID, FuturesRatioConfig, SPOT_RATIO_STRATEGY_ID, futures_ratio_strategy,
     is_position_cycle_strategy, is_ratio_strategy, ratio_strategy_accepts_markets,
-    spot_ratio_strategy,
+    ratio_strategy_for_markets, spot_ratio_strategy,
 };
 pub use ledger::{
     BalanceAdjustmentFact, BorrowRepayAction, BorrowRepayFact, ExchangeAcknowledgementFact,
