@@ -196,6 +196,14 @@ impl MarketPipelineControl for NoPipelines {
     }
 }
 
+fn test_deno() -> Option<PathBuf> {
+    let deno = resolve_deno().unwrap();
+    if deno.is_none() {
+        eprintln!("skipping plugin runtime test: Deno is unavailable");
+    }
+    deno
+}
+
 struct Server {
     runtime: PluginRuntime,
     shutdown: CancellationToken,
@@ -211,16 +219,15 @@ impl Server {
         directory: &Path,
         db: Arc<SqlitePersistenceAdapter>,
         tokens: Arc<AccessTokenService>,
+        deno: &Path,
     ) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let shutdown = CancellationToken::new();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let deno = env::var_os("ARBITERN_DENO_BIN")
-            .map_or_else(|| repo.join(".claude/tools/deno/deno"), PathBuf::from);
         let paths = RuntimePaths {
             bundled: directory.join("bundled"),
             sdk: repo.join("plugins/sdk"),
-            deno,
+            deno: Some(deno.to_path_buf()),
         };
         let (runtime, api) = PluginRuntime::prepare_with_paths(
             directory,
@@ -380,9 +387,11 @@ fn approval(scopes: &[&str], symbols: &[&str]) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "requires the pinned Deno binary; run explicitly using the documented command"]
 #[allow(clippy::too_many_lines)] // The acceptance covers one persisted lifecycle across both Core startups.
 async fn plugin_runtime_deno_lifecycle() {
+    let Some(deno) = test_deno() else {
+        return;
+    };
     let directory = Directory::new();
     let bundled = directory.0.join("bundled/bundled-probe");
     fs::create_dir_all(bundled.join("panel")).unwrap();
@@ -396,7 +405,7 @@ async fn plugin_runtime_deno_lifecycle() {
 
     let db = Arc::new(SqlitePersistenceAdapter::open(directory.0.join("plugins.sqlite3")).unwrap());
     let tokens = Arc::new(AccessTokenService::new(db.clone()));
-    let server = Server::start(&directory.0, db.clone(), tokens.clone()).await;
+    let server = Server::start(&directory.0, db.clone(), tokens.clone(), &deno).await;
     let _stop_on_failure = server.shutdown.clone().drop_guard();
     server.wait_status("bundled-probe", "disabled").await;
     assert!(
@@ -676,7 +685,7 @@ async fn plugin_runtime_deno_lifecycle() {
 
     let orphan = directory.0.join("plugins/orphan/package");
     fs::create_dir_all(&orphan).unwrap();
-    let server = Server::start(&directory.0, db.clone(), tokens).await;
+    let server = Server::start(&directory.0, db.clone(), tokens, &deno).await;
     let _stop_on_failure = server.shutdown.clone().drop_guard();
     assert!(!orphan.exists());
     server.wait_status(ID, "ready").await;
@@ -727,9 +736,11 @@ async fn plugin_runtime_deno_lifecycle() {
 }
 
 #[tokio::test]
-#[ignore = "requires the pinned Deno binary; run explicitly using the documented command"]
 #[allow(clippy::too_many_lines)] // One installed process lifecycle covers denial, approval and revocation.
 async fn bundled_opportunities_requires_exact_source_approval() {
+    let Some(deno) = test_deno() else {
+        return;
+    };
     let directory = Directory::new();
     for (id, files) in [
         (
@@ -754,6 +765,7 @@ async fn bundled_opportunities_requires_exact_source_approval() {
         &directory.0,
         db.clone(),
         Arc::new(AccessTokenService::new(db)),
+        &deno,
     )
     .await;
     let _stop_on_failure = server.shutdown.clone().drop_guard();
@@ -925,9 +937,11 @@ fn plugin_database_enforces_isolation_and_limits() {
 }
 
 #[tokio::test]
-#[ignore = "requires the pinned Deno executable"]
 #[allow(clippy::too_many_lines)] // Keep approval and the two-stream check on one instance.
 async fn bundled_notifications_uses_approved_hosts_and_subjects() {
+    let Some(deno) = test_deno() else {
+        return;
+    };
     let directory = Directory::new();
     let id = "notifications";
     let bundled = directory.0.join("bundled").join(id);
@@ -943,6 +957,7 @@ async fn bundled_notifications_uses_approved_hosts_and_subjects() {
         &directory.0,
         db.clone(),
         Arc::new(AccessTokenService::new(db)),
+        &deno,
     )
     .await;
     let _stop_on_failure = server.shutdown.clone().drop_guard();
