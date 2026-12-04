@@ -8,15 +8,15 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600&display=swap" rel="stylesheet">
 <!-- 方案 A2：沿用方案 A 的結構、數據與交互；共用樣式之上疊加 A2 的視覺令牌與佈局 -->
-<link rel="stylesheet" href="prototype.css?v=a2-1">
-<link rel="stylesheet" href="prototype-a2.css?v=a2-1">
+<link rel="stylesheet" href="prototype.css?v=a2-2">
+<link rel="stylesheet" href="prototype-a2.css?v=a2-3">
 </head>
 <body data-layout-key="a2-layout">
 <div id="app" data-mview="watch">
   <header class="topbar">
     <div class="brand"><span class="mark2" aria-hidden="true"><i></i><i></i></span><b>arbitern</b></div>
     <nav class="pages" id="pages" role="tablist" aria-label="頁面"></nav>
-    <button class="cmd" data-act="palette" aria-label="打開命令面板"><span>搜尋價差或命令</span><kbd>⌘K</kbd></button>
+    <button class="cmd" data-act="palette" aria-label="打開命令面板"><span>搜尋</span><kbd>⌘K</kbd></button>
     <div class="tb-right">
       <span class="proto" data-tip="全部行情、倉位、訂單與交易所品種都是示意數據。&#10;原型不連接控制 API，不會下單。">原型 · 模擬數據</span>
       <button class="btn ghost" id="demo-toggle" data-act="demo">空工作區</button>
@@ -50,6 +50,6 @@
 <script src="prototype-a-data.js?v=20261014f"></script>
 <script src="prototype-a.js?v=20261014f"></script>
 <script src="prototype-a-ui.js?v=20261014f"></script>
-<script src="prototype-a2.js?v=a2-1"></script>
+<script src="prototype-a2.js?v=a2-3"></script>
 </body>
 </html>

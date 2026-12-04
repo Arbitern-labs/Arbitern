@@ -1,7 +1,7 @@
 /* 方案 A2：在方案 A 的結構與交互之上換一套更柔和的交易終端外觀。
    負責：繁體中文顯示、價差頭部（兩腿選擇與關鍵數值）、兩腿行情表、四種圖表（歷史價差 / 開平倉價差 / 資金費率差 / 兩腿價格）、
    右側規則面板（每腿槓桿、入場 / 出場線、規模上限滑杆、執行選項、主按鈕與每腿保證金摘要）。
-   不負責：數據、規則校驗、保存、平倉、配平、添加價差、機會頁、命令面板與底部記錄——這些全部複用方案 A 的同名函數。 */
+   沿用方案 A 的數據與操作，補充浮層、抽屜與捲動閱讀行為。 */
 'use strict';
 
 /* ---------- 繁體顯示：方案 A 的文案是簡體，這裡在寫入頁面前統一轉換（只轉顯示，不改數據） ---------- */
@@ -92,17 +92,17 @@ function renderCenter() {
   el.classList.toggle('a2-empty', !s);
   if (!state.spreads.length) {
     el.innerHTML = `<div class="cempty"><div class="glyph" aria-hidden="true"></div><div class="big">還沒有價差</div>
-      <div>選兩個市場組成一個價差，系統才開始訂閱它們的行情。<br>兩條腿可以來自不同交易所、不同產品，也可以是不同的幣。</div>
+      
       <div style="display:flex;gap:8px;margin-top:8px"><button class="btn primary" data-act="add-open">+ 添加價差</button><button class="btn" data-act="page" data-v="opps">看看當前機會</button></div>
-      <div class="keys"><span><kbd>N</kbd> 添加價差</span><span><kbd>⌘K</kbd> 命令面板</span><span><kbd>↑</kbd> <kbd>↓</kbd> 切換價差</span></div></div>`;
+</div>`;
     return;
   }
   if (!s) {
-    el.innerHTML = '<div class="cempty"><div class="big">選擇一個價差</div><div>在左側自選中點選，或按 ↑ ↓ 切換。</div></div>';
+    el.innerHTML = '<div class="cempty"><div class="big">選擇一個價差</div></div>';
     return;
   }
   const leg = (m, k) => `<div class="pleg ${k === 'a' ? 'long' : 'short'}" data-tip="${esc(legTip(m, k === 'a' ? 'A · 買入腿（建倉時買入）' : 'B · 賣出腿（建倉時賣出）'))}">
-      ${a2Vb(m.venue, 'lg')}<div class="plt"><small><span class="side">${k === 'a' ? '買入 · 多' : '賣出 · 空'}</span>${k.toUpperCase()} 腿</small><b>${esc(a2Leg(m))}</b><span class="psym num">${esc(m.symbol)}</span></div></div>`;
+      ${a2Vb(m.venue, 'lg')}<div class="plt"><small><span class="side">${k === 'a' ? '買入 · 多' : '賣出 · 空'}</span></small><b>${esc(a2Leg(m))}</b><span class="psym num">${esc(m.symbol)}</span></div></div>`;
   el.innerHTML = `<div class="a2-main">
       <div class="card pcard">
         <div class="pairbar">
@@ -125,7 +125,7 @@ function renderCenter() {
     </div>
     <aside class="a2-side" aria-label="策略規則">
       <div class="rpanel" id="rulebar"></div>
-      <aside class="rdrawer" id="rdrawer" hidden aria-label="更多設置"></aside>
+      <aside class="rdrawer" id="rdrawer" hidden role="dialog" aria-modal="true" aria-label="更多設置"></aside>
     </aside>`;
   bindChart();
   updateCenterLive();
@@ -183,7 +183,7 @@ function a2LevSelect(f, m, v) {
 function ruleBarHTML(s, d) {
   const ratio = d.basis === 'ratio', q = quoteLabel(s), ub = unitBtnHTML(d), base = a2Base(s, d);
   const legCol = (m, k) => `<div class="lc ${k === 'a' ? 'long' : 'short'}">
-      <div class="lch"><span class="side">${k === 'a' ? '買入 · 多' : '賣出 · 空'}</span><span class="ioc" data-tip="兩腿都用 IOC 限價單：按盤口價加滑點下單，未成交部分立即撤銷">IOC 限價</span></div>
+      <div class="lch"><span class="side">${k === 'a' ? '買入 · 多' : '賣出 · 空'}</span></div>
       <div class="lcn">${a2Vb(m.venue)}<b>${esc(VENUES[m.venue].name)}</b><span class="mute">${A2_PROD[m.product]}</span></div>
       ${a2LevSelect(k === 'a' ? 'levA' : 'levB', m, d[k === 'a' ? 'levA' : 'levB'])}</div>`;
   const pct = base ? clamp(Math.round((d.max / base) * 100), 0, 100) : 0;
@@ -202,22 +202,20 @@ function ruleBarHTML(s, d) {
         <div class="sf" data-tip="入場 / 出場線：價差越過一條線就開倉或平倉&#10;倉位梯度：按價差分檔開倉、分檔減倉（在「更多設置」裡編輯各檔）"><label>觸發方式</label>${dseg('trig', [['line', '兩條線'], ['ladder', '梯度']], d.trig)}</div>
       </div>
       ${ratio ? stripField({ label: '基準值 R', f: 'R', val: d.R, w: 0, tip: `當前比值 ${fmt(currentRatio(s), 4)}（A ÷ B）` }) : ''}
-      ${d.trig === 'ladder' ? '<div class="rp-note">梯度模式：首個開倉檔 / 清倉檔即圖上的入場 / 出場線，各檔在「更多設置」裡編輯。</div>' : `<div class="rp-grid">
+      ${d.trig === 'ladder' ? '<button class="btn sm" data-act="more" aria-haspopup="dialog">編輯梯度</button>' : `<div class="rp-grid">
         ${stripField({ label: ratio ? '入場偏離' : '入場線', f: 'entry', val: dispVal(d, d.entry), unitHTML: ub, w: 0, tip: `${ratio ? '偏離' : '可建倉價差（A 賣一 / B 買一）'}高於此值時建倉\n也可以在圖上直接拖動入場線` })}
-        ${stripField({ label: ratio ? '出場偏離' : '出場線', f: 'exit', val: dispVal(d, d.exit), unitHTML: ub, w: 0, tip: `${ratio ? '偏離' : '可平倉價差（A 買一 / B 賣一）'}低於此值時平倉\n也可以在圖上直接拖動出場線` })}</div>
-      <div class="rp-note">價差<b class="acc2">升到入場線以上</b>就分批建倉，<b class="exi2">回落到出場線以下</b>就平倉。</div>`}
-      <div class="sf"><label>規模上限 <span class="mute">· 每腿名義價值，只限制建倉</span></label>
+        ${stripField({ label: ratio ? '出場偏離' : '出場線', f: 'exit', val: dispVal(d, d.exit), unitHTML: ub, w: 0, tip: `${ratio ? '偏離' : '可平倉價差（A 買一 / B 賣一）'}低於此值時平倉\n也可以在圖上直接拖動出場線` })}</div>`}
+      <div class="sf"><label for="f-max" data-tip="每腿名義價值，只限制建倉">規模上限</label>
         <div class="inp" id="box-max"><input id="f-max" data-f="max" inputmode="decimal" autocomplete="off" value="${esc(d.max)}"><span class="u">${q}</span></div></div>
-      ${base ? `<div class="pslider"><input type="range" id="a2-pct" min="0" max="100" step="1" value="${pct}" aria-label="規模上限佔可用保證金的比例" style="--p:${pct}%">
-        <div class="pticks">${[0, 25, 50, 75, 100].map((p) => `<button data-act="a2-pct" data-v="${p}">${p}%</button>`).join('')}<span class="num" id="a2-pctv">${pct}%</span></div>
-        <div class="fhint">按兩腿中較小的可用保證金 × 槓桿計算，約 ${fmt(base, 0)} ${q}</div></div>` : '<div class="fhint">未讀到其中一腿的可用保證金，請直接填寫金額</div>'}
-      <div class="sf" data-tip="每批按盤口深度與交易所最小額在此範圍內定量"><label>單筆金額 <span class="mute">· 每批下單的範圍</span></label><div class="pair2"><div class="inp" id="box-omin"><input data-f="omin" inputmode="decimal" autocomplete="off" value="${esc(d.omin)}"></div><span class="sep">–</span><div class="inp" id="box-omax"><input data-f="omax" inputmode="decimal" autocomplete="off" value="${esc(d.omax)}"><span class="u">${q}</span></div></div></div>
+      ${base ? `<div class="pslider" data-tip="按兩腿中較小的可用保證金 × 槓桿計算，約 ${fmt(base, 0)} ${q}"><input type="range" id="a2-pct" min="0" max="100" step="1" value="${pct}" aria-label="規模上限佔可用保證金的比例" style="--p:${pct}%">
+        <div class="pticks">${[0, 25, 50, 75, 100].map((p) => `<button data-act="a2-pct" data-v="${p}">${p}%</button>`).join('')}<span class="num" id="a2-pctv">${pct}%</span></div></div>` : '<div class="fhint">未讀到其中一腿的可用保證金，請直接填寫金額</div>'}
+      <div class="sf" data-tip="每批按盤口深度與交易所最小額在此範圍內定量"><label>單筆金額</label><div class="pair2"><div class="inp" id="box-omin"><input data-f="omin" inputmode="decimal" autocomplete="off" value="${esc(d.omin)}"></div><span class="sep">–</span><div class="inp" id="box-omax"><input data-f="omax" inputmode="decimal" autocomplete="off" value="${esc(d.omax)}"><span class="u">${q}</span></div></div></div>
       <div class="rp-grid">
         <div class="sf" data-tip="標準：常規節奏&#10;快速：更積極地吃單&#10;穩健：更慢、更少滑點"><label>執行速度</label><div class="seg">${SPEEDS.map(([k, l]) => `<button class="${d.speed === k ? 'on' : ''}" data-act="speed" data-v="${k}">${l}</button>`).join('')}</div></div>
         ${stripField({ label: '滑點', f: 'slip', val: d.slip, unit: 'tick', w: 0, tip: 'IOC 限價相對盤口的偏移' })}
       </div>
       <div class="rp-checks">${dcheck('single', d.single, '單回合', '建倉並平倉一次後自動暫停')}${dcheck('reduceOnly', d.reduceOnly, '只減倉', '不再開新倉')}</div>
-      <button class="rp-more" data-act="more" aria-expanded="${!!state.drawer}"><span>更多設置<span class="rb-n" id="r-more-n"></span></span><small>止損 · 風控 · 梯度 · 定時調倉 · 提醒</small><i aria-hidden="true">›</i></button>
+      <button class="rp-more" data-act="more" aria-expanded="${!!state.drawer}"><span>更多設置<span class="rb-n" id="r-more-n"></span></span><i aria-hidden="true">›</i></button>
       <div class="rp-margin" id="a2-margin"></div>
     </div>
     <div class="rp-foot">
@@ -457,7 +455,7 @@ function a2DrawFunding(g, W, H, s, C) {
   if (!fa && !fb) {
     g.fillStyle = C.text3; g.font = `13px ${C.font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText('兩條腿都不是永續合約，沒有資金費', W / 2, H / 2);
-    a2Legend([['', '<span class="mute">現貨與交割合約不收資金費</span>']]);
+    a2Legend([]);
     return;
   }
   const c = a2Carry(s), diff = c && !c.mixed ? pts.map((_, i) => (fb ? fb[i] : 0) - (fa ? fa[i] : 0)) : null;
@@ -487,7 +485,7 @@ function a2DrawFunding(g, W, H, s, C) {
     ${fb ? `<div class="r"><span>B ${esc(VENUES[s.b.venue].name)}</span><span class="num">${fmtS(fb[i], 4)}%</span></div>` : ''}
     ${diff ? `<div class="r"><span>差值（B − A）</span><span class="num">${fmtS(diff[i], 4)}%</span></div>` : ''}<div class="mute" style="margin-top:2px">均按 8 小時折算</div>`);
   a2Legend([
-    ...(diff ? [['sw am', '資金費率差 · 8h', `${fmtS(diff[n - 1], 4)}%`, '做空 B 收取、做多 A 支付；右軸'], ['', '<span class="mute">右軸</span>']] : [['', '<span class="mute">兩腿結算週期不同，不直接相減</span>']]),
+    ...(diff ? [['sw am', '資金費率差 · 8h', `${fmtS(diff[n - 1], 4)}%`, '做空 B 收取、做多 A 支付；右軸']] : [['', '<span class="mute">兩腿結算週期不同，不直接相減</span>']]),
     ...(fa ? [['dot a', `A ${esc(VENUES[s.a.venue].name)}`, `${fmtS(fa[n - 1], 4)}%`]] : []),
     ...(fb ? [['dot b', `B ${esc(VENUES[s.b.venue].name)}`, `${fmtS(fb[n - 1], 4)}%`]] : []),
     ['', '<span class="mute">左軸 · 折算 8 小時</span>'],
@@ -515,7 +513,7 @@ function a2DrawLegs(g, W, H, s, C) {
     <div class="r"><span>A ${esc(a2Leg(s.a))}</span><span class="num">${fmtPx(L[i].a)}</span></div>
     <div class="r"><span>B ${esc(a2Leg(s.b))}</span><span class="num">${fmtPx(L[i].b)}</span></div>
     <div class="r"><span>中位價差</span><span class="num">${fmtVal(s, pts[i].x)}</span></div>`);
-  a2Legend([['sw am', `B ${esc(a2Leg(s.b))}`, fmtPx(L[n - 1].b), '右軸'], ['sw ga', `A ${esc(a2Leg(s.a))}`, fmtPx(L[n - 1].a), '左軸'], ['', '<span class="mute">兩腿中間價 · 左軸 A，右軸 B</span>']]);
+  a2Legend([['sw am', `B ${esc(a2Leg(s.b))}`, fmtPx(L[n - 1].b), '右軸'], ['sw ga', `A ${esc(a2Leg(s.a))}`, fmtPx(L[n - 1].a), '左軸']]);
 }
 /** 懸停：豎線 + 各序列上的圓點；提示內容由各圖提供。 */
 let a2HoverTip = null;
@@ -538,10 +536,13 @@ function bindChart() {
     return null;
   };
   const tipEl = () => $('#xtip');
-  const place = (x, y, rect) => {
-    const t = tipEl(), tw = t.offsetWidth, th = t.offsetHeight;
-    t.style.left = `${x + 16 + tw > rect.width - 80 ? x - tw - 16 : x + 16}px`;
-    t.style.top = `${clamp(y + 14, 4, rect.height - th - 4)}px`;
+  const place = (e) => {
+    const t = tipEl();
+    const content = document.createElement('div');
+    content.className = 'a2-tip-body';
+    content.append(...t.childNodes);
+    t.append(content);
+    a2ShowTip(t, a2Point(e.clientX, e.clientY));
   };
   cv.addEventListener('pointerdown', (e) => {
     const rect = cv.getBoundingClientRect(), f = lineAt(e.clientY - rect.top);
@@ -553,7 +554,7 @@ function bindChart() {
   const endDrag = () => { if (!state.dragLine) return; state.dragLine = null; cv.style.cursor = ''; hideXtip(); };
   cv.addEventListener('pointerup', endDrag);
   cv.addEventListener('pointercancel', endDrag);
-  cv.addEventListener('pointermove', (e) => {
+  const showChartPoint = (e) => {
     const rect = cv.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top, s = current();
     if (!s) return;
     if (state.dragLine && geom) {
@@ -565,7 +566,7 @@ function bindChart() {
       updateRuleState(); drawChart(); a2Live(s);
       const t = tipEl();
       t.innerHTML = `<div class="r"><span class="${f === 'entry' ? 'acc2' : 'exi2'}">${f === 'entry' ? '入場線' : '出場線'}</span><span class="num">${fmtVal(s, d[f])}</span></div><div class="mute" style="margin-top:2px">鬆開後點「保存規則」生效</div>`;
-      t.style.display = 'block'; place(x, y, rect);
+      t.style.display = 'block'; place(e);
       return;
     }
     cv.style.cursor = lineAt(y) ? 'ns-resize' : '';
@@ -584,17 +585,23 @@ function bindChart() {
       if (f) body += `<div class="r" style="margin-top:3px"><span class="${f.type === 'in' ? 'acc2' : 'exi2'}">${f.type === 'in' ? '建倉' : '平倉'}</span><span class="num">${f.type === 'in' ? '入場' : '出場'} ${fmtVal(s, f.v)}</span></div>`;
     }
     t.innerHTML = `<div class="mute num" style="margin-bottom:4px">${md(p.t)} ${hm(p.t)} UTC</div>${body}`;
-    t.style.display = 'block'; place(x, y, rect);
+    t.style.display = 'block'; place(e);
+  };
+  cv.addEventListener('pointermove', showChartPoint);
+  cv.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'touch') showChartPoint(e);
   });
-  cv.addEventListener('pointerleave', () => { if (!state.dragLine) hideXtip(); });
+  cv.addEventListener('pointerleave', (e) => {
+    if (!state.dragLine && e.pointerType !== 'touch') hideXtip();
+  });
 }
 
 /* ---------- 交互：圖表標籤、週期、規模滑杆、一鍵開倉；兩處同名輸入框保持同步 ---------- */
 Object.assign(ACTIONS, {
   ctab: (b) => { state.ctab = b.dataset.v; state.hover = null; $$('.ctab').forEach((x) => { const on = x.dataset.v === state.ctab; x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); }); drawChart(); },
   tf: (b) => { state.tf = b.dataset.v; state.hover = null; $$('.tfs button').forEach((x) => x.classList.toggle('on', x.dataset.v === state.tf)); drawChart(); },
-  more: () => { if (!state.drawer) renderRule(); setDrawer(!state.drawer); },
-  'a2-pct': (b) => a2SetPct(+b.dataset.v),
+  more: (b) => setDrawer(!state.drawer, b),
+  'a2-pct': (b) => { a2SetPct(+b.dataset.v); a2DismissTip(b); },
   'a2-oc-open': () => {
     const s = current();
     if (!s?.rule) return;
@@ -636,3 +643,592 @@ document.addEventListener('input', (e) => {
   if (f === 'max' || f === 'levA' || f === 'levB') a2SyncSlider();
   if (f === 'entry' || f === 'exit') a2Live(current());
 });
+
+/* ---------- 浮層共用可用區域與定位 ---------- */
+const A2_BARS = '.topbar, .statusbar, .mnav';
+const a2Mobile = matchMedia('(max-width: 860px)');
+const a2Point = (x, y) => ({ left: x, right: x, top: y, bottom: y, width: 0, height: 0 });
+function a2Bounds() {
+  const view = window.visualViewport;
+  const left = view?.offsetLeft ?? 0, top = view?.offsetTop ?? 0;
+  const width = view?.width ?? innerWidth, height = view?.height ?? innerHeight;
+  const bars = [...$$(A2_BARS)].filter((bar) => bar.getClientRects().length).map((bar) => bar.getBoundingClientRect());
+  return {
+    left: left + 8, right: left + width - 8,
+    top: Math.max(top, ...bars.filter((r) => r.top < top + height / 2).map((r) => r.bottom)) + 8,
+    bottom: Math.min(top + height, ...bars.filter((r) => r.top >= top + height / 2).map((r) => r.top)) - 8,
+  };
+}
+
+const A2_ACTIONS_AND_BARS = `${A2_BARS}, .btn.primary, [data-act="a2-oc-open"], [data-act="close-all"],
+  .rp-foot, .rfoot, .mhead, .mfoot, .pfoot, .sfoot, .rdrawer .ph, .odrawer > .ph, .odrawer > .rsec,
+  .tbar, .otool, .a2-progress, th`;
+const A2_AVOID = `${A2_ACTIONS_AND_BARS}, button, input, select, textarea, a[href], [role="tab"]`;
+const a2Intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+const a2RectArea = (r) => (r.right - r.left) * (r.bottom - r.top);
+
+function a2AvoidRects(el, avoid, area) {
+  return [...$$(avoid)].flatMap((node) => {
+    if (node.contains(el) || el.contains(node) || !node.getClientRects().length) return [];
+    if (node.closest('[inert]') && !node.matches(A2_ACTIONS_AND_BARS)) return [];
+    let { left, right, top, bottom } = node.getBoundingClientRect();
+    for (let parent = node.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(parent);
+      if (overflowX === 'visible' && overflowY === 'visible') continue;
+      const r = parent.getBoundingClientRect();
+      if (overflowX !== 'visible') { left = Math.max(left, r.left); right = Math.min(right, r.right); }
+      if (overflowY !== 'visible') { top = Math.max(top, r.top); bottom = Math.min(bottom, r.bottom); }
+    }
+    if (left >= right || top >= bottom) return [];
+    const r = { left: left - 6, right: right + 6, top: top - 6, bottom: bottom + 6 };
+    return a2Intersects(r, area) ? [r] : [];
+  });
+}
+
+function a2FreeRects(area, obstacles) {
+  let rooms = [area];
+  for (const r of obstacles) {
+    rooms = rooms.flatMap((box) => a2Intersects(box, r) ? [
+      { ...box, right: r.left }, { ...box, left: r.right },
+      { ...box, bottom: r.top }, { ...box, top: r.bottom },
+    ].filter((part) => part.right - part.left >= 24 && part.bottom - part.top >= 24) : [box]);
+    rooms = rooms.filter((box, i) => !rooms.some((other, j) => i !== j
+      && other.left <= box.left && other.right >= box.right && other.top <= box.top && other.bottom >= box.bottom
+      && (j < i || a2RectArea(other) > a2RectArea(box))));
+  }
+  return rooms;
+}
+
+function a2Place(el, { anchor, arrow = false, dock = 'center', area = a2Bounds(), avoid } = {}) {
+  el.classList.add('a2-float');
+  el.style.visibility = '';
+  const measure = (box) => {
+    const width = Math.max(0, box.right - box.left), height = Math.max(0, box.bottom - box.top);
+    el.style.maxWidth = `${width}px`;
+    el.style.setProperty('--a2-float-width', `${width}px`);
+    el.style.maxHeight = `${height}px`;
+    if (arrow) {
+      const style = getComputedStyle(el);
+      const edge = (side) => parseFloat(style[`padding${side}`]) + parseFloat(style[`border${side}Width`]);
+      el.style.setProperty('--tip-height', `${Math.max(0, height - edge('Top') - edge('Bottom'))}px`);
+      el.style.setProperty('--tip-width', `${Math.max(0, Math.min(width, 320) - edge('Left') - edge('Right'))}px`);
+    }
+    return el.getBoundingClientRect();
+  };
+  const obstacles = avoid ? a2AvoidRects(el, avoid, area) : [];
+  const cx = anchor && (anchor.left + anchor.right) / 2, cy = anchor && (anchor.top + anchor.bottom) / 2;
+  const gap = arrow ? 10 : 6;
+  const directions = anchor ? {
+    s: { ...area, top: Math.max(area.top, anchor.bottom + gap) },
+    n: { ...area, bottom: Math.min(area.bottom, anchor.top - gap) },
+    e: { ...area, left: Math.max(area.left, anchor.right + gap) },
+    w: { ...area, right: Math.min(area.right, anchor.left - gap) },
+  } : { '': area };
+  const candidates = (box, side, w, h) => {
+    const { left, right, top, bottom } = box;
+    const x = dock === 'right' || dock === 'toast' ? right - w : (left + right - w) / 2;
+    const y = dock === 'bottom' || dock === 'toast' ? bottom - h : (top + bottom - h) / 2;
+    if (!side) return [['', x, y]];
+    if (side === 'e' || side === 'w') return [[side, side === 'e' ? left : right - w, cy - h / 2]];
+    const py = side === 's' ? top : bottom - h;
+    return arrow ? [[side, cx - w / 2, py], [side + 'e', cx - 12, py], [side + 'w', cx - w + 12, py]]
+      : [[side, anchor.left, py]];
+  };
+  const anchorGap = ({ side, x, y, w, h }) => ({
+    s: () => y - anchor.bottom, n: () => anchor.top - y - h,
+    e: () => x - anchor.right, w: () => anchor.left - x - w,
+  })[side[0]]();
+  const fit = (box, [side, px, py], w, h) => {
+    if (box.right - box.left < w || box.bottom - box.top < h) return null;
+    const x = clamp(px, box.left, box.right - w), y = clamp(py, box.top, box.bottom - h);
+    if (obstacles.some((r) => a2Intersects(r, { left: x, right: x + w, top: y, bottom: y + h }))) return null;
+    return { side, x, y, w, h, shift: Math.abs(x - px) + Math.abs(y - py) };
+  };
+  const { width: w, height: h } = measure(area);
+  let placement = Object.entries(directions).flatMap(([side, box]) =>
+    candidates(box, side, w, h).map((candidate) => fit(box, candidate, w, h)).filter(Boolean)
+  ).sort((a, b) => a.shift - b.shift)[0];
+  if (!placement) {
+    // 從各方向扣除操作控件，再用最大的可用區域容納可捲動的內容。
+    const rooms = Object.entries(directions).flatMap(([side, box]) =>
+      a2FreeRects(box, obstacles).map((room) => ({ side, room }))
+    ).filter(({ room }) => room.right - room.left >= 24 && room.bottom - room.top >= 24)
+      .sort((a, b) => a2RectArea(b.room) - a2RectArea(a.room));
+    if (anchor) {
+      placement = rooms.flatMap(({ side, room }) =>
+        candidates(room, side, w, h).map((candidate) => fit(room, candidate, w, h)).filter(Boolean)
+      ).sort((a, b) => anchorGap(a) + a.shift - anchorGap(b) - b.shift)[0];
+    }
+    for (const { side, room } of rooms) {
+      if (placement) break;
+      const size = measure(room);
+      placement = fit(room, candidates(room, side, size.width, size.height)[0], size.width, size.height);
+    }
+  }
+  if (!placement) { el.style.visibility = 'hidden'; return false; }
+  const { side, x, y } = placement;
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  if (arrow) {
+    el.dataset.side = side;
+    el.toggleAttribute('data-arrow', anchorGap(placement) <= 24);
+    el.style.setProperty('--arrow-x', `${clamp(cx - x, 9, placement.w - 9)}px`);
+    el.style.setProperty('--arrow-y', `${clamp(cy - y, 9, placement.h - 9)}px`);
+  }
+  return true;
+}
+
+const a2Focusable = (el) => [...el.querySelectorAll('button, input, select, textarea, [tabindex="0"]')]
+  .filter((node) => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
+function a2Return(el) {
+  if (!el) return;
+  const { act, id, v } = el.dataset;
+  const selector = [act && `[data-act="${CSS.escape(act)}"]`, id && `[data-id="${CSS.escape(id)}"]`,
+    v && `[data-v="${CSS.escape(v)}"]`].filter(Boolean).join('');
+  (el.isConnected ? el : selector ? $(selector) : null)?.focus({ preventScroll: true });
+}
+
+let a2Menu;
+function a2CloseMenu({ fade = false, restore = true } = {}) {
+  if (!a2Menu) return;
+  const { el, trigger } = a2Menu;
+  a2Menu = null;
+  trigger?.setAttribute('aria-expanded', 'false');
+  if (fade) {
+    el.inert = true;
+    el.removeAttribute('id');
+    el.classList.add('a2-fade');
+    setTimeout(() => el.remove(), 120);
+  } else el.remove();
+  if (restore) a2Return(trigger);
+}
+function a2OpenMenu(el, anchor, trigger) {
+  hideTip();
+  hideXtip();
+  a2Menu = { el, anchor, trigger };
+  trigger?.setAttribute('aria-expanded', 'true');
+  if (!a2Place(el, { anchor, avoid: A2_AVOID })) { a2CloseMenu(); return; }
+  a2Focusable(el).forEach((item) => {
+    item.tabIndex = -1;
+    if (el.getAttribute('role') === 'menu') item.setAttribute('role', 'menuitem');
+  });
+  const selected = el.querySelector('[aria-selected="true"]') || el.querySelector('button:enabled');
+  if (selected) {
+    selected.focus({ preventScroll: true });
+    const item = selected.getBoundingClientRect(), menu = el.getBoundingClientRect();
+    if (item.bottom > menu.bottom) el.scrollTop += item.bottom - menu.bottom;
+  }
+}
+const a2OpenCtxA = openCtx;
+closeCtx = () => { if (a2Menu?.el.id === 'ctx') a2CloseMenu(); else $('#ctx')?.remove(); };
+openCtx = (s, x, y, trigger = document.activeElement, anchor = a2Point(x, y)) => {
+  if (a2Dialog()) return;
+  a2CloseMenu({ restore: false });
+  a2OpenCtxA(s, x, y);
+  if ($('#ctx')) a2OpenMenu($('#ctx'), anchor, trigger);
+};
+document.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('[data-spread]');
+  if (!row) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const trigger = row.querySelector('[data-act="ctx"]');
+  if (e.clientX || e.clientY) openCtx(spreadById(row.dataset.spread), e.clientX, e.clientY, trigger);
+  else if (trigger) ACTIONS.ctx(trigger);
+}, true);
+ACTIONS.ctx = (b) => {
+  const r = b.getBoundingClientRect();
+  openCtx(spreadById(b.dataset.id), r.left, r.bottom, b, r);
+};
+
+const a2RenderRuleWithScroll = renderRule;
+renderRule = function () {
+  const focused = document.activeElement;
+  const field = focused.closest('#rdrawer') ? focused.dataset.f : null;
+  const wasOpen = state.drawer;
+  a2RenderRuleWithScroll();
+  for (const select of $$('#rulebar select')) {
+    select.hidden = true;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'a2-select';
+    button.setAttribute('aria-haspopup', 'listbox');
+    button.setAttribute('aria-expanded', 'false');
+    select.after(button);
+    a2SelectLabel(select);
+  }
+  if (wasOpen && !state.drawer) setDrawer(false);
+  a2ModalState();
+  if (state.drawer && !state.layer && !$('#rdrawer').contains(document.activeElement)) {
+    const target = field ? $('#rdrawer')?.querySelector(`[data-f="${CSS.escape(field)}"]`) : null;
+    (target || $('#rdrawer .ph button'))?.focus({ preventScroll: true });
+  }
+};
+function a2SelectLabel(select) {
+  const label = select.selectedOptions[0]?.textContent || '選擇槓桿';
+  select.nextElementSibling.textContent = label;
+  select.nextElementSibling.setAttribute('aria-label', `${select.getAttribute('aria-label')}，${label}`);
+}
+function a2Select(button) {
+  const alreadyOpen = a2Menu?.trigger === button;
+  a2CloseMenu();
+  if (alreadyOpen) return;
+  const select = button.previousElementSibling;
+  const list = document.createElement('div');
+  list.className = 'ctx';
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', select.getAttribute('aria-label'));
+  for (const option of select.options) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', String(option.selected));
+    item.disabled = option.disabled;
+    item.textContent = option.textContent;
+    item.onclick = () => {
+      a2CloseMenu();
+      select.value = option.value;
+      select.dispatchEvent(new Event('input', { bubbles: true }));
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    list.append(item);
+  }
+  document.body.append(list);
+  a2OpenMenu(list, button.getBoundingClientRect(), button);
+}
+document.addEventListener('input', (e) => {
+  if (e.target.matches('#rulebar [data-f], #rdrawer [data-f]')) $$('#rulebar select').forEach(a2SelectLabel);
+});
+
+function a2ShowTip(el, anchor) {
+  el.style.display = 'block';
+  a2Place(el, { anchor, arrow: true, avoid: A2_AVOID });
+}
+showTip = (trigger) => {
+  const dialog = a2Dialog();
+  if (!trigger.isConnected || !trigger.getClientRects().length || (dialog && !dialog.contains(trigger))) { hideTip(); return; }
+  const tip = $('#tip');
+  if (a2TipTrigger !== trigger) {
+    a2TipTrigger?.removeAttribute('aria-describedby');
+    a2TipTrigger = trigger;
+    trigger.setAttribute('aria-describedby', 'tip');
+  }
+  if (!tip.firstElementChild) tip.innerHTML = '<div class="a2-tip-body"></div>';
+  const body = tip.firstElementChild;
+  if (body.textContent !== a2tw(trigger.dataset.tip)) {
+    body.textContent = trigger.dataset.tip;
+    body.scrollTop = 0;
+  }
+  a2ShowTip(tip, trigger.getBoundingClientRect());
+  tip.toggleAttribute('data-scrollable', body.scrollHeight > body.clientHeight);
+};
+function a2DismissTip(target) {
+  if (a2TipTrigger?.contains(target)) { tipEl = null; hideTip(); }
+}
+document.addEventListener('change', (e) => a2DismissTip(e.target));
+let a2TipTrigger;
+const a2HideTipA = hideTip;
+hideTip = () => {
+  a2HideTipA();
+  $('#tip').removeAttribute('data-scrollable');
+  a2TipTrigger?.removeAttribute('aria-describedby');
+  a2TipTrigger = null;
+};
+
+/* 長內容抽屜與確認框保留標題、操作列，僅捲動中間。 */
+let a2LayerTrigger, a2DrawerTrigger, a2OppTrigger;
+const a2Dialog = () => $('#layer [aria-modal="true"]') || $('#rdrawer:not([hidden])')
+  || $('#odrawer[aria-modal="true"]:not([hidden])');
+const a2RenderLayerA = renderLayer;
+renderLayer = function () {
+  if (state.layer && !$('#layer').firstElementChild) a2LayerTrigger = document.activeElement;
+  a2RenderLayerA();
+  hideTip();
+  hideXtip();
+  const el = $('#layer [aria-modal="true"]');
+  a2ModalState();
+  if (!el) {
+    a2Return(a2LayerTrigger);
+    a2LayerTrigger = null;
+  } else {
+    if (state.layer === 'add') {
+      el.classList.add('a2-add-drawer');
+      el.querySelector('.mbody').tabIndex = 0;
+    }
+    if (state.layer === 'confirm') {
+      el.querySelector('.mbody').tabIndex = 0;
+      el.querySelector('.mfoot [data-act="layer-close"]').focus({ preventScroll: true });
+    }
+  }
+  a2LayoutOverlays();
+};
+confirmDlg = (options) => {
+  closeCtx();
+  state.confirm = options;
+  state.layer = 'confirm';
+  renderLayer();
+};
+const a2SetDrawerA = setDrawer;
+setDrawer = (open, trigger) => {
+  if (open) a2DrawerTrigger = trigger || document.activeElement;
+  for (const button of $$('[data-act="more"]')) button.setAttribute('aria-expanded', String(open));
+  a2SetDrawerA(open);
+  hideTip();
+  a2LayoutOverlays();
+  if (open) $('#rdrawer .ph button')?.focus({ preventScroll: true });
+  else { a2Return(a2DrawerTrigger); a2DrawerTrigger = null; }
+};
+
+const a2DrawerHTMLA = drawerHTML;
+drawerHTML = (s, d) => a2DrawerHTMLA(s, d)
+  .replace('<div class="fhint">留空时用币名</div>', '')
+  .replace('修改随规则条的「保存」一起生效', '完成後，請保存規則')
+  .replace('>完成</button>', '>返回規則</button>');
+const a2RenderAddDecideA = renderAddDecide;
+renderAddDecide = function () {
+  a2RenderAddDecideA();
+  $('#add-q').placeholder = state.add.active === 'A' ? '搜尋 A 腿品種' : '搜尋 B 腿品種';
+  if (!state.add.A || !state.add.B) {
+    $('#add-decide').replaceChildren();
+    $('#add-foot .why')?.remove();
+  }
+  a2PlaceToasts();
+};
+const a2SlotHTMLA = slotHTML;
+slotHTML = (k) => a2SlotHTMLA(k).replace(/<div class="ph2">[^<]+<\/div>/, '');
+
+const a2RenderOppDrawerA = renderOppDrawer;
+renderOppDrawer = function () {
+  const el = $('#odrawer');
+  if (!el) return;
+  const wasOpen = !el.hidden;
+  a2RenderOppDrawerA();
+  if (!el.hidden) {
+    const body = document.createElement('div');
+    body.className = 'a2-opp-body';
+    const foot = el.lastElementChild;
+    foot.querySelector('h4')?.remove();
+    foot.querySelector('p')?.remove();
+    foot.querySelector('.fhint')?.remove();
+    el.firstElementChild.querySelector('.dim')?.remove();
+    body.append(...[...el.children].slice(1, -1));
+    el.insertBefore(body, foot);
+    a2LayoutOverlays();
+    if (!wasOpen && a2Mobile.matches) el.querySelector('[data-act="opp-close"]')?.focus({ preventScroll: true });
+  }
+  a2ModalState();
+  if (el.hidden && wasOpen) {
+    a2LayoutOverlays();
+    if (a2Mobile.matches) a2Return(a2OppTrigger?.isConnected ? a2OppTrigger : $('#opp-q'));
+  }
+};
+const a2OppRowA = ACTIONS['opp-row'];
+ACTIONS['opp-row'] = (b) => {
+  a2OppTrigger = b.querySelector('button') || $('#opp-q');
+  a2OppRowA(b);
+};
+
+function a2ModalState() {
+  const dialog = a2Dialog();
+  const inLayer = dialog?.closest('#layer');
+  $('#app').inert = !!inLayer;
+  const workspace = $('.workspace');
+  workspace.inert = !!dialog && dialog.id === 'odrawer';
+  for (const node of $$('.topbar, .mnav, .statusbar, .pane.watch, .a2-main, #rulebar, #terminal, .otool, #ovirt')) {
+    node.inert = !!dialog && !inLayer && !node.contains(dialog);
+  }
+}
+function a2LayoutOverlays() {
+  const area = a2Bounds();
+  const layer = $('#layer [aria-modal="true"]');
+  const rule = $('#rdrawer:not([hidden])');
+  const opp = $('#odrawer:not([hidden])');
+  const sheet = { ...area, left: area.left - 8, right: area.right + 8 };
+  $('#app').style.setProperty('--a2-scrim-top', `${area.top - 8}px`);
+  $('#app').style.setProperty('--a2-scrim-bottom', `${innerHeight - area.bottom - 8}px`);
+  if (layer) {
+    const scrim = layer.parentElement;
+    scrim.style.top = `${area.top - 8}px`;
+    scrim.style.bottom = `${innerHeight - area.bottom - 8}px`;
+    a2Place(layer, state.layer === 'add'
+      ? { dock: a2Mobile.matches ? 'bottom' : 'right', area: a2Mobile.matches ? sheet : area }
+      : { area });
+  }
+  if (rule) a2Place(rule, { dock: a2Mobile.matches ? 'bottom' : 'right', area: a2Mobile.matches ? sheet : area });
+  if (opp) {
+    opp.setAttribute('role', a2Mobile.matches ? 'dialog' : 'region');
+    opp.toggleAttribute('data-sheet', a2Mobile.matches);
+    if (a2Mobile.matches) {
+      opp.setAttribute('aria-modal', 'true');
+      a2Place(opp, { dock: 'bottom', area: sheet });
+    } else {
+      opp.removeAttribute('aria-modal');
+      opp.classList.remove('a2-float');
+      opp.removeAttribute('style');
+    }
+  }
+  a2ModalState();
+  if (a2Menu) a2Place(a2Menu.el, { anchor: a2Menu.trigger?.isConnected && a2Menu.el.id !== 'ctx' ? a2Menu.trigger.getBoundingClientRect() : a2Menu.anchor, avoid: A2_AVOID });
+  a2PlaceToasts(area);
+}
+function a2PlaceToasts(area) {
+  const el = $('#toasts');
+  if (el.childElementCount) a2Place(el, { dock: 'toast', area, avoid: A2_AVOID });
+}
+const a2ToastA = toast;
+toast = (...args) => { a2ToastA(...args); a2LayoutOverlays(); };
+function a2ViewportChanged() {
+  a2LayoutOverlays();
+  refreshTip();
+  hideXtip();
+}
+window.addEventListener('resize', a2ViewportChanged);
+window.visualViewport?.addEventListener('resize', a2ViewportChanged);
+window.visualViewport?.addEventListener('scroll', a2ViewportChanged);
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('#chart')) hideXtip();
+  const select = e.target.closest('.a2-select');
+  if (select) {
+    e.stopPropagation();
+    a2Select(select);
+    return;
+  }
+  if (a2Menu && !a2Menu.el.contains(e.target) && !e.target.closest('[data-act="ctx"]')) {
+    a2CloseMenu({ restore: !e.target.closest('button, input, [tabindex]') });
+  }
+  const dialog = a2Dialog();
+  if (dialog && !dialog.contains(e.target)) {
+    e.stopPropagation();
+    if (dialog.closest('#layer')) closeLayer();
+    else if (dialog.id === 'rdrawer') setDrawer(false);
+    else ACTIONS['opp-close']();
+  }
+}, true);
+document.addEventListener('pointermove', (e) => {
+  const tip = $('#tip[data-scrollable]');
+  if (!tip) return;
+  const r = tip.getBoundingClientRect();
+  if (e.clientX >= r.left - 10 && e.clientX <= r.right + 10
+    && e.clientY >= r.top - 10 && e.clientY <= r.bottom + 10) e.stopImmediatePropagation();
+}, true);
+document.addEventListener('wheel', (e) => {
+  if (a2Menu && !a2Menu.el.contains(e.target)) a2CloseMenu({ fade: true });
+  if (!e.target.closest('#tip[data-scrollable]')) hideTip();
+  hideXtip();
+}, { capture: true, passive: true });
+document.addEventListener('keydown', (e) => {
+  const dialog = a2Dialog();
+  const finish = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+  const tipBody = $('#tip[data-scrollable] .a2-tip-body');
+  if (tipBody && ['PageDown', 'PageUp'].includes(e.key)) {
+    finish();
+    tipBody.scrollTop += e.key === 'PageDown' ? tipBody.clientHeight : -tipBody.clientHeight;
+    return;
+  }
+  if (a2Menu) {
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      a2CloseMenu();
+      if (e.key === 'Escape') finish();
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      finish();
+      const items = [...a2Menu.el.querySelectorAll('button:enabled')];
+      const i = items.indexOf(document.activeElement);
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+        : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus();
+    } else {
+      e.stopImmediatePropagation();
+    }
+    return;
+  }
+  if (e.key === 'Escape') {
+    hideTip();
+    hideXtip();
+    tipEl = null;
+    if (dialog?.id === 'odrawer') { finish(); ACTIONS['opp-close'](); }
+    return;
+  }
+  if (!dialog) return;
+  if (e.key === 'Tab') {
+    const items = a2Focusable(dialog), first = items[0], last = items.at(-1);
+    if (!dialog.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+      finish();
+      (e.shiftKey ? last : first)?.focus();
+    }
+  } else if (dialog.id === 'rdrawer' || dialog.id === 'odrawer') {
+    if (!e.target.matches('input, textarea')) e.stopImmediatePropagation();
+  }
+}, true);
+
+/* 記錄及機會清單捲動時保留可操作的進度按鈕。 */
+function a2Progress(scroller, bar, total, index, label) {
+  const button = bar.parentElement.querySelector(':scope > .a2-progress') || document.createElement('button');
+  if (!button.isConnected) {
+    button.type = 'button';
+    button.className = 'a2-progress num';
+    bar.after(button);
+    button.onclick = () => {
+      scroller.dataset.keepTools = 'true';
+      bar.hidden = false;
+      button.hidden = true;
+      bar.querySelector('[aria-selected="true"], input, button')?.focus({ preventScroll: true });
+    };
+  }
+  if (scroller.scrollTop === 0) delete scroller.dataset.keepTools;
+  const focused = bar.contains(document.activeElement);
+  const editing = focused && document.activeElement.matches('input:not([type=checkbox])');
+  const compact = total > 0 && scroller.scrollTop > 2 && !scroller.dataset.keepTools && !editing;
+  bar.hidden = compact;
+  button.hidden = !compact;
+  button.textContent = `${clamp(index, 1, Math.max(1, total))}/${total}`;
+  button.setAttribute('aria-label', `${label} ${button.textContent}，展開工具列`);
+  if (compact && focused) button.focus({ preventScroll: true });
+}
+
+function a2RecordProgress(body) {
+  const rows = [...body.querySelectorAll(state.tab === 'pos' ? 'tbody tr.grp' : 'tbody tr')];
+  const boxes = rows.map((row) => row.getBoundingClientRect());
+  const box = body.getBoundingClientRect();
+  const head = body.querySelector('thead')?.getBoundingClientRect().bottom || box.top;
+  const index = boxes.findIndex((r) => r.bottom > Math.max(box.top, head)) + 1;
+  const atEnd = body.scrollTop > 0 && body.scrollTop + body.clientHeight >= body.scrollHeight - 1;
+  a2Progress(body, $('.tbar'), rows.length, atEnd ? rows.length : index, '記錄');
+}
+
+const a2RenderTerminalA = renderTerminal;
+let a2RecordTab;
+renderTerminal = function () {
+  const prev = $('#tbody');
+  const toolbar = $('.tbar');
+  const before = document.activeElement;
+  const focus = toolbar?.contains(before) || before === $('#terminal > .a2-progress');
+  a2RenderTerminalA();
+  const body = $('#tbody');
+  if (a2RecordTab === state.tab && prev?.dataset.keepTools) body.dataset.keepTools = 'true';
+  if (a2RecordTab !== state.tab) body.scrollTop = 0;
+  a2RecordTab = state.tab;
+  body.tabIndex = 0;
+  a2RecordProgress(body);
+  if (focus) {
+    if (before.classList.contains('a2-progress')) $('#terminal > .a2-progress:not([hidden])')?.focus({ preventScroll: true });
+    else if ($('.tbar').hidden) $('#terminal > .a2-progress')?.focus({ preventScroll: true });
+    else a2Return(before);
+  }
+};
+document.addEventListener('scroll', (e) => {
+  if (e.target instanceof Element && e.target.closest('#tip')) return;
+  if (e.target.id === 'tbody') a2RecordProgress(e.target);
+  if (e.target.id === 'ovirt') {
+    const body = e.target;
+    const total = state.opp.rows.length;
+    const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 1;
+    a2Progress(body, $('.otool'), total, atEnd ? total : 1 + Math.floor(body.scrollTop / RH), '機會');
+  }
+  if (e.target instanceof Element) {
+    a2PlaceToasts();
+    hideTip();
+    tipEl = null;
+    hideXtip();
+  }
+}, true);
