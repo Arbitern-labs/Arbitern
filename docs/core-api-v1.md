@@ -32,7 +32,7 @@ v1 可新增路由、可選欄位和事件類型。客戶端應忽略未知的�
 | --- | --- |
 | 規格 | `pair`、`venue`、`market_type`、`instrument`、`base_asset`、`quote_asset`、`settle_asset`、`instrument_kind`、`contract_multiplier`、`contract_multiplier_asset`、`price_tick`、`quantity_step`、`min_quantity`、`max_market_quantity`、`min_notional`、`status`（原生狀態）、`trading_status`、`risk_limit_source`、`maintenance_margin_tiers`、`time`、`timeliness`、`source`。產品不提供的可空規格用 `null`。維持保證金分檔含 `tiers[{id,notional_floor,maintenance_margin_rate}]`、`observed_at_ns`、`source`。 |
 | 資金費 | `rate`（下期費率的比例值）、`interval_ns`、`next_settlement_ns` 為十進制字串，`observed_at_ns` 為整數。 |
-| BBO | `bid_price`、`bid_size`、`ask_price`、`ask_size` 為十進制字串，`source_at_ns`、`received_at_ns` 為整數，`source_sequence` 為整數或 `null`。 |
+| BBO | `bid_price`、`bid_size`、`ask_price`、`ask_size` 為十進制字串，`source_at_ns`、`received_at_ns` 為整數，`source_sequence` 為整數或 `null`。四字段 schema 不變；Gate Stock（`venue=gate`、`market_type=stock`）的兩側 size 在可用時均是假設為現有 instrument metadata 正 `max_order_volume` 的容量值，不是實測流動性，消費者不得將其視為盤口深度。metadata 不可用時仍按不可用狀態返回，freshness/plausibility 語義不變；UI 和 debug tick 表應標示為「假定量」/`assumed`。 |
 
 查詢直接使用 Core 的公開目錄、參考資料和行情內存快照，訂閱集合在請求前後保持一致。未訂閱品種可出現在目錄中，其行情及規格是否可讀取決於 Store 目前是否已有資料。GET 在暫時性網絡或服務錯誤後可退避重試，重取的是當前資料。遇到 `unknown_symbol` 時先刷新目錄。
 

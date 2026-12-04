@@ -2,7 +2,7 @@
 
 ## 公共行情
 
-Gate Stock 公共 `stock.orderbooks` 發布同幀買賣價格。Gate CrossEx Futures 公共 `funding_rate` 在 watched 與 scanned 會話均發布預估費率與下次結算時間。轉換與時間來源見 [公共行情契約](public-market-pollers.md#訂閱行情)。[Gate CrossEx WebSocket](https://www.gate.com/docs/developers/crossex/ws/en/)
+Gate Stock 公共 `stock.orderbooks` 發布同幀買賣價格；WS 不提供數量。這是用戶批准的例外：只有同一幀價格通過既有 freshness/plausibility 校驗，且現有 `/stock/symbols/detail` `InstrumentMetadata` 已緩存正 `max_order_volume` 時，Adapter 才把該值同時作爲 bid/ask size 發布並建立/保留 WS 訂閱；metadata 失效或不可用時撤銷/不建立訂閱並 fail closed。這是下單容量假設，不是實測盤口流動性，不能用來保證成交；部分成交仍按正常 pending/repair 確認。Gate CrossEx Futures 公共 `funding_rate` 在 watched 與 scanned 會話均發布預估費率與下次結算時間。轉換與時間來源見 [公共行情契約](public-market-pollers.md#訂閱行情)。[Gate CrossEx WebSocket](https://www.gate.com/docs/developers/crossex/ws/en/)
 
 ## 資金費賬單
 

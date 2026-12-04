@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TradingGrid, type ColDef } from "./ui/LazyTradingGrid";
 import { t } from "./i18n";
+import { displayTickValues } from "./bookDepth";
 
 const DEBUG_REFRESH_MS = 1_000;
 const CATALOG_SEARCH_DEBOUNCE_MS = 250;
@@ -370,7 +371,7 @@ function TickFrame({ market }: { market: TickMarketDebugView }) {
       </summary>
       <div className="adapter-debug-table-wrap">
         <TradingGrid
-          rows={market.values}
+          rows={displayTickValues(market)}
           columns={ADAPTER_TICK_COLUMNS}
           emptyLabel={t("该市场暂无 Tick 值")}
           getRowId={({ data }) => data.tick_type}

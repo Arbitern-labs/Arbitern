@@ -1,5 +1,7 @@
 # 項目狀態
 
+Gate Stock 公共 BBO 例外（2026-12-04，用戶批准）：`stock.orderbooks` 同幀只提供雙邊價格；只有現有 `/stock/symbols/detail` instrument metadata 已緩存正 `max_order_volume` 時，才同時作爲 bid/ask size 建立/保留 WS 訂閱，metadata 不可用或無效時撤銷/不建立訂閱並 fail closed。該 size 是下單容量假設，不是實測流動性；freshness、plausibility 與部分成交後的正常 pending/repair 語義保持不變。Core v1 的四字段 BBO schema 不變，消費者不得把這些 size 當作盤口深度；UI 和 debug tick 表標示爲「假定量」/`assumed`。
+
 插件改造第 5 步完成過渡清理。公開 Core v1 使用工作臺簽發的操作者令牌，受管插件使用 Core 簽發的短期實例令牌。面板清單來自 SQLite 安裝記錄，刪除跨重啓保留，操作者可顯式重裝內置套件。見[插件運行時](plugin-runtime.md)。
 
 插件改造第 4 步切換到內置 Deno 通知插件。新控制資料首次啓動時預裝、啓用，渠道預設為空。Core 發佈閾值、價格與逐品種停復牌事件，插件負責授權路由、投遞、去重和缺口記錄。舊獨立服務及 Core 渠道管理已移除。真實渠道驗收待確認。見[通知設定](plugin-runtime.md#通知設定)。
@@ -116,7 +118,7 @@ FR 階梯單位修復 v0.3.0+13（2026-09-28，已發佈）：基於線上 `27d0
 |---|---|
 | Domain / Ports / Engine / Adapters / Apps 六邊形邊界 | 已裝配 |
 | Binance、OKX、Bybit、Bitget、Gate、Hyperliquid、Aster、Kraken 產品賬戶鏈路 | 已裝配，實網能力取決於憑據和交易所響應 |
-| 公共行情 WS、TickStore、MarketStore、Watch 通知 | 已裝配；真實交易只使用有效 source-time BBO |
+| 公共行情 WS、TickStore、MarketStore、Watch 通知 | 已裝配；真實交易只使用有效 source-time BBO，Gate Stock 的 size 受 metadata 容量假設和 fail-closed 門禁約束 |
 | AccountSupervisor、AccountMirror、訂單 Intent、私有事實和賬本 | 已裝配；未知單保持身份並等待確認 |
 | 普通價差、FR/SR、SF/SS AB 與產品 pre-trade | Engine/Adapter 代碼已接入，端到端鏈路仍需發佈迴歸 |
 | 333ms 原單掃描和顯式單腿 reduce-only | 已裝配 |

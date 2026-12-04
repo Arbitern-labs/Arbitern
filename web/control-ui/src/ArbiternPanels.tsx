@@ -55,6 +55,7 @@ import { WorkspaceModal, WorkspaceModalHeader } from "./ui/WorkspaceModal";
 import { Req, UnitField } from "./ui/FormField";
 import "./strategy-card-form.css";
 import { accountRiskDisplay, hedgingSideDisplay, positionRiskText, positionRiskTitle, riskText } from "./risk-display";
+import { assumedDepthLabel, hasAssumedDepth } from "./bookDepth";
 import { episodeNetProfit, nullableTotal } from "./profit-display";
 import {
   addDecimal,
@@ -1113,6 +1114,10 @@ function depthSizeLabel(value: string): string {
   return numeric.toLocaleString("zh-CN", { maximumFractionDigits: fraction });
 }
 
+function measuredDepthSize(leg: OpportunityView["a_leg"]): number {
+  return hasAssumedDepth(leg.venue, leg.market_type) ? 0 : Math.abs(Number(leg.size)) || 0;
+}
+
 function PairLeg({
   marker,
   leg,
@@ -1122,9 +1127,10 @@ function PairLeg({
   leg: OpportunityView["a_leg"];
   maxSize: number;
 }) {
-  const size = Number(leg.size);
+  const assumed = hasAssumedDepth(leg.venue, leg.market_type);
+  const size = measuredDepthSize(leg);
   const depth = maxSize > 0 && Number.isFinite(size)
-    ? Math.max(0, Math.min(100, (Math.abs(size) / maxSize) * 100))
+    ? Math.max(0, Math.min(100, (size / maxSize) * 100))
     : 0;
   return (
     <span className="pair-leg" data-side={marker.toLowerCase()}>
@@ -1134,8 +1140,8 @@ function PairLeg({
         <em>{VENUES[leg.venue]} · {marketLabel(leg.venue, leg.market_type)}</em>
       </span>
       <span className="pair-leg__price" title={t("盘口价 {0}", [number(leg.price)])}>{number(leg.price)}</span>
-      <span className="pair-leg__size" style={{ "--depth": `${depth}%` } as CSSProperties} title={t("一档量 {0}", [leg.size])}>
-        <span>{depthSizeLabel(leg.size)}</span>
+      <span className="pair-leg__size" style={{ "--depth": `${depth}%` } as CSSProperties} title={assumed ? assumedDepthLabel() : t("一档量 {0}", [leg.size])}>
+        <span>{assumed ? assumedDepthLabel() : depthSizeLabel(leg.size)}</span>
       </span>
     </span>
   );
@@ -1149,7 +1155,7 @@ function WatchedOpportunity({
   onOpen: () => void;
 }) {
   const spreadBps = Number(watch.gross_spread_bps);
-  const maxSize = Math.max(Math.abs(Number(watch.a_leg.size)) || 0, Math.abs(Number(watch.b_leg.size)) || 0);
+  const maxSize = Math.max(measuredDepthSize(watch.a_leg), measuredDepthSize(watch.b_leg));
   const directionLabel = watch.direction === "long_a_short_b" ? t("买 A / 卖 B") : t("卖 A / 买 B");
   return (
     <li className="pair-row" data-status={watch.status}>
@@ -1213,8 +1219,8 @@ export function WatchedOpportunityDetail({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const maxSize = Math.max(
-    Math.abs(Number(watch.a_leg.size)) || 0,
-    Math.abs(Number(watch.b_leg.size)) || 0,
+    measuredDepthSize(watch.a_leg),
+    measuredDepthSize(watch.b_leg),
   );
   const spreadBps = Number(watch.gross_spread_bps);
   const directionLabel = watch.direction === "long_a_short_b" ? t("买 A / 卖 B") : t("卖 A / 买 B");

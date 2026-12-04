@@ -947,6 +947,7 @@ export const en: Readonly<Record<string, string>> = {
   "币对 · 交易所 · 市场": "Pair · exchange · market",
   "可执行价": "Executable price",
   "一档量": "Top-of-book size",
+  "假定量": "Assumed",
   "盘口价 {0}": "Book price {0}",
   "一档量 {0}": "Top-of-book size {0}",
   "查看 A {0} {1} {2} 与 B {3} {4} {5} 的行情和价差曲线": "View quotes and spread chart for A {0} {1} {2} and B {3} {4} {5}",
