@@ -3230,7 +3230,7 @@ async fn blocked_ab_back_leg_does_not_preempt_stop_loss() {
 }
 
 struct CardCommandSubscriptions {
-    state: Arc<TestState>,
+    state: Arc<arb_test_support::ControlStateFake>,
     expected_status: Mutex<HedgingStatus>,
 }
 
@@ -3284,15 +3284,15 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
     let id = "opening-funds";
     let state = test_state();
     let record = fixture.runtime.record.read().await.clone();
-    state.insert_hedging(record).await.unwrap();
+    state.control.insert_hedging(record).await.unwrap();
     let subscriptions = Arc::new(CardCommandSubscriptions {
-        state: state.clone(),
+        state: state.control.clone(),
         expected_status: Mutex::new(HedgingStatus::Running),
     });
     let worker = fixture.worker;
     let (logs, _) = mpsc::channel(1);
     let runtime = HedgingRuntime::new(
-        state.clone(),
+        state.control.clone(),
         worker.ticks,
         worker.markets,
         worker.changes,
@@ -3423,10 +3423,14 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
             .hedging
             .is_manual_close()
     );
-    assert_final_card_flush(&runtime, &state, id).await;
+    assert_final_card_flush(&runtime, &state.control, id).await;
 }
 
-async fn assert_final_card_flush(runtime: &HedgingRuntime, state: &TestState, id: &str) {
+async fn assert_final_card_flush(
+    runtime: &HedgingRuntime,
+    state: &arb_test_support::ControlStateFake,
+    id: &str,
+) {
     let store = &runtime.runtime_hedgings;
     let settings = store.lock_settings().await;
     let card = store.card(id).await;
@@ -3456,16 +3460,46 @@ async fn assert_final_card_flush(runtime: &HedgingRuntime, state: &TestState, id
             // still waiting to acquire settings for the final write.
             let lifecycle = runtime.lifecycle.lock().await;
             assert!(store.shared(id).await.is_some());
-            assert!(state.checkpoints.lock().await.is_empty());
+            assert!(state.checkpoints().is_empty());
             drop(lifecycle);
             drop(settings);
         });
     })
     .await
     .unwrap();
-    assert!(state.checkpoints.lock().await[0].single_leg);
+    assert!(state.checkpoints()[0].single_leg);
     assert!(store.shared(id).await.is_none());
     assert!(!store.card(id).await.lock().await.single_leg);
+}
+
+struct CardWrites {
+    adjustment_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    adjustments: Mutex<Vec<i64>>,
+    fail_next_profit: AtomicBool,
+    profit_attempts: Mutex<Vec<String>>,
+}
+
+impl CardWrites {
+    async fn apply_adjustment(&self, at_ms: i64) {
+        if let Some((entered, resume)) = self.adjustment_gate.lock().await.take() {
+            entered.notify_one();
+            resume.notified().await;
+        }
+        self.adjustments.lock().await.push(at_ms);
+    }
+
+    async fn insert_profit(
+        &self,
+        profit: arb_domain::CardProfit,
+    ) -> Result<(), arb_ports::ControlStateError> {
+        self.profit_attempts.lock().await.push(profit.id);
+        if self.fail_next_profit.swap(false, Ordering::Relaxed) {
+            return Err(arb_ports::ControlStateError::Storage(
+                "control-state operation is unavailable in hedging fixture".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -3498,11 +3532,28 @@ async fn card_persistence_acks_only_the_written_adjustment_and_retries_profit() 
     let profits = positions.pending_profits().await;
     assert_eq!(profits.len(), 1);
 
-    let state = test_state();
     let entered = Arc::new(tokio::sync::Notify::new());
     let resume = Arc::new(tokio::sync::Notify::new());
-    *state.adjustment_gate.lock().await = Some((entered.clone(), resume.clone()));
-    state.fail_next_profit.store(true, Ordering::Relaxed);
+    let writes = Arc::new(CardWrites {
+        adjustment_gate: Mutex::new(Some((entered.clone(), resume.clone()))),
+        adjustments: Mutex::default(),
+        fail_next_profit: AtomicBool::new(true),
+        profit_attempts: Mutex::default(),
+    });
+    let adjustment_writes = writes.clone();
+    let profit_writes = writes.clone();
+    let state = Arc::new(
+        arb_test_support::ControlStateFake::with_runtime_cards().with_card_write_hooks(
+            Box::new(move |at_ms| {
+                let writes = adjustment_writes.clone();
+                Box::pin(async move { writes.apply_adjustment(at_ms).await })
+            }),
+            Box::new(move |profit| {
+                let writes = profit_writes.clone();
+                Box::pin(async move { writes.insert_profit(profit).await })
+            }),
+        ),
+    );
     let card = worker.runtime_hedgings.card(&record.state.hedging.id).await;
     worker.runtime_hedgings.install(record).await;
     card.lock().await.adjustment_to_persist = Some(1);
@@ -3529,19 +3580,19 @@ async fn card_persistence_acks_only_the_written_adjustment_and_retries_profit() 
     assert!(result.is_err());
     assert_eq!(card.lock().await.adjustment_to_persist, Some(2));
     assert_eq!(positions.pending_profits().await.len(), 1);
-    assert_eq!(state.checkpoints.lock().await.len(), 1);
+    assert_eq!(state.checkpoints().len(), 1);
 
     repairs.persist_card_state().await.unwrap();
     assert_eq!(card.lock().await.adjustment_to_persist, None);
     assert!(positions.pending_profits().await.is_empty());
-    assert_eq!(*state.adjustments.lock().await, [1, 2]);
+    assert_eq!(*writes.adjustments.lock().await, [1, 2]);
     assert_eq!(
-        *state.profit_attempts.lock().await,
+        *writes.profit_attempts.lock().await,
         [profits[0].id.clone(), profits[0].id.clone()]
     );
-    assert_eq!(state.checkpoints.lock().await.len(), 1);
+    assert_eq!(state.checkpoints().len(), 1);
     card.lock().await.single_leg = true;
     repairs.persist_card_state().await.unwrap();
-    assert_eq!(state.checkpoints.lock().await.len(), 2);
-    assert!(state.checkpoints.lock().await[1].single_leg);
+    assert_eq!(state.checkpoints().len(), 2);
+    assert!(state.checkpoints()[1].single_leg);
 }

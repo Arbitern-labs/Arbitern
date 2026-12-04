@@ -248,7 +248,7 @@ impl Workflow {
             },
             execution,
         };
-        state.insert_hedging(record.clone()).await.unwrap();
+        state.control.insert_hedging(record.clone()).await.unwrap();
         let runtime_store = Arc::new(RuntimeHedgingStore::new());
         let runtime = Arc::new(RuntimeHedgingState {
             record: runtime_store.install(record).await,
@@ -283,7 +283,7 @@ impl Workflow {
         let shutdown = CancellationToken::new();
         let exchange_events = Arc::new(ExchangeEventHub::new());
         let projector = Arc::new(EpisodeProjector::new(
-            state.clone(),
+            state.control.clone(),
             state.clone(),
             catalog.clone(),
             ticks.clone(),

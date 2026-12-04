@@ -362,21 +362,21 @@ mod tests {
             card.short.clone(),
             0,
         ));
-        state.insert_hedging(record.clone()).await.unwrap();
+        state.control.insert_hedging(record.clone()).await.unwrap();
         let shared = store.install(record).await;
-        let round_stop = RoundStop::new(state.clone(), state.clone(), store.clone());
+        let round_stop = RoundStop::new(state.clone(), state.control.clone(), store.clone());
         let settings = store.lock_settings().await;
         let stop = round_stop.on_settling("round");
         tokio::pin!(stop);
         assert!(futures_util::poll!(&mut stop).is_pending());
-        assert!(state.pauses.lock().await.is_empty());
+        assert!(state.control.pauses().is_empty());
         assert_eq!(
             shared.read().await.state.hedging.status,
             HedgingStatus::Running
         );
         drop(settings);
         assert_eq!(stop.await.unwrap().as_deref(), Some("card"));
-        assert_eq!(state.pauses.lock().await.len(), 1);
+        assert_eq!(state.control.pauses().len(), 1);
         assert_eq!(
             shared.read().await.state.hedging.status,
             HedgingStatus::Disabled

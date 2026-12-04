@@ -1565,242 +1565,17 @@ mod tests {
     use super::*;
     use arb_domain::FUTURES_RATIO_STRATEGY_ID;
     use arb_domain::{
-        AccountOrderCause, AccountScope, Adjustment, AdjustmentPage, AdjustmentQuery,
-        ClientOrderId, CoinNameMapping, EpisodeFillPage, EpisodeFundingPage, EpisodePage,
-        ForcedHedgingReduction, Hedging, HedgingExecutionSettings, HedgingLeg, HedgingPage,
-        HedgingQuery, HedgingRecord, HedgingStatus, HedgingTargetUpdate, HedgingUpdate,
-        LiquidityRole, MarketFrame, MarketType, MetricDefinition, OrderIntentFact, OrderOwnership,
-        OrderSide, PairDefinition, PersistedPairTarget, PositionSide, StoredHedging,
-        StrategyDefinition, StrategyPage, StrategyQuery, ThresholdDefinition, TimeInForce,
-        TradeFill, Venue,
+        AccountOrderCause, AccountScope, ClientOrderId, EpisodeFillPage, EpisodeFundingPage,
+        EpisodePage, Hedging, HedgingExecutionSettings, HedgingLeg, HedgingRecord, HedgingStatus,
+        LiquidityRole, MarketFrame, MarketType, OrderIntentFact, OrderOwnership, OrderSide,
+        PositionSide, StoredHedging, TimeInForce, TradeFill, Venue,
     };
-    use arb_ports::{ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort};
+    use arb_ports::{EpisodeStateError, EpisodeStatePort};
+    use arb_test_support::ControlStateFake;
     use async_trait::async_trait;
     use std::collections::HashSet;
     use std::sync::Arc;
     use tokio::sync::{Mutex, mpsc};
-
-    struct ProjectionControl {
-        hedgings: Vec<HedgingRecord>,
-        reductions: Arc<Mutex<Vec<ForcedHedgingReduction>>>,
-    }
-
-    #[async_trait]
-    impl ControlStatePort for ProjectionControl {
-        async fn insert_strategy(&self, _: StrategyDefinition) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn update_strategy(&self, _: StrategyDefinition) -> Result<bool, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn delete_strategy(&self, _: &str) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn list_strategies(&self) -> Result<Vec<StrategyDefinition>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn query_strategies(
-            &self,
-            _: StrategyQuery,
-        ) -> Result<StrategyPage, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn load_strategy(
-            &self,
-            _: &str,
-        ) -> Result<Option<StrategyDefinition>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn insert_metric(&self, _: MetricDefinition) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn update_metric(&self, _: MetricDefinition) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn delete_metric(&self, _: &str) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn list_metrics(&self) -> Result<Vec<MetricDefinition>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn insert_threshold(&self, _: ThresholdDefinition) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn update_threshold(&self, _: ThresholdDefinition) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn delete_threshold(&self, _: &str) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn list_thresholds(&self) -> Result<Vec<ThresholdDefinition>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn insert_coin_name_mapping(
-            &self,
-            _: CoinNameMapping,
-        ) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn list_coin_name_mappings(&self) -> Result<Vec<CoinNameMapping>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn delete_coin_name_mapping(&self, _: &str) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn insert_hedging(&self, _: HedgingRecord) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn update_hedging(
-            &self,
-            _: HedgingUpdate,
-            _: String,
-        ) -> Result<StoredHedging, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn rename_hedging(
-            &self,
-            _: &str,
-            _: String,
-            _: String,
-        ) -> Result<StoredHedging, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn delete_hedging(&self, _: &str) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn load_card_checkpoint(
-            &self,
-            _: &str,
-        ) -> Result<Option<arb_domain::CardCheckpoint>, ControlStateError> {
-            Ok(None)
-        }
-        async fn save_card_checkpoint(
-            &self,
-            _: &str,
-            _: arb_domain::CardCheckpoint,
-        ) -> Result<(), ControlStateError> {
-            unreachable!()
-        }
-        async fn apply_card_adjustment(&self, _: &str, _: i64) -> Result<(), ControlStateError> {
-            unreachable!()
-        }
-        async fn list_card_profits(
-            &self,
-            _: &str,
-        ) -> Result<Vec<arb_domain::CardProfit>, ControlStateError> {
-            unreachable!()
-        }
-        async fn insert_card_profit(
-            &self,
-            _: arb_domain::CardProfit,
-        ) -> Result<(), ControlStateError> {
-            unreachable!()
-        }
-        async fn delete_card_profit(&self, _: &str, _: &str) -> Result<(), ControlStateError> {
-            unreachable!()
-        }
-
-        async fn load_hedging(&self, id: &str) -> Result<Option<HedgingRecord>, ControlStateError> {
-            Ok(self
-                .hedgings
-                .iter()
-                .find(|record| record.state.hedging.id == id)
-                .cloned())
-        }
-
-        async fn list_hedgings(&self) -> Result<Vec<HedgingRecord>, ControlStateError> {
-            Ok(self.hedgings.clone())
-        }
-
-        async fn query_hedgings(&self, _: HedgingQuery) -> Result<HedgingPage, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn write_hedging_target(
-            &self,
-            _: HedgingTargetUpdate,
-        ) -> Result<bool, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn apply_forced_hedging_reduction(
-            &self,
-            reduction: ForcedHedgingReduction,
-        ) -> Result<Option<StoredHedging>, ControlStateError> {
-            self.reductions.lock().await.push(reduction);
-            Ok(None)
-        }
-
-        async fn list_adjustments(
-            &self,
-            _: Option<&str>,
-            _: u32,
-        ) -> Result<Vec<Adjustment>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn query_adjustments(
-            &self,
-            _: AdjustmentQuery,
-        ) -> Result<AdjustmentPage, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn insert_pair_definition(&self, _: PairDefinition) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn update_pair_definition(&self, _: PairDefinition) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn list_pair_definitions(&self) -> Result<Vec<PairDefinition>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn delete_pair_definition(&self, _: &str, _: i64) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn list_deleted_pair_definition_ids(&self) -> Result<Vec<String>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn upsert_pair_target(
-            &self,
-            _: PersistedPairTarget,
-        ) -> Result<(), ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-
-        async fn load_pair_target(
-            &self,
-            _: &str,
-        ) -> Result<Option<PersistedPairTarget>, ControlStateError> {
-            panic!("unused in episode projection test")
-        }
-    }
 
     struct ProjectionEpisodes {
         open: Vec<Episode>,
@@ -2030,14 +1805,14 @@ mod tests {
     }
 
     fn projector_for(
-        control: Arc<ProjectionControl>,
+        control: Arc<ControlStateFake>,
         episodes: Arc<ProjectionEpisodes>,
     ) -> EpisodeProjector {
         projector_with_runtime(control, episodes, Arc::new(RuntimeHedgingStore::new()))
     }
 
     fn projector_with_runtime(
-        control: Arc<ProjectionControl>,
+        control: Arc<ControlStateFake>,
         episodes: Arc<ProjectionEpisodes>,
         runtime: Arc<RuntimeHedgingStore>,
     ) -> EpisodeProjector {
@@ -2232,14 +2007,14 @@ mod tests {
     #[tokio::test]
     async fn ambiguous_fill_is_archived_without_episode_scale_or_forced_reduction() {
         let long = projected_leg("main");
-        let reductions = Arc::new(Mutex::new(Vec::new()));
-        let control = Arc::new(ProjectionControl {
-            hedgings: vec![
+        let reductions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let control = Arc::new(ControlStateFake::with_projection_records(
+            vec![
                 projected_hedging("hedging-a", long.clone()),
                 projected_hedging("hedging-b", long),
             ],
-            reductions: Arc::clone(&reductions),
-        });
+            Arc::clone(&reductions),
+        ));
         let episodes = Arc::new(ProjectionEpisodes {
             open: Vec::new(),
             fills: Mutex::new(Vec::new()),
@@ -2255,7 +2030,7 @@ mod tests {
             EpisodeObservation::Unmatched
         );
         assert!(episodes.fills.lock().await.is_empty());
-        assert!(reductions.lock().await.is_empty());
+        assert!(reductions.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2264,10 +2039,10 @@ mod tests {
             projected_hedging("allocated-a", projected_leg("main")),
             projected_hedging("allocated-b", projected_leg("main")),
         ];
-        let control = Arc::new(ProjectionControl {
-            hedgings: records.to_vec(),
-            reductions: Arc::new(Mutex::new(Vec::new())),
-        });
+        let control = Arc::new(ControlStateFake::with_projection_records(
+            records.to_vec(),
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+        ));
         let episodes = Arc::new(ProjectionEpisodes {
             open: Vec::new(),
             fills: Mutex::new(Vec::new()),
@@ -2329,11 +2104,11 @@ mod tests {
     #[tokio::test]
     async fn unique_regular_fill_still_creates_scaled_episode_fact() {
         let hedging = projected_hedging("hedging-regular", projected_leg("main"));
-        let reductions = Arc::new(Mutex::new(Vec::new()));
-        let control = Arc::new(ProjectionControl {
-            hedgings: vec![hedging.clone()],
-            reductions: Arc::clone(&reductions),
-        });
+        let reductions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let control = Arc::new(ControlStateFake::with_projection_records(
+            vec![hedging.clone()],
+            Arc::clone(&reductions),
+        ));
         let episodes = Arc::new(ProjectionEpisodes {
             open: Vec::new(),
             fills: Mutex::new(Vec::new()),
@@ -2360,17 +2135,17 @@ mod tests {
         assert_eq!(fills.len(), 1);
         assert_eq!(fills[0].scale, Some(hedging.state.hedging.scale));
         assert_eq!(fills[0].reason, AccountOrderCause::Regular);
-        assert!(reductions.lock().await.is_empty());
+        assert!(reductions.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn unique_adl_fill_still_records_episode_and_forced_reduction() {
         let hedging = projected_hedging("hedging-adl", projected_leg("main"));
-        let reductions = Arc::new(Mutex::new(Vec::new()));
-        let control = Arc::new(ProjectionControl {
-            hedgings: vec![hedging.clone()],
-            reductions: Arc::clone(&reductions),
-        });
+        let reductions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let control = Arc::new(ControlStateFake::with_projection_records(
+            vec![hedging.clone()],
+            Arc::clone(&reductions),
+        ));
         let episodes = Arc::new(ProjectionEpisodes {
             open: Vec::new(),
             fills: Mutex::new(Vec::new()),
@@ -2388,7 +2163,7 @@ mod tests {
         let fills = episodes.fills.lock().await;
         assert!(fills.is_empty());
         drop(fills);
-        let reductions = reductions.lock().await;
+        let reductions = reductions.lock().unwrap();
         assert!(reductions.is_empty());
     }
 
@@ -2407,11 +2182,11 @@ mod tests {
             Some(Decimal::ONE),
             None,
         ];
-        let reductions = Arc::new(Mutex::new(Vec::new()));
-        let control = Arc::new(ProjectionControl {
-            hedgings: vec![hedging.clone()],
-            reductions: Arc::clone(&reductions),
-        });
+        let reductions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let control = Arc::new(ControlStateFake::with_projection_records(
+            vec![hedging.clone()],
+            Arc::clone(&reductions),
+        ));
         let episodes = Arc::new(ProjectionEpisodes {
             open: Vec::new(),
             fills: Mutex::new(Vec::new()),
@@ -2430,7 +2205,7 @@ mod tests {
         let fills = episodes.fills.lock().await;
         assert!(fills.is_empty());
         drop(fills);
-        let reductions = reductions.lock().await;
+        let reductions = reductions.lock().unwrap();
         assert!(reductions.is_empty());
     }
 
@@ -2438,11 +2213,11 @@ mod tests {
     async fn known_owner_fill_stays_attributed_after_card_is_disabled() {
         let mut hedging = projected_hedging("hedging-disabled", projected_leg("main"));
         hedging.state.hedging.status = HedgingStatus::Disabled;
-        let reductions = Arc::new(Mutex::new(Vec::new()));
-        let control = Arc::new(ProjectionControl {
-            hedgings: vec![hedging.clone()],
-            reductions: Arc::clone(&reductions),
-        });
+        let reductions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let control = Arc::new(ControlStateFake::with_projection_records(
+            vec![hedging.clone()],
+            Arc::clone(&reductions),
+        ));
         let episodes = Arc::new(ProjectionEpisodes {
             open: Vec::new(),
             fills: Mutex::new(Vec::new()),
@@ -2474,7 +2249,7 @@ mod tests {
         assert_eq!(fills.len(), 1);
         assert_eq!(fills[0].scale, Some(hedging.state.hedging.scale));
         drop(fills);
-        assert!(reductions.lock().await.is_empty());
+        assert!(reductions.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

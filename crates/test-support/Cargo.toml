@@ -1,0 +1,13 @@
+[package]
+name = "arb-test-support"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+arb-domain.workspace = true
+arb-ports.workspace = true
+
+[lints]
+workspace = true

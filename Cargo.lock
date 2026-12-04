@@ -325,6 +325,7 @@ dependencies = [
  "arb-engine-core",
  "arb-history-service",
  "arb-ports",
+ "arb-test-support",
  "async-trait",
  "axum",
  "base32",
@@ -410,6 +411,7 @@ dependencies = [
  "arb-domain",
  "arb-history-service",
  "arb-ports",
+ "arb-test-support",
  "async-trait",
  "base32",
  "base64",
@@ -453,6 +455,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "arb-test-support"
+version = "0.1.0"
+dependencies = [
+ "arb-domain",
+ "arb-ports",
 ]
 
 [[package]]
