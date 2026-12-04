@@ -3,7 +3,7 @@
 //! 程序启动严格按以下顺序执行：
 //!
 //! 1. 安装日志系统，读取并完整验证 `markets.json` 与可选 `strategy.json`；此时不访问交易所。
-//! 2. 创建共享 Store、账户库，按交易所账户身份从 `SQLite` 恢复目录、订单归属及未决原单；仍不启动网络任务。
+//! 2. 创建共享 Store、账户库，从 `SQLite` 恢复目录，再等待 Engine 按交易所账户身份恢复订单归属、未决原单和 Episode 投影；仍不启动网络任务。
 //! 3. 把启动配置提交给订阅 Registry，只启动有 owner 的行情 Adapter，再启动独立币对目录刷新。
 //! 4. 启动账户 Supervisor、Episode、可选固定监控、动态配置和 watched scope 等 Engine 运行时。
 //! 5. 装配访问令牌服务（含可选部署身份），启动品种巡检和监控投影，随后恢复交易 Worker、历史与诊断，最後綁定控制 API 與插件 Core loopback，才啓動已獲批准的插件子進程。
@@ -34,7 +34,9 @@ use anyhow::{Context, Result};
 use arb_control_api::{
     ControlApiDependencies, RunningControlApi, restore_control_monitoring, start_control_api,
 };
+use arb_domain::AccountScope;
 use arb_engine_core::hedging_runtime::HedgingRuntime;
+use arb_engine_core::recovery::restore_trading_state;
 use arb_engine_core::{
     AccessTokenService, AccountMirror, AccountRuntimeManager, AccountRuntimeSystem,
     CardFundingRuntime, EpisodeProjector, EpisodeReconciler, EpisodeRuntime, EpisodeSettler,
@@ -441,13 +443,6 @@ async fn initialize_state(
     let runtime_hedgings = Arc::new(RuntimeHedgingStore::new());
     // Restore explicit order attribution before account streams or strategy workers can start.
     // Legacy account positions never seed card shares.
-    let ledger = LedgerService::new(persistence.clone());
-    let allocated_funding = restore_order_ownership(
-        account_store.list().await,
-        &ledger,
-        &runtime_hedgings.positions,
-    )
-    .await?;
     let episode_projector = Arc::new(EpisodeProjector::new(
         persistence.clone(),
         persistence.clone(),
@@ -455,37 +450,16 @@ async fn initialize_state(
         Arc::clone(&tick_store),
         Arc::clone(&runtime_hedgings),
     ));
-    for fill in runtime_hedgings.positions.attributed_fills().await {
-        episode_projector
-            .observe(
-                &arb_domain::AccountFact::Fill(fill),
-                crate::runtime_support::unix_timestamp_ns()?,
-            )
-            .await?;
-    }
-    for allocation in runtime_hedgings.positions.forced_allocations().await {
-        episode_projector
-            .observe_forced_allocation(&allocation, crate::runtime_support::unix_timestamp_ns()?)
-            .await?;
-    }
-    // Reconcile saved bill shares after the complete ownership replay, before live writers start.
-    // A durable revision whose projection failed is idempotently projected again here.
-    for funding in allocated_funding {
-        runtime_hedgings
-            .positions
-            .allocate_funding(
-                &ledger,
-                &funding,
-                crate::runtime_support::unix_timestamp_ns()?,
-            )
-            .await?;
-        episode_projector
-            .observe(
-                &arb_domain::AccountFact::Funding(funding),
-                crate::runtime_support::unix_timestamp_ns()?,
-            )
-            .await?;
-    }
+    restore_trading_state(
+        account_store
+            .list()
+            .await
+            .into_iter()
+            .map(trading_recovery_scope),
+        &LedgerService::new(persistence.clone()),
+        &episode_projector,
+    )
+    .await?;
     Ok(BootstrapState {
         trading_reset,
         restart,
@@ -853,67 +827,11 @@ async fn start_control_services(
     })
 }
 
-/// Startup-only replay uses the same exchange identity as adapters, including Gate `CrossEx`.
-/// Local configuration row IDs are hashes and cannot identify immutable trading facts.
-async fn restore_order_ownership(
-    accounts: Vec<AccountView>,
-    ledger: &LedgerService,
-    positions: &arb_engine_core::StrategyPositions,
-) -> Result<Vec<arb_domain::FundingPayment>> {
-    let mut allocated_funding = Vec::new();
-    let mut ownership_replay = Vec::new();
-    for account in accounts {
-        // 未验证账户尚无交易所身份，不可能存在账本事实；空 account_id 的 replay 会被持久化层拒绝。
-        if account.exchange_account_id.trim().is_empty() {
-            continue;
-        }
-        for venue in std::iter::once(account.venue).chain(
-            (account.venue == arb_domain::Venue::Gate).then_some(arb_domain::Venue::GateCrossEx),
-        ) {
-            let mut cursor = None;
-            loop {
-                let events = ledger
-                    .replay(&arb_ports::LedgerReplayQuery {
-                        account: arb_domain::AccountScope {
-                            venue,
-                            account_id: account.exchange_account_id.clone(),
-                        },
-                        window: arb_domain::HistoryWindow {
-                            start_ns: 0,
-                            end_ns: i64::MAX,
-                        },
-                        kinds: vec![
-                            arb_domain::LedgerFactKind::OrderIntent,
-                            arb_domain::LedgerFactKind::ExchangeAcknowledgement,
-                            arb_domain::LedgerFactKind::OrderState,
-                            arb_domain::LedgerFactKind::Fill,
-                            arb_domain::LedgerFactKind::PositionSnapshot,
-                            arb_domain::LedgerFactKind::StrategyPositionReset,
-                            arb_domain::LedgerFactKind::FundingAllocation,
-                            arb_domain::LedgerFactKind::ForcedFillAllocation,
-                        ],
-                        after_sequence: cursor,
-                        limit: 10_000,
-                    })
-                    .await?;
-                if events.is_empty() {
-                    break;
-                }
-                cursor = events.last().map(|event| event.sequence);
-                ownership_replay.extend(events);
-            }
-        }
+fn trading_recovery_scope(account: AccountView) -> AccountScope {
+    AccountScope {
+        venue: account.venue,
+        account_id: account.exchange_account_id,
     }
-    // Preserve the global fact order across accounts: opening-derived positionRate depends on
-    // both legs at that event, not on which account happened to be replayed first.
-    ownership_replay.sort_by_key(|event| event.sequence);
-    for event in ownership_replay {
-        positions.replay(&event.event).await;
-        if let arb_domain::LedgerFact::FundingAllocation(allocation) = event.event.fact {
-            allocated_funding.push(allocation.payment);
-        }
-    }
-    Ok(allocated_funding)
 }
 
 fn report_startup(
@@ -985,8 +903,8 @@ fn config_paths() -> (PathBuf, PathBuf) {
 mod tests {
     use super::*;
     use arb_domain::{
-        AccountScope, EpisodeLeg, HedgingLeg, LedgerEvent, LedgerFact, MarketType,
-        StrategyPositionResetFact, Venue,
+        EpisodeLeg, HedgingLeg, LedgerEvent, LedgerFact, MarketType, StrategyPositionResetFact,
+        Venue,
     };
     use arb_ports::PersistencePort;
 
@@ -1059,11 +977,18 @@ mod tests {
             funds_permission_enabled: false,
             wallet_profile: AccountWalletProfile::Standard,
         });
-        let positions = arb_engine_core::StrategyPositions::default();
-        restore_order_ownership(
-            accounts,
+        let runtime_hedgings = Arc::new(RuntimeHedgingStore::new());
+        let projector = EpisodeProjector::new(
+            persistence.clone(),
+            persistence.clone(),
+            Arc::new(PairCatalogStore::default()),
+            Arc::new(TickStore::default()),
+            Arc::clone(&runtime_hedgings),
+        );
+        restore_trading_state(
+            accounts.into_iter().map(trading_recovery_scope),
             &LedgerService::new(persistence.clone()),
-            &positions,
+            &projector,
         )
         .await
         .unwrap();
@@ -1075,13 +1000,15 @@ mod tests {
                 account_id: "exchange-42".into(),
             };
             assert_eq!(
-                positions
+                runtime_hedgings
+                    .positions
                     .position("replay-card", &leg, EpisodeLeg::Long)
                     .await
                     .quantity,
                 rust_decimal::Decimal::ONE
             );
         }
+        drop(projector);
         drop(persistence);
         std::fs::remove_dir_all(directory).unwrap();
     }

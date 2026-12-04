@@ -45,6 +45,7 @@ mod pair_execution;
 mod pair_strategy;
 mod position_convergence;
 mod position_ladder;
+pub mod recovery;
 mod repair_runtime;
 mod runtime_hedging;
 pub mod runtime_support;
