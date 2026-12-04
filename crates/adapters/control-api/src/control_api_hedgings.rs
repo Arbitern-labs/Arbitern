@@ -2,31 +2,31 @@
 //! 复用 Episode 的收益字段投影；Episode 事实仍由 Episode 查询模块负责完整读取。
 //! 输入表单配置、账户镜像和订单分账，输出只读投影或原子配置更新；主仓位来自本卡片分账，
 //! 账户真实方向与风险另列，未同步时保持未知，其他卡片的账户仓位不替换本卡片数量。
-//! 按产品能力校验显式杠杆，范围查询不改变账户设置。
+//! 将写入表单解码为 Engine 卡片设置输入，映射受理结果和错误。
 //! 下单调度、配对数量与杠杆应用属于运行时和执行 Adapter，不由 HTTP Handler 执行。
 
 use super::episodes_api::EpisodeAccountingWire;
 use super::{
     AccountMirror, AccountPosition, AccountScope, AdjustmentCursor, AdjustmentScope, ApiError,
-    ArbiternLegWire, ArbiternPairView, AuthenticatedSession, ControlApiState, ControlStateError,
-    Decimal, Deserialize, DomainAdjustmentQuery, DomainHedgingQuery, EpisodeItemView, Extension,
-    FormulaLegInput, FormulaMetricValue, FormulaMetrics, FormulaRuntimeInput, Hedging,
-    HedgingCursor, HedgingExecutionSettings, HedgingLeg, HedgingNotionalExecutionSettings,
-    HedgingRecord, HedgingStatus, HedgingUpdate, IntoResponse, Json, JsonRejection, Path,
-    PositionSide, Query, RawQuery, Result, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, Serialize, State,
-    StatusCode, StoredHedging, TickType, arbitern_episode_view,
-    arbitern_milliseconds_to_nanoseconds, arbitern_nanoseconds_to_milliseconds, arbitern_pair_view,
-    control_json, decode_arbitern_cursor, deserialize_arbitern_decimal,
-    deserialize_arbitern_decimal_options, deserialize_arbitern_optional_decimal,
-    encode_arbitern_cursor, json, map_control_state_error, map_episode_state_error,
-    normalized_decimal_json, parse_query_limit, random_resource_id, raw_query_pairs,
+    ArbiternLegWire, ArbiternPairView, AuthenticatedSession, ControlApiState, Decimal, Deserialize,
+    DomainAdjustmentQuery, DomainHedgingQuery, EpisodeItemView, Extension, FormulaLegInput,
+    FormulaMetricValue, FormulaMetrics, FormulaRuntimeInput, Hedging, HedgingCursor,
+    HedgingExecutionSettings, HedgingLeg, HedgingRecord, HedgingStatus, Json, JsonRejection, Path,
+    PositionSide, Query, RawQuery, Result, Serialize, State, StatusCode, TickType,
+    arbitern_episode_view, arbitern_milliseconds_to_nanoseconds,
+    arbitern_nanoseconds_to_milliseconds, arbitern_pair_view, control_json, decode_arbitern_cursor,
+    deserialize_arbitern_decimal, deserialize_arbitern_decimal_options,
+    deserialize_arbitern_optional_decimal, encode_arbitern_cursor, json, map_control_state_error,
+    map_episode_state_error, normalized_decimal_json, parse_query_limit, raw_query_pairs,
     reject_unknown_query_fields, take_array_query_values, take_single_query_value,
     unix_timestamp_ns,
 };
 use arb_domain::{
-    EpisodeLeg, FUTURES_RATIO_STRATEGY_ID, FuturesRatioConfig, InstrumentTradingStatus, OrderSide,
-    PairMarketKind, RiskMetric, RiskMetricKind, SPOT_RATIO_STRATEGY_ID, TradingMode,
-    is_ratio_strategy, market_pair,
+    EpisodeLeg, FuturesRatioConfig, InstrumentTradingStatus, OrderSide, RiskMetric, RiskMetricKind,
+    TradingMode, is_ratio_strategy, market_pair,
+};
+use arb_engine_core::hedging_runtime::card_commands::settings::{
+    CardSettingsError, CardSettingsQueries, CreateCardSettings, UpdateCardSettings,
 };
 
 /// A stopped product explains every other symptom (no quotes, no orders), so it takes precedence.
@@ -984,369 +984,50 @@ pub(super) async fn get_latest_episode(
 }
 
 #[allow(clippy::too_many_lines)] // Keep the complete two-leg validation and atomic persistence path visible together.
+/// Defers an unknown market until the lifecycle reaches leg validation.
+fn decode_leg(wire: ArbiternLegWire) -> Result<HedgingLeg, String> {
+    let market = wire.market.clone();
+    wire.try_into().map_err(|_| market)
+}
+
 pub(super) async fn create_hedging(
     State(state): State<ControlApiState>,
     actor: Option<Extension<AuthenticatedSession>>,
     payload: Result<Json<CreateHedgingRequest>, JsonRejection>,
-) -> Result<impl IntoResponse, ApiError> {
-    // 先验证两条腿的结构和市场目录，再把记录持久化；交易方向完全由用户选择，控制面不根据
-    // 产品类别猜测组合是否“合理”。只有持久化成功才同步 HedgingRuntime。
-    let Json(mut request) = control_json(payload, "对冲")?;
-    request.futures_ratio = request.futures_ratio.map(FuturesRatioConfig::normalized);
-    validate_hedging_display_name(&request.name)?;
-    let notional = HedgingNotionalExecutionSettings {
-        max_position_notional: request.max_position_notional,
-    };
-    validate_notional_execution(notional)?;
-    validate_order_notionals(request.min_order_notional, request.max_order_notional)?;
-    validate_position_ladder(
-        request.position_ladder.as_ref(),
-        request.futures_ratio.is_some(),
-        request.max_position_notional,
-    )?;
-    if request.futures_ratio.is_none() && request.exit_spread_bps >= request.entry_spread_bps {
-        return Err(ApiError::bad_request(
-            "exit_spread_invalid",
-            "平仓价差（bps）必须小于开仓价差（bps）。",
-        ));
-    }
-    let long_wire = request.long.clone();
-    let short_wire = request.short.clone();
-    let long = HedgingLeg::try_from(request.long)?;
-    let short = HedgingLeg::try_from(request.short)?;
-    validate_hedging_leg(&long)?;
-    validate_hedging_leg(&short)?;
-    let ratio_strategy = request
-        .futures_ratio
-        .map(|config| validate_ratio_strategy(config, &long, &short))
-        .transpose()?;
-    validate_execution_controls(
-        request.stop_loss,
-        request.ab_first,
-        [
-            request.mmr_forbid_open,
-            request.mmr_force_reduce,
-            request.liq_forbid_open,
-            request.liq_force_reduce,
-        ],
-        &long,
-        &short,
-        ratio_strategy.is_some(),
-    )?;
-    validate_hedging_combination(
-        &long,
-        &short,
-        Some(json!({
-            "long": &long_wire,
-            "short": &short_wire,
-            "reason": "same-position-surface"
-        })),
-    )?;
-    validate_amount_pair_assets(&state, &long, &short).await?;
-    let long_leverage = configured_leverage(&long, request.long_leverage, Some(Decimal::ONE))?;
-    let short_leverage = configured_leverage(&short, request.short_leverage, Some(Decimal::ONE))?;
-    // 旧客户端省略字段仍默认 1x；显式选择必须来自该账户产品的交易所范围。
-    validate_selected_leverages(
-        &state,
-        &long,
-        &short,
-        request.long_leverage.and(long_leverage),
-        request.short_leverage.and(short_leverage),
-    )
-    .await?;
-    let record = HedgingRecord {
-        state: StoredHedging {
-            hedging: Hedging {
-                id: random_resource_id().map_err(ApiError::internal)?,
-                long,
-                short,
-                scale: Decimal::ONE,
-                quantity: Decimal::ZERO,
-                status: if request.enabled {
-                    HedgingStatus::Running
-                } else {
-                    HedgingStatus::Disabled
-                },
-                strategy: ratio_strategy
-                    .unwrap_or(SPREAD_THRESHOLD_POSITION_STRATEGY_ID)
-                    .into(),
-                params: request.futures_ratio.map_or_else(
-                    || {
-                        vec![
-                            Some(request.max_position_notional),
-                            Some(request.entry_spread_bps),
-                            Some(request.exit_spread_bps),
-                        ]
-                    },
-                    |config| config.params(request.max_position_notional),
-                ),
-                position_ladder: request.position_ladder,
-                created_at_ns: unix_timestamp_ns().map_err(ApiError::internal)?,
-            },
-            display_name: request.name,
-            keyword: String::new(),
-            written_notional: None,
-        },
-        execution: HedgingExecutionSettings {
-            card_options: request.card_options,
-            disable_open: request.disable_open,
-            disable_close: request.disable_close,
-            stop_loss: request.stop_loss,
-            full_to_disable_open: request.full_to_disable_open,
-            stop_after_round: request.stop_after_round,
-            ab_first: request.ab_first,
-            mode: request.execution_mode,
-            notional: Some(notional),
-            min_order_notional: request.min_order_notional,
-            max_order_notional: request.max_order_notional,
-            long_leverage,
-            short_leverage,
-            mmr_forbid_open: request.mmr_forbid_open,
-            mmr_force_reduce: request.mmr_force_reduce,
-            liq_forbid_open: request.liq_forbid_open,
-            liq_force_reduce: request.liq_force_reduce,
-            long_slippage_ticks: request.slippage_ticks,
-            short_slippage_ticks: request.slippage_ticks,
-        },
-    };
-    validate_card_options(&record)?;
-    let mut record = record;
-    record.state.keyword = hedging_keyword(&record.state.hedging, &record.state.display_name);
-    state
-        .control_state
-        .insert_hedging(record.clone())
-        .await
-        .map_err(|error| match error {
-            ControlStateError::Conflict(message) => {
-                ApiError::conflict("hedging_duplicate", message).with_details(json!({
-                    "long": long_wire,
-                    "short": short_wire
-                }))
-            }
-            error => map_control_state_error(error),
-        })?;
-    tracing::info!(
-        event = "hedging.status.persisted",
-        hedging = %record.state.hedging.id,
-        source = "control-create",
-        actor = actor.as_ref().map_or("auth-disabled", |Extension(session)| session.actor),
-        previous_status = "missing",
-        requested_status = record.state.hedging.status.as_str(),
-        stored_status = record.state.hedging.status.as_str(),
-        "Hedging 状态已持久化"
-    );
+) -> Result<StatusCode, ApiError> {
+    let Json(request) = control_json(payload, "对冲")?;
+    let wires = (request.long.clone(), request.short.clone());
     state
         .hedging_runtime
-        .sync(&record.state.hedging.id, "control-create")
+        .create_card(
+            &state.pair_catalog,
+            &state,
+            actor_name(actor.as_ref()),
+            request.into(),
+        )
         .await
-        .map_err(ApiError::internal)?;
+        .map_err(|error| map_card_settings_error(error, Some(&wires)))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn update_hedging(
     State(state): State<ControlApiState>,
     Path(id): Path<String>,
     actor: Option<Extension<AuthenticatedSession>>,
     payload: Result<Json<UpdateHedgingRequest>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    // 稳定 ID/created_at 不变：先校验完整候选，交易面变化时停止旧运行时并检查新旧两组空仓，
-    // 再一次持久化并同步新运行时；持久化前失败恢复旧运行时，不让草稿分两次请求部分生效。
     let Json(request) = control_json(payload, "对冲")?;
-    let (current, revision) = state
-        .control_state
-        .load_card_version(&id)
-        .await
-        .map_err(map_control_state_error)?
-        .ok_or_else(|| {
-            ApiError::not_found("hedging_not_found", "对冲不存在。").with_details(json!({"id": id}))
-        })?;
-    let display_name = request
-        .name
-        .as_deref()
-        .unwrap_or(&current.state.display_name)
-        .to_owned();
-    validate_hedging_display_name(&display_name)?;
-    let (candidate_long, candidate_short) = resolve_update_legs(&current.state.hedging, &request)?;
-    let legs_supplied = request.swap_legs || request.long.is_some() || request.short.is_some();
-    let long_changed = candidate_long != current.state.hedging.long;
-    let short_changed = candidate_short != current.state.hedging.short;
-    let legs_changed = long_changed || short_changed;
-    if legs_supplied {
-        validate_amount_pair_assets(&state, &candidate_long, &candidate_short).await?;
-    }
-    let execution =
-        update_execution_settings(&request, &current, &candidate_long, &candidate_short)?;
-    let notional = execution
-        .notional
-        .expect("validated update always has notional settings");
-    let ratio = if is_ratio_strategy(&request.strategy) {
-        let config = FuturesRatioConfig::from_params(&request.params).ok_or_else(|| {
-            ApiError::bad_request(
-                "futures_ratio_invalid",
-                "期汇需要正数开仓比值、比其大的平仓比值及正数持仓价值比例。",
-            )
-        })?;
-        let inferred_strategy = validate_ratio_strategy(config, &candidate_long, &candidate_short)?;
-        if inferred_strategy != request.strategy.as_str() {
-            return Err(ApiError::bad_request(
-                "ratio_strategy_market_invalid",
-                "SR 必须是 A 现货/B 合约，FR 必须是 A/B 合约。",
-            ));
-        }
-        Some(config)
-    } else {
-        None
-    };
-    if request.strategy != current.state.hedging.strategy
-        && current.state.hedging.position_ladder.is_some()
-        && request.position_ladder.is_none()
-    {
-        return Err(ApiError::bad_request(
-            "position_ladder_mode_changed",
-            "切换策略类型时必须明确替换或清除阶梯，避免沿用不同单位的阈值。",
-        ));
-    }
-    let position_ladder = request
-        .position_ladder
-        .as_ref()
-        .unwrap_or(&current.state.hedging.position_ladder);
-    validate_position_ladder(
-        position_ladder.as_ref(),
-        ratio.is_some(),
-        notional.max_position_notional,
-    )?;
-    if (ratio.is_none()
-        && (request.strategy != SPREAD_THRESHOLD_POSITION_STRATEGY_ID
-            || request.scale != Decimal::ONE))
-        || request.params.first().copied().flatten() != Some(notional.max_position_notional)
-    {
-        return Err(ApiError::bad_request(
-            "notional_execution_strategy_invalid",
-            "金额执行只支持价差或期汇循环策略；普通价差数量比例必须为 1，最大仓位金额必须与策略参数一致。",
-        ));
-    }
-    let current_ratio = FuturesRatioConfig::from_params(&current.state.hedging.params)
-        .filter(|_| is_ratio_strategy(&current.state.hedging.strategy));
-    let rebind_required = legs_changed
-        || current_ratio.map(|config| config.position_value_ratio)
-            != ratio.map(|config| config.position_value_ratio);
-    let swap_legs = request.swap_legs;
-    if current.state.hedging.is_manual_close()
-        && (rebind_required
-            || request.status != HedgingStatus::ReduceOnly
-            || !request.quantity.is_zero())
-    {
-        return Err(map_control_state_error(ControlStateError::CardClosing));
-    }
-    let runtime_configuration_changed = legs_changed
-        || request.scale != current.state.hedging.scale
-        || request.quantity != current.state.hedging.quantity
-        || request.status != current.state.hedging.status
-        || request.strategy != current.state.hedging.strategy
-        || request.params != current.state.hedging.params
-        || position_ladder != &current.state.hedging.position_ladder
-        || execution != current.execution;
-    let previous_status = current.state.hedging.status;
-    let requested_status = request.status;
-    let next = apply_hedging_update(
-        &current.state.hedging,
-        &request,
-        &candidate_long,
-        &candidate_short,
-    );
-    let long_leverage_to_validate = (request.long_leverage.is_some() || long_changed)
-        .then_some(execution.long_leverage)
-        .flatten();
-    let short_leverage_to_validate = (request.short_leverage.is_some() || short_changed)
-        .then_some(execution.short_leverage)
-        .flatten();
-    if long_leverage_to_validate.is_some() || short_leverage_to_validate.is_some() {
-        validate_selected_leverages(
+    state
+        .hedging_runtime
+        .update_card(
+            &state.pair_catalog,
             &state,
-            &next.long,
-            &next.short,
-            long_leverage_to_validate,
-            short_leverage_to_validate,
+            &id,
+            actor_name(actor.as_ref()),
+            &request.into(),
         )
-        .await?;
-    }
-    validate_card_options(&HedgingRecord {
-        state: StoredHedging {
-            hedging: next.clone(),
-            ..current.state.clone()
-        },
-        execution,
-    })?;
-    let long_wire = ArbiternLegWire::try_from(next.long.clone())?;
-    let short_wire = ArbiternLegWire::try_from(next.short.clone())?;
-    let keyword = hedging_keyword(&next, &display_name);
-    if runtime_configuration_changed && !legs_supplied {
-        // Preserve legacy updates' catalog/quote validation for the stored pair.
-        validate_amount_pair_assets(&state, &next.long, &next.short).await?;
-    }
-    let _settings = state.hedging_runtime.lock_card_settings().await;
-    let stored = if runtime_configuration_changed {
-        let update = HedgingUpdate {
-            id: id.clone(),
-            display_name,
-            long: next.long.clone(),
-            short: next.short.clone(),
-            scale: next.scale,
-            quantity: next.quantity,
-            status: next.status,
-            strategy: next.strategy.clone(),
-            params: next.params.clone(),
-            position_ladder: next.position_ladder.clone(),
-            execution,
-        };
-        if rebind_required {
-            state.hedging_runtime.stop(&id).await;
-            if let Err(error) = ensure_hedging_pair_can_swap(&state, &current.state.hedging).await {
-                restore_hedging_after_failed_rebind(&state, &id).await;
-                return Err(error);
-            }
-            if let Err(error) = ensure_hedging_pair_can_swap(&state, &next).await {
-                restore_hedging_after_failed_rebind(&state, &id).await;
-                return Err(error);
-            }
-        }
-        match persist_hedging_update(&state, update, keyword, revision, &long_wire, &short_wire)
-            .await
-        {
-            Ok(stored) => stored,
-            Err(error) => {
-                if rebind_required {
-                    restore_hedging_after_failed_rebind(&state, &id).await;
-                }
-                return Err(error);
-            }
-        }
-    } else {
-        state
-            .control_state
-            .rename_hedging(&id, display_name, keyword)
-            .await
-            .map_err(map_control_state_error)?
-    };
-    if request.disable_open == Some(false) {
-        state.hedging_runtime.clear_disable_open(&id).await;
-    }
-    let actor_name = actor
-        .as_ref()
-        .map_or("auth-disabled", |Extension(session)| session.actor);
-    log_hedging_update(
-        &id,
-        actor_name,
-        previous_status,
-        requested_status,
-        &stored,
-        swap_legs,
-    );
-    if rebind_required {
-        state.hedging_runtime.clear_closing_ratio(&id).await;
-    }
-    sync_changed_hedging(&state, &id, runtime_configuration_changed).await?;
+        .await
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1355,524 +1036,113 @@ pub(super) async fn swap_hedging_legs(
     Path(id): Path<String>,
     actor: Option<Extension<AuthenticatedSession>>,
 ) -> Result<StatusCode, ApiError> {
-    let _settings = state.hedging_runtime.lock_card_settings().await;
-    let (current, revision) = state
-        .control_state
-        .load_card_version(&id)
-        .await
-        .map_err(map_control_state_error)?
-        .ok_or_else(|| {
-            ApiError::not_found("hedging_not_found", "对冲不存在。").with_details(json!({"id": id}))
-        })?;
-
-    if current.state.hedging.is_manual_close() {
-        return Err(map_control_state_error(ControlStateError::CardClosing));
-    }
-    // 先停止并 join 旧 Worker，确保不会在换腿检查与持久化之间继续产生旧方向订单。
-    // stop 同时从共享运行快照移除本策略，因此独立补仓器也不会接手这段控制面变更窗口。
-    state.hedging_runtime.stop(&id).await;
-    let swap_result = swap_stopped_hedging(&state, current, revision).await;
-    let stored = match swap_result {
-        Ok(stored) => stored,
-        Err(error) => {
-            if let Err(sync_error) = state
-                .hedging_runtime
-                .sync(&id, "control-swap-restore")
-                .await
-            {
-                tracing::error!(
-                    event = "hedging.runtime.sync_failed",
-                    hedging = %id,
-                    source = "control-swap-restore",
-                    %sync_error,
-                    "换腿失败后恢复旧 Hedging 运行时失败"
-                );
-            }
-            return Err(error);
-        }
-    };
-    tracing::info!(
-        event = "hedging.legs.swapped",
-        hedging = %id,
-        source = "control-swap",
-        actor = actor.as_ref().map_or("auth-disabled", |Extension(session)| session.actor),
-        long = %stored.hedging.long.storage_key(),
-        short = %stored.hedging.short.storage_key(),
-        "Hedging 两腿已互换并持久化"
-    );
     state
         .hedging_runtime
-        .sync(&id, "control-swap")
-        .await
-        .map_err(ApiError::internal)?;
+        .swap_card_legs(&state.pair_catalog, &id, actor_name(actor.as_ref()))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn swap_stopped_hedging(
-    state: &ControlApiState,
-    current: HedgingRecord,
-    revision: i64,
-) -> Result<StoredHedging, ApiError> {
-    let hedging = &current.state.hedging;
-    ensure_hedging_pair_can_swap(state, hedging).await?;
-    let mut next = hedging.clone();
-    std::mem::swap(&mut next.long, &mut next.short);
-    if is_ratio_strategy(&next.strategy) {
-        let config = FuturesRatioConfig::from_params(&next.params).ok_or_else(|| {
-            ApiError::bad_request(
-                "futures_ratio_invalid",
-                "比值策略参数不完整，不能互换两腿。",
-            )
-        })?;
-        if validate_ratio_strategy(config, &next.long, &next.short)? != next.strategy.as_str() {
-            return Err(ApiError::bad_request(
-                "ratio_strategy_market_invalid",
-                "SR 必须是 A 现货/B 合约，FR 必须是 A/B 合约，不能通过互换改变策略类型。",
-            ));
-        }
-    }
-    validate_amount_pair_assets(state, &next.long, &next.short).await?;
-    let display_name = current.state.display_name;
-    let keyword = hedging_keyword(&next, &display_name);
-    let mut execution = current.execution;
-    std::mem::swap(
-        &mut execution.long_slippage_ticks,
-        &mut execution.short_slippage_ticks,
-    );
-    std::mem::swap(&mut execution.long_leverage, &mut execution.short_leverage);
-    state
-        .control_state
-        .update_card_settings(
-            HedgingUpdate {
-                id: next.id.clone(),
-                display_name,
-                long: next.long.clone(),
-                short: next.short.clone(),
-                scale: next.scale,
-                quantity: Decimal::ZERO,
-                status: next.status,
-                strategy: next.strategy.clone(),
-                params: next.params.clone(),
-                position_ladder: next.position_ladder.clone(),
-                execution,
-            },
-            keyword,
-            Some(revision),
-        )
-        .await
-        .map_err(|error| match error {
-            ControlStateError::Conflict(message) => {
-                ApiError::conflict("hedging_duplicate", message)
-            }
-            error => map_control_state_error(error),
-        })
-}
-
-async fn ensure_hedging_pair_can_swap(
-    state: &ControlApiState,
-    hedging: &Hedging,
-) -> Result<(), ApiError> {
-    let long_scope = AccountScope {
-        venue: hedging.long.venue,
-        account_id: hedging.long.account_id.clone(),
-    };
-    let short_scope = AccountScope {
-        venue: hedging.short.venue,
-        account_id: hedging.short.account_id.clone(),
-    };
-    let (long_pending, short_pending) = tokio::join!(
-        state.account_mirror.has_pending_position_intents(
-            &long_scope,
-            hedging.long.market_type,
-            &hedging.long.instrument,
-        ),
-        state.account_mirror.has_pending_position_intents(
-            &short_scope,
-            hedging.short.market_type,
-            &hedging.short.instrument,
-        ),
-    );
-    let (long_position, short_position) = tokio::join!(
-        state
-            .account_mirror
-            .strategy_position(&hedging.id, &hedging.long, PositionSide::Long),
-        state
-            .account_mirror
-            .strategy_position(&hedging.id, &hedging.short, PositionSide::Short),
-    );
-    if long_pending
-        || short_pending
-        || long_position
-            .as_ref()
-            .is_none_or(|position| !position.quantity.is_zero())
-        || short_position
-            .as_ref()
-            .is_none_or(|position| !position.quantity.is_zero())
-    {
-        return Err(ApiError::conflict(
-            "hedging_swap_requires_flat_pair",
-            "只有两腿账户状态已就绪、仓位均为 0 且没有未决订单时才能互换或更换币种、市场类型、账户。",
-        )
-        .with_details(json!({
-            "long_pending": long_pending,
-            "short_pending": short_pending,
-            "long_quantity": long_position.map(|position| normalized_decimal_json(position.quantity)),
-            "short_quantity": short_position.map(|position| normalized_decimal_json(position.quantity)),
-        })));
-    }
-    Ok(())
-}
-
-async fn restore_hedging_after_failed_rebind(state: &ControlApiState, id: &str) {
-    if let Err(sync_error) = state
-        .hedging_runtime
-        .sync(id, "control-rebind-restore")
-        .await
-    {
-        tracing::error!(
-            event = "hedging.runtime.sync_failed",
-            hedging = %id,
-            source = "control-rebind-restore",
-            %sync_error,
-            "换腿/重绑失败后恢复旧 Hedging 运行时失败"
-        );
-    }
-}
-
-async fn persist_hedging_update(
-    state: &ControlApiState,
-    update: HedgingUpdate,
-    keyword: String,
-    revision: i64,
-    long_wire: &ArbiternLegWire,
-    short_wire: &ArbiternLegWire,
-) -> Result<StoredHedging, ApiError> {
-    state
-        .control_state
-        .update_card_settings(update, keyword, Some(revision))
-        .await
-        .map_err(|error| match error {
-            ControlStateError::Conflict(message) => {
-                ApiError::conflict("hedging_duplicate", message).with_details(json!({
-                    "long": long_wire,
-                    "short": short_wire
-                }))
-            }
-            error => map_control_state_error(error),
-        })
-}
-
-fn resolve_update_legs(
-    current: &Hedging,
-    request: &UpdateHedgingRequest,
-) -> Result<(HedgingLeg, HedgingLeg), ApiError> {
-    let explicit = request.swap_legs || request.long.is_some() || request.short.is_some();
-    if request.swap_legs && (request.long.is_some() || request.short.is_some()) {
-        return Err(ApiError::bad_request(
-            "hedging_legs_ambiguous",
-            "不能同时使用 swap_legs 和显式 long/short 两腿。",
-        ));
-    }
-    let legs = match (
-        request.long.as_ref(),
-        request.short.as_ref(),
-        request.swap_legs,
-    ) {
-        (None, None, false) => Ok((current.long.clone(), current.short.clone())),
-        (None, None, true) => Ok((current.short.clone(), current.long.clone())),
-        (Some(_), None, _) | (None, Some(_), _) => Err(ApiError::bad_request(
-            "hedging_legs_incomplete",
-            "显式换腿必须同时提供 long 和 short 两腿。",
-        )),
-        (Some(_), Some(_), true) => unreachable!("swap with explicit legs was rejected above"),
-        (Some(long), Some(short), false) => Ok((
-            HedgingLeg::try_from(long.clone())?,
-            HedgingLeg::try_from(short.clone())?,
-        )),
-    }?;
-    if explicit {
-        validate_hedging_leg(&legs.0)?;
-        validate_hedging_leg(&legs.1)?;
-        validate_hedging_combination(&legs.0, &legs.1, None)?;
-    }
-    Ok(legs)
-}
-
-fn ratio_strategy_for_legs(long: &HedgingLeg, short: &HedgingLeg) -> Option<&'static str> {
-    match (
-        PairMarketKind::from_market_type(long.market_type),
-        PairMarketKind::from_market_type(short.market_type),
-    ) {
-        (PairMarketKind::Spot, PairMarketKind::Contract) => Some(SPOT_RATIO_STRATEGY_ID),
-        (PairMarketKind::Contract, PairMarketKind::Contract) => Some(FUTURES_RATIO_STRATEGY_ID),
-        _ => None,
-    }
-}
-
-fn validate_ratio_strategy(
-    config: FuturesRatioConfig,
-    long: &HedgingLeg,
-    short: &HedgingLeg,
-) -> Result<&'static str, ApiError> {
-    if !config.is_valid() {
-        return Err(ApiError::bad_request(
-            "futures_ratio_invalid",
-            "比值策略需要正数开仓比值、比其大的平仓比值及正数持仓价值比例；回归值留空或为正数。",
-        ));
-    }
-    let strategy = ratio_strategy_for_legs(long, short).ok_or_else(|| {
-        ApiError::bad_request(
-            "futures_ratio_market_invalid",
-            "比值策略只支持 A 现货/B 合约（SR）或 A/B 合约（FR）。",
-        )
-    })?;
-    if !arb_domain::ratio_strategy_accepts_markets(
-        strategy,
-        long.market_type,
-        short.market_type,
-        config.position_value_ratio,
-    ) {
-        return Err(ApiError::bad_request(
-            if strategy == SPOT_RATIO_STRATEGY_ID {
-                "spot_ratio_position_value_ratio_invalid"
-            } else {
-                "futures_ratio_position_value_ratio_invalid"
-            },
-            if strategy == SPOT_RATIO_STRATEGY_ID {
-                "SR 的持仓价值比例固定为 1。"
-            } else {
-                "FR 的持仓价值比例必须在 0.1 到 10 之间。"
-            },
-        ));
-    }
-    Ok(strategy)
-}
-
-fn validate_card_options(record: &HedgingRecord) -> Result<(), ApiError> {
-    let options = record.execution.card_options;
-    let h = &record.state.hedging;
-    let ff = !is_ratio_strategy(&h.strategy)
-        && PairMarketKind::from_market_type(h.long.market_type) == PairMarketKind::Contract
-        && PairMarketKind::from_market_type(h.short.market_type) == PairMarketKind::Contract;
-    if !options.is_valid() || (options.transfer.is_some() && !ff) {
-        return Err(ApiError::bad_request(
-            "card_options_invalid",
-            "定时、价格提醒参数无效，或移仓模式不是普通 FF。",
-        ));
-    }
-    if let Some(adjustment) = options.adjustment {
-        let mut preview = record.clone();
-        preview
-            .execution
-            .card_options
-            .adjustment
-            .as_mut()
-            .unwrap()
-            .done = false;
-        preview.apply_card_adjustment(adjustment.at_ms.saturating_add(1));
-        let entry = preview.state.hedging.params.get(1).copied().flatten();
-        let exit = preview.state.hedging.params.get(2).copied().flatten();
-        let valid = entry.zip(exit).is_some_and(|(entry, exit)| {
-            if is_ratio_strategy(&h.strategy) {
-                entry > Decimal::ZERO && exit > entry
-            } else {
-                entry > exit
-                    && [entry, exit]
-                        .into_iter()
-                        .all(|v| (-Decimal::from(1000)..=Decimal::from(1000)).contains(&v))
-            }
-        });
-        if !valid || !preview.execution.is_valid() {
-            return Err(ApiError::bad_request(
-                "adjustment_invalid",
-                "定时调整后的开平阈值或交易金额无效。",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_execution_controls(
-    stop_loss: Option<Decimal>,
-    ab_first: Option<EpisodeLeg>,
-    percentages: [Decimal; 4],
-    long: &HedgingLeg,
-    short: &HedgingLeg,
-    ratio_strategy: bool,
-) -> Result<(), ApiError> {
-    if stop_loss.is_some_and(|value| {
-        if ratio_strategy {
-            value <= Decimal::ZERO
-        } else {
-            !(-Decimal::from(1000)..=Decimal::from(1000)).contains(&value)
-        }
-    }) {
-        return Err(ApiError::bad_request(
-            "stop_loss_invalid",
-            "普通止损须在 -1000 到 1000 bps 之间；比值止损必须大于 0。",
-        ));
-    }
-    if percentages
-        .into_iter()
-        .any(|value| !(Decimal::ZERO..=Decimal::from(100_u32)).contains(&value))
-    {
-        return Err(ApiError::bad_request(
-            "execution_risk_threshold_invalid",
-            "风险阈值必须在 0 到 100 之间，0 表示禁用。",
-        ));
-    }
-    let is_spot = |leg: &HedgingLeg| {
-        PairMarketKind::from_market_type(leg.market_type) == PairMarketKind::Spot
-    };
-    if ab_first.is_some() && (ratio_strategy || !is_spot(long)) {
-        return Err(ApiError::bad_request(
-            "ab_first_invalid",
-            "A/B 首腿偏好只支持 SF 或 SS 策略。",
-        ));
-    }
-    if ab_first.is_some()
-        && !(is_spot(long)
-            && matches!(
-                PairMarketKind::from_market_type(short.market_type),
-                PairMarketKind::Spot | PairMarketKind::Contract
-            ))
-    {
-        return Err(ApiError::bad_request(
-            "ab_first_invalid",
-            "A/B 首腿偏好只支持 A 为现货的 SF 或 SS 策略。",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_hedging_combination(
-    long: &HedgingLeg,
-    short: &HedgingLeg,
-    details: Option<serde_json::Value>,
-) -> Result<(), ApiError> {
-    if long == short {
-        let error = ApiError::bad_request(
-            "hedging_combination_invalid",
-            "两腿不能指向同一个账户、市场和交易品种。",
-        );
-        return Err(match details {
-            Some(details) => error.with_details(details),
-            None => error,
-        });
-    }
-    Ok(())
-}
-
-fn apply_hedging_update(
-    current: &Hedging,
-    request: &UpdateHedgingRequest,
-    long: &HedgingLeg,
-    short: &HedgingLeg,
-) -> Hedging {
-    let mut next = current.clone();
-    next.long = long.clone();
-    next.short = short.clone();
-    next.quantity = if request.swap_legs || next.long != current.long || next.short != current.short
-    {
-        // A new exact trading surface cannot inherit a target calculated for the old one.
-        Decimal::ZERO
-    } else {
-        request.quantity
-    };
-    next.scale = if is_ratio_strategy(&request.strategy) {
-        current.scale
-    } else {
-        request.scale
-    };
-    next.status = request.status;
-    next.strategy.clone_from(&request.strategy);
-    next.params = if is_ratio_strategy(&request.strategy) {
-        FuturesRatioConfig::from_params(&request.params).map_or_else(
-            || request.params.clone(),
-            |config| config.params(request.params[0].unwrap_or_default()),
-        )
-    } else {
-        request.params.clone()
-    };
-    if let Some(ladder) = &request.position_ladder {
-        next.position_ladder.clone_from(ladder);
-    }
-    next
-}
-
-fn validate_position_ladder(
-    ladder: Option<&arb_domain::PositionLadder>,
-    futures_ratio: bool,
-    maximum: Decimal,
-) -> Result<(), ApiError> {
-    if ladder.is_some_and(|ladder| !ladder.is_valid(futures_ratio, maximum)) {
-        return Err(ApiError::bad_request(
-            "position_ladder_invalid",
-            "阶梯每侧最多 500 档：开仓金额递增、清仓金额递减，金额非负且不超过总仓位上限；普通开仓价差递增、清仓递减，期汇比值方向相反且必须为正。",
-        ));
-    }
-    Ok(())
-}
-
-fn log_hedging_update(
-    id: &str,
-    actor: &str,
-    previous_status: HedgingStatus,
-    requested_status: HedgingStatus,
-    stored: &StoredHedging,
-    swapped: bool,
-) {
-    tracing::info!(
-        event = "hedging.status.persisted",
-        hedging = %id,
-        source = "control-update",
-        actor,
-        previous_status = previous_status.as_str(),
-        requested_status = requested_status.as_str(),
-        stored_status = stored.hedging.status.as_str(),
-        "Hedging 状态已持久化"
-    );
-    if swapped {
-        tracing::info!(
-            event = "hedging.legs.swapped",
-            hedging = %id,
-            source = "control-update",
-            actor,
-            long = %stored.hedging.long.storage_key(),
-            short = %stored.hedging.short.storage_key(),
-            "Hedging 两腿随表单保存原子互换"
-        );
-    }
-}
-
-async fn sync_changed_hedging(
-    state: &ControlApiState,
-    id: &str,
-    changed: bool,
-) -> Result<(), ApiError> {
-    if changed {
-        state
-            .hedging_runtime
-            .sync_card_settings(id)
-            .await
-            .map_err(ApiError::internal)?;
-    }
-    Ok(())
 }
 
 pub(super) async fn delete_hedging(
     State(state): State<ControlApiState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    // 删除先落 ControlState，再停止 HedgingRuntime；停止是幂等的，之后新请求不会再从
-    // 持久化定义恢复该 Hedging。
-    state
-        .control_state
-        .delete_hedging(&id)
-        .await
-        .map_err(map_control_state_error)?;
-    state.hedging_runtime.stop(&id).await;
+    state.hedging_runtime.delete_card(&id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn actor_name(actor: Option<&Extension<AuthenticatedSession>>) -> &str {
+    actor.map_or("auth-disabled", |Extension(session)| session.actor)
+}
+
+impl From<CardSettingsError> for ApiError {
+    fn from(error: CardSettingsError) -> Self {
+        map_card_settings_error(error, None)
+    }
+}
+
+fn map_card_settings_error(
+    error: CardSettingsError,
+    create_legs: Option<&(ArbiternLegWire, ArbiternLegWire)>,
+) -> ApiError {
+    match error {
+        CardSettingsError::Invalid { code, message } => ApiError::bad_request(code, message),
+        CardSettingsError::Missing(id) => ApiError::not_found("hedging_not_found", "对冲不存在。")
+            .with_details(json!({"id": id})),
+        CardSettingsError::Duplicate { message, legs } => {
+            let error = ApiError::conflict("hedging_duplicate", message);
+            if let Some((long, short)) = create_legs {
+                error.with_details(json!({"long": long, "short": short}))
+            } else if let Some(legs) = legs {
+                let (long, short) = *legs;
+                match (ArbiternLegWire::try_from(long), ArbiternLegWire::try_from(short)) {
+                    (Ok(long), Ok(short)) => error.with_details(json!({"long": long, "short": short})),
+                    (Err(error), _) | (_, Err(error)) => error,
+                }
+            } else {
+                error
+            }
+        }
+        CardSettingsError::DuplicateLegs => {
+            let error = ApiError::bad_request(
+                "hedging_combination_invalid",
+                "两腿不能指向同一个账户、市场和交易品种。",
+            );
+            match create_legs {
+                Some((long, short)) => error.with_details(
+                    json!({"long": long, "short": short, "reason": "same-position-surface"}),
+                ),
+                None => error,
+            }
+        }
+        CardSettingsError::PairNotFlat { long_pending, short_pending, long_quantity, short_quantity } =>
+            ApiError::conflict(
+                "hedging_swap_requires_flat_pair",
+                "只有两腿账户状态已就绪、仓位均为 0 且没有未决订单时才能互换或更换币种、市场类型、账户。",
+            ).with_details(json!({
+                "long_pending": long_pending,
+                "short_pending": short_pending,
+                "long_quantity": long_quantity.map(normalized_decimal_json),
+                "short_quantity": short_quantity.map(normalized_decimal_json),
+            })),
+        CardSettingsError::UnknownWireMarket(market) => ApiError::bad_request(
+            "invalid_formula_evaluation",
+            format!("arbitern 市场不存在：{market}。"),
+        ),
+        CardSettingsError::LeverageUnavailable(message) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE, "leverage_limits_unavailable", message
+        ),
+        CardSettingsError::InvalidProjection => ApiError::internal(anyhow::anyhow!("card references a non-arbitern market route")),
+        CardSettingsError::Storage(error) => map_control_state_error(error),
+        CardSettingsError::Internal(error) => ApiError::internal(error),
+        CardSettingsError::InvalidGlobalSettings => ApiError::bad_request(
+            "card_settings_invalid", "总成本上限必须非负，风险阈值须在 0–100%。"
+        ),
+    }
+}
+
+#[async_trait::async_trait]
+impl CardSettingsQueries for ControlApiState {
+    async fn leverage_limits(
+        &self,
+        leg: &HedgingLeg,
+    ) -> Result<arb_domain::LeverageLimits, CardSettingsError> {
+        super::leverage_api::leverage_limits(self, leg)
+            .await
+            .map_err(|error| match error.status {
+                StatusCode::SERVICE_UNAVAILABLE => {
+                    CardSettingsError::LeverageUnavailable(error.message)
+                }
+                StatusCode::INTERNAL_SERVER_ERROR => CardSettingsError::InvalidProjection,
+                _ => CardSettingsError::invalid(error.code, error.message),
+            })
+    }
+
+    fn check_leg_projection(&self, leg: &HedgingLeg) -> Result<(), CardSettingsError> {
+        ArbiternLegWire::try_from(leg.clone())
+            .map(|_| ())
+            .map_err(|_| CardSettingsError::InvalidProjection)
+    }
 }
 
 pub(super) async fn list_adjustments(
@@ -1924,7 +1194,7 @@ fn default_max_order_notional() -> Decimal {
     HedgingExecutionSettings::default().max_order_notional
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)] // Independent card controls preserve their wire representation.
 pub(super) struct CreateHedgingRequest {
@@ -1988,7 +1258,7 @@ pub(super) struct CreateHedgingRequest {
     short_leverage: Option<Decimal>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 // Hedging 更新仅修改显示名称与可变策略字段，id/long/short/created_at 由存量记录保留。
 pub(super) struct UpdateHedgingRequest {
@@ -2052,6 +1322,74 @@ pub(super) struct UpdateHedgingRequest {
     long_leverage: Option<Decimal>,
     #[serde(default, deserialize_with = "deserialize_arbitern_optional_decimal")]
     short_leverage: Option<Decimal>,
+}
+
+impl From<CreateHedgingRequest> for CreateCardSettings {
+    fn from(request: CreateHedgingRequest) -> Self {
+        Self {
+            card_options: request.card_options,
+            name: request.name,
+            long: decode_leg(request.long),
+            short: decode_leg(request.short),
+            max_position_notional: request.max_position_notional,
+            min_order_notional: request.min_order_notional,
+            max_order_notional: request.max_order_notional,
+            entry_spread_bps: request.entry_spread_bps,
+            exit_spread_bps: request.exit_spread_bps,
+            futures_ratio: request.futures_ratio,
+            position_ladder: request.position_ladder,
+            execution_mode: request.execution_mode,
+            disable_open: request.disable_open,
+            disable_close: request.disable_close,
+            stop_loss: request.stop_loss,
+            full_to_disable_open: request.full_to_disable_open,
+            stop_after_round: request.stop_after_round,
+            ab_first: request.ab_first,
+            mmr_forbid_open: request.mmr_forbid_open,
+            mmr_force_reduce: request.mmr_force_reduce,
+            liq_forbid_open: request.liq_forbid_open,
+            liq_force_reduce: request.liq_force_reduce,
+            enabled: request.enabled,
+            slippage_ticks: request.slippage_ticks,
+            long_leverage: request.long_leverage,
+            short_leverage: request.short_leverage,
+        }
+    }
+}
+
+impl From<UpdateHedgingRequest> for UpdateCardSettings {
+    fn from(request: UpdateHedgingRequest) -> Self {
+        Self {
+            card_options: request.card_options,
+            name: request.name,
+            swap_legs: request.swap_legs,
+            long: request.long.map(decode_leg),
+            short: request.short.map(decode_leg),
+            scale: request.scale,
+            quantity: request.quantity,
+            status: request.status,
+            strategy: request.strategy,
+            params: request.params,
+            position_ladder: request.position_ladder,
+            execution_mode: request.execution_mode,
+            disable_open: request.disable_open,
+            disable_close: request.disable_close,
+            stop_loss: request.stop_loss,
+            full_to_disable_open: request.full_to_disable_open,
+            stop_after_round: request.stop_after_round,
+            ab_first: request.ab_first,
+            mmr_forbid_open: request.mmr_forbid_open,
+            mmr_force_reduce: request.mmr_force_reduce,
+            liq_forbid_open: request.liq_forbid_open,
+            liq_force_reduce: request.liq_force_reduce,
+            max_position_notional: request.max_position_notional,
+            min_order_notional: request.min_order_notional,
+            max_order_notional: request.max_order_notional,
+            slippage_ticks: request.slippage_ticks,
+            long_leverage: request.long_leverage,
+            short_leverage: request.short_leverage,
+        }
+    }
 }
 
 #[allow(clippy::option_option)] // Preserve all three PATCH states without another wire type.
@@ -2372,277 +1710,30 @@ impl From<arb_domain::Adjustment> for AdjustmentView {
     }
 }
 
+#[cfg(test)]
 pub(super) fn validate_notional_execution(
-    settings: HedgingNotionalExecutionSettings,
+    settings: arb_domain::HedgingNotionalExecutionSettings,
 ) -> Result<(), ApiError> {
-    if !settings.is_valid() {
-        return Err(ApiError::bad_request(
-            "notional_execution_invalid",
-            "最大仓位金额必须大于 0。",
-        ));
-    }
-    Ok(())
+    arb_engine_core::hedging_runtime::card_commands::settings::validate_notional_execution(settings)
+        .map_err(ApiError::from)
 }
 
-fn validate_order_notionals(minimum: Decimal, maximum: Decimal) -> Result<(), ApiError> {
-    if !(HedgingExecutionSettings {
-        min_order_notional: minimum,
-        max_order_notional: maximum,
-        ..HedgingExecutionSettings::default()
-    })
-    .is_valid()
-    {
-        return Err(ApiError::bad_request(
-            "order_notional_invalid",
-            "单笔最小金额必须大于 0 且不超过单笔最大金额。",
-        ));
-    }
-    Ok(())
-}
-
-fn update_execution_settings(
-    request: &UpdateHedgingRequest,
-    current: &HedgingRecord,
-    long: &HedgingLeg,
-    short: &HedgingLeg,
-) -> Result<HedgingExecutionSettings, ApiError> {
-    let notional = HedgingNotionalExecutionSettings {
-        max_position_notional: request.max_position_notional,
-    };
-    validate_notional_execution(notional)?;
-    let min_order_notional = request
-        .min_order_notional
-        .unwrap_or(current.execution.min_order_notional);
-    let max_order_notional = request
-        .max_order_notional
-        .unwrap_or(current.execution.max_order_notional);
-    validate_order_notionals(min_order_notional, max_order_notional)?;
-    let long_default = existing_or_default_leverage(current, long);
-    let short_default = existing_or_default_leverage(current, short);
-    let disable_open = request
-        .disable_open
-        .unwrap_or(current.execution.disable_open);
-    let disable_close = request
-        .disable_close
-        .unwrap_or(current.execution.disable_close);
-    let stop_loss = request.stop_loss.unwrap_or(current.execution.stop_loss);
-    let full_to_disable_open = request
-        .full_to_disable_open
-        .unwrap_or(current.execution.full_to_disable_open);
-    let ab_first = request.ab_first.unwrap_or(current.execution.ab_first);
-    let mmr_forbid_open = request
-        .mmr_forbid_open
-        .unwrap_or(current.execution.mmr_forbid_open);
-    let mmr_force_reduce = request
-        .mmr_force_reduce
-        .unwrap_or(current.execution.mmr_force_reduce);
-    let liq_forbid_open = request
-        .liq_forbid_open
-        .unwrap_or(current.execution.liq_forbid_open);
-    let liq_force_reduce = request
-        .liq_force_reduce
-        .unwrap_or(current.execution.liq_force_reduce);
-    validate_execution_controls(
-        stop_loss,
-        ab_first,
-        [
-            mmr_forbid_open,
-            mmr_force_reduce,
-            liq_forbid_open,
-            liq_force_reduce,
-        ],
-        long,
-        short,
-        is_ratio_strategy(&request.strategy),
-    )?;
-    Ok(HedgingExecutionSettings {
-        card_options: request
-            .card_options
-            .unwrap_or(current.execution.card_options),
-        disable_open,
-        disable_close,
-        stop_loss,
-        full_to_disable_open,
-        stop_after_round: request
-            .stop_after_round
-            .unwrap_or(current.execution.stop_after_round),
-        ab_first,
-        mode: request.execution_mode.unwrap_or(current.execution.mode),
-        notional: Some(notional),
-        min_order_notional,
-        max_order_notional,
-        long_leverage: configured_leverage(long, request.long_leverage, long_default)?,
-        short_leverage: configured_leverage(short, request.short_leverage, short_default)?,
-        mmr_forbid_open,
-        mmr_force_reduce,
-        liq_forbid_open,
-        liq_force_reduce,
-        long_slippage_ticks: request.slippage_ticks,
-        short_slippage_ticks: request.slippage_ticks,
-    })
-}
-
-fn existing_or_default_leverage(current: &HedgingRecord, leg: &HedgingLeg) -> Option<Decimal> {
-    if leg == &current.state.hedging.long {
-        current.execution.long_leverage
-    } else if leg == &current.state.hedging.short {
-        current.execution.short_leverage
-    } else if super::leverage_api::supports_leverage(leg.market_type) {
-        Some(Decimal::ONE)
-    } else {
-        None
-    }
-}
-
-fn configured_leverage(
-    leg: &HedgingLeg,
-    requested: Option<Decimal>,
-    fallback: Option<Decimal>,
-) -> Result<Option<Decimal>, ApiError> {
-    if !super::leverage_api::supports_leverage(leg.market_type) {
-        if requested.is_some() {
-            return Err(ApiError::bad_request(
-                "leverage_unsupported",
-                "此市场不支持合约杠杆设置。",
-            ));
-        }
-        return Ok(None);
-    }
-    let leverage = requested.or(fallback);
-    let settings = HedgingExecutionSettings {
-        long_leverage: leverage,
-        ..HedgingExecutionSettings::default()
-    };
-    if !settings.is_valid() || requested.is_some_and(|value| value.fract() != Decimal::ZERO) {
-        return Err(ApiError::bad_request(
-            "leverage_invalid",
-            "杠杆倍数必须是大于等于 1 的整数。",
-        ));
-    }
-    Ok(leverage)
-}
-
-async fn validate_selected_leverages(
-    state: &ControlApiState,
-    long: &HedgingLeg,
-    short: &HedgingLeg,
-    long_leverage: Option<Decimal>,
-    short_leverage: Option<Decimal>,
-) -> Result<(), ApiError> {
-    async fn validate(
-        state: &ControlApiState,
-        leg: &HedgingLeg,
-        value: Option<Decimal>,
-    ) -> Result<(), ApiError> {
-        let Some(value) = value else { return Ok(()) };
-        let limits = super::leverage_api::leverage_limits(state, leg).await?;
-        if !limits.contains(value) {
-            return Err(ApiError::bad_request(
-                "leverage_out_of_range",
-                format!(
-                    "{} 的杠杆范围为 {}–{}×，步长 {}。",
-                    leg.instrument, limits.min, limits.max, limits.step
-                ),
-            ));
-        }
-        Ok(())
-    }
-    tokio::try_join!(
-        validate(state, long, long_leverage),
-        validate(state, short, short_leverage)
-    )?;
-    Ok(())
-}
-
-async fn validate_amount_pair_assets(
-    state: &ControlApiState,
-    long: &HedgingLeg,
-    short: &HedgingLeg,
-) -> Result<(), ApiError> {
-    let long_pair = state
-        .pair_catalog
-        .get(long.venue, long.market_type, &long.instrument)
-        .await
-        .ok_or_else(|| {
-            ApiError::bad_request(
-                "hedging_pair_not_found",
-                format!("币对目录中找不到 {}。", long.instrument),
-            )
-        })?;
-    let short_pair = state
-        .pair_catalog
-        .get(short.venue, short.market_type, &short.instrument)
-        .await
-        .ok_or_else(|| {
-            ApiError::bad_request(
-                "hedging_pair_not_found",
-                format!("币对目录中找不到 {}。", short.instrument),
-            )
-        })?;
-    if arb_domain::position_amount_quote_unit(&long_pair.quote_asset, &short_pair.quote_asset)
-        .is_none()
-    {
-        return Err(ApiError::bad_request(
-            "hedging_quote_asset_mismatch",
-            "两腿须有相同计价币，或同为 USD 稳定币（USDT/USDC/USD/FDUSD/USD1）；开平信号按实时汇率换算，金额仍按各腿原币计。",
-        ));
-    }
-    Ok(())
-}
-
+#[cfg(test)]
 pub(super) fn validate_hedging_leg(leg: &HedgingLeg) -> Result<(), ApiError> {
-    // 保存时只验证系统是否实现了该市场；账户当前是否就绪由运行时健康投影处理。Long/Short
-    // 是用户选择的执行方向，不能再用产品类别为用户建立第二套组合准入规则。
-    if arb_domain::arbitern_market_capabilities(leg.venue, leg.market_type).is_none() {
-        return Err(ApiError::bad_request(
-            "unknown_market",
-            format!("{} 不是本项目支持的交易市场。", leg.instrument),
-        ));
-    }
-    Ok(())
-}
-
-fn hedging_keyword(hedging: &Hedging, display_name: &str) -> String {
-    let name = display_name
-        .chars()
-        .map(|character| {
-            if character.is_whitespace() {
-                '_'
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        name,
-        hedging.long.venue.as_str(),
-        hedging.long.market_type.as_str(),
-        hedging.long.instrument,
-        hedging.short.venue.as_str(),
-        hedging.short.market_type.as_str(),
-        hedging.short.instrument,
-    )
-    .to_lowercase()
-}
-
-fn validate_hedging_display_name(display_name: &str) -> Result<(), ApiError> {
-    if display_name.trim() != display_name
-        || display_name.is_empty()
-        || display_name.chars().count() > 128
-        || display_name.chars().any(char::is_control)
-    {
-        return Err(ApiError::bad_request(
-            "hedging_name_invalid",
-            "策略名字必须是 1-128 个字符，且首尾不能包含空格。",
-        ));
-    }
-    Ok(())
+    arb_engine_core::hedging_runtime::card_commands::settings::validate_hedging_leg(leg)
+        .map_err(ApiError::from)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arb_domain::{SPREAD_THRESHOLD_POSITION_STRATEGY_ID, StoredHedging};
+    use arb_engine_core::hedging_runtime::card_commands::settings::configured_leverage;
+    use arb_engine_core::hedging_runtime::card_commands::settings::resolve_update_legs;
+    use arb_engine_core::hedging_runtime::card_commands::settings::update_execution_settings;
+    use arb_engine_core::hedging_runtime::card_commands::settings::{
+        apply_hedging_update, existing_or_default_leverage,
+    };
 
     #[test]
     fn position_ladder_json_create_and_read_preserve_decimal_strings() {
@@ -2763,7 +1854,8 @@ mod tests {
         assert!(omitted.ab_first.is_none());
         assert!(omitted.stop_loss.is_none());
         assert_eq!(
-            apply_hedging_update(&current, &omitted, &current.long, &current.short).position_ladder,
+            apply_hedging_update(&current, &omitted.into(), &current.long, &current.short)
+                .position_ladder,
             Some(original.clone())
         );
 
@@ -2776,7 +1868,8 @@ mod tests {
         assert_eq!(cleared.ab_first, Some(None));
         assert_eq!(cleared.stop_loss, Some(None));
         assert_eq!(
-            apply_hedging_update(&current, &cleared, &current.long, &current.short).position_ladder,
+            apply_hedging_update(&current, &cleared.into(), &current.long, &current.short)
+                .position_ladder,
             None
         );
 
@@ -2795,189 +1888,9 @@ mod tests {
         let replaced: UpdateHedgingRequest = serde_json::from_value(replacement_payload).unwrap();
         assert_eq!(replaced.position_ladder, Some(Some(replacement.clone())));
         assert_eq!(
-            apply_hedging_update(&current, &replaced, &current.long, &current.short)
+            apply_hedging_update(&current, &replaced.into(), &current.long, &current.short)
                 .position_ladder,
             Some(replacement)
-        );
-    }
-
-    #[test]
-    fn position_ladder_api_reuses_domain_order_and_cap_validation() {
-        use arb_domain::{MAX_POSITION_LADDER_STEPS, PositionLadder, PositionLadderStep};
-
-        let maximum = Decimal::from(300);
-        let valid = PositionLadder {
-            open: vec![
-                PositionLadderStep {
-                    threshold: Decimal::from(100),
-                    target_notional: Decimal::from(100),
-                },
-                PositionLadderStep {
-                    threshold: Decimal::from(200),
-                    target_notional: Decimal::from(200),
-                },
-            ],
-            close: Vec::new(),
-        };
-        assert!(valid.is_valid(false, maximum));
-        assert!(validate_position_ladder(Some(&valid), false, maximum).is_ok());
-
-        let mut unordered = valid.clone();
-        unordered.open[1].threshold = unordered.open[0].threshold;
-        assert!(!unordered.is_valid(false, maximum));
-        assert_eq!(
-            validate_position_ladder(Some(&unordered), false, maximum)
-                .unwrap_err()
-                .code,
-            "position_ladder_invalid"
-        );
-
-        let capped = PositionLadder {
-            open: (0..=MAX_POSITION_LADDER_STEPS)
-                .map(|index| PositionLadderStep {
-                    threshold: Decimal::from(u32::try_from(index).unwrap()),
-                    target_notional: Decimal::from(u32::try_from(index).unwrap()),
-                })
-                .collect(),
-            close: Vec::new(),
-        };
-        assert!(!capped.is_valid(
-            false,
-            Decimal::from(u32::try_from(MAX_POSITION_LADDER_STEPS).unwrap())
-        ));
-        assert_eq!(
-            validate_position_ladder(
-                Some(&capped),
-                false,
-                Decimal::from(u32::try_from(MAX_POSITION_LADDER_STEPS).unwrap())
-            )
-            .unwrap_err()
-            .code,
-            "position_ladder_invalid"
-        );
-    }
-
-    #[test]
-    fn futures_ratio_accepts_distinct_contracts_but_rejects_spot_and_invalid_ratios() {
-        let config = FuturesRatioConfig {
-            entry_ratio: Decimal::from(40),
-            exit_ratio: Decimal::from(42),
-            position_value_ratio: Decimal::ONE,
-            regression_ratio: None,
-        };
-        let long = HedgingLeg {
-            venue: arb_domain::Venue::Binance,
-            market_type: arb_domain::MarketType::UsdmFutures,
-            instrument: "XAUUSDT".into(),
-            account_id: "test".into(),
-        };
-        let short = HedgingLeg {
-            instrument: "CLUSDT".into(),
-            ..long.clone()
-        };
-        assert!(validate_ratio_strategy(config, &long, &short).is_ok());
-        assert!(validate_hedging_combination(&long, &short, None).is_ok());
-        assert!(validate_hedging_combination(&long, &long, None).is_err());
-        assert!(
-            validate_ratio_strategy(
-                config,
-                &long,
-                &HedgingLeg {
-                    market_type: arb_domain::MarketType::Spot,
-                    ..short.clone()
-                },
-            )
-            .is_err()
-        );
-        assert!(
-            validate_ratio_strategy(
-                FuturesRatioConfig {
-                    exit_ratio: config.entry_ratio,
-                    ..config
-                },
-                &long,
-                &short,
-            )
-            .is_err()
-        );
-        assert_eq!(
-            validate_ratio_strategy(
-                FuturesRatioConfig {
-                    position_value_ratio: Decimal::new(9, 2),
-                    ..config
-                },
-                &long,
-                &short,
-            )
-            .unwrap_err()
-            .code,
-            "futures_ratio_position_value_ratio_invalid"
-        );
-        assert!(
-            validate_ratio_strategy(
-                FuturesRatioConfig {
-                    position_value_ratio: Decimal::TWO,
-                    ..config
-                },
-                &long,
-                &short,
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_ratio_strategy(
-                FuturesRatioConfig {
-                    position_value_ratio: Decimal::from(10),
-                    ..config
-                },
-                &long,
-                &short,
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn spot_ratio_requires_spot_contract_order_and_default_value_ratio() {
-        let config = FuturesRatioConfig {
-            entry_ratio: Decimal::from(40),
-            exit_ratio: Decimal::from(42),
-            position_value_ratio: Decimal::ONE,
-            regression_ratio: None,
-        };
-        let spot = HedgingLeg {
-            venue: arb_domain::Venue::Binance,
-            market_type: arb_domain::MarketType::Spot,
-            instrument: "XAUUSDT".into(),
-            account_id: "test".into(),
-        };
-        let contract = HedgingLeg {
-            market_type: arb_domain::MarketType::UsdmFutures,
-            instrument: "XAUUSDT".into(),
-            ..spot.clone()
-        };
-        assert_eq!(
-            validate_ratio_strategy(config, &spot, &contract).unwrap(),
-            SPOT_RATIO_STRATEGY_ID
-        );
-        assert_eq!(
-            validate_ratio_strategy(
-                FuturesRatioConfig {
-                    position_value_ratio: Decimal::TWO,
-                    ..config
-                },
-                &spot,
-                &contract,
-            )
-            .unwrap_err()
-            .code,
-            "spot_ratio_position_value_ratio_invalid"
-        );
-        assert_eq!(
-            validate_ratio_strategy(config, &contract, &spot)
-                .unwrap_err()
-                .code,
-            "futures_ratio_market_invalid"
         );
     }
 
@@ -3140,7 +2053,7 @@ mod tests {
         }))
         .unwrap();
 
-        let (long, short) = resolve_update_legs(&current, &request).unwrap();
+        let (long, short) = resolve_update_legs(&current, &request.clone().into()).unwrap();
         assert_eq!(long.market_type, super::super::MarketType::Spot);
         assert_eq!(long.instrument, "ETHUSDT");
         assert_eq!(short.instrument, "ETHUSDT");
@@ -3185,7 +2098,10 @@ mod tests {
         partial["long"] = json!({"market": "bybit-futures", "pair": "ETHUSDT", "account": "bybit"});
         let request: UpdateHedgingRequest = serde_json::from_value(partial).unwrap();
         assert_eq!(
-            resolve_update_legs(&current, &request).unwrap_err().code,
+            resolve_update_legs(&current, &request.clone().into())
+                .map_err(ApiError::from)
+                .unwrap_err()
+                .code,
             "hedging_legs_incomplete"
         );
 
@@ -3197,7 +2113,10 @@ mod tests {
             json!({"market": "bitget-futures", "pair": "ETHUSDT", "account": "bitget"});
         let request: UpdateHedgingRequest = serde_json::from_value(ambiguous).unwrap();
         assert_eq!(
-            resolve_update_legs(&current, &request).unwrap_err().code,
+            resolve_update_legs(&current, &request.clone().into())
+                .map_err(ApiError::from)
+                .unwrap_err()
+                .code,
             "hedging_legs_ambiguous"
         );
 
@@ -3208,7 +2127,10 @@ mod tests {
             json!({"market": "bitget-futures", "pair": "ETHUSDT", "account": "bitget"});
         let request: UpdateHedgingRequest = serde_json::from_value(unsupported).unwrap();
         assert_eq!(
-            resolve_update_legs(&current, &request).unwrap_err().code,
+            resolve_update_legs(&current, &request.clone().into())
+                .map_err(ApiError::from)
+                .unwrap_err()
+                .code,
             "invalid_formula_evaluation"
         );
 
@@ -3218,39 +2140,12 @@ mod tests {
         duplicate["short"] = duplicate["long"].clone();
         let request: UpdateHedgingRequest = serde_json::from_value(duplicate).unwrap();
         assert_eq!(
-            resolve_update_legs(&current, &request).unwrap_err().code,
+            resolve_update_legs(&current, &request.clone().into())
+                .map_err(ApiError::from)
+                .unwrap_err()
+                .code,
             "hedging_combination_invalid"
         );
-    }
-
-    #[test]
-    fn hedging_search_keyword_uses_display_name_instead_of_stable_id() {
-        let hedging = Hedging {
-            id: "7c8209cf-6d8f-4dd6-ab27-122f5c8301ba".into(),
-            long: HedgingLeg {
-                venue: super::super::Venue::Binance,
-                market_type: super::super::MarketType::UsdmFutures,
-                instrument: "BTCUSDT".into(),
-                account_id: "main".into(),
-            },
-            short: HedgingLeg {
-                venue: super::super::Venue::Okx,
-                market_type: super::super::MarketType::Swap,
-                instrument: "BTC-USDT-SWAP".into(),
-                account_id: "okx-main".into(),
-            },
-            scale: Decimal::ONE,
-            quantity: Decimal::ZERO,
-            status: HedgingStatus::Disabled,
-            strategy: SPREAD_THRESHOLD_POSITION_STRATEGY_ID.into(),
-            params: Vec::new(),
-            position_ladder: None,
-            created_at_ns: 1,
-        };
-
-        let keyword = hedging_keyword(&hedging, "BTC 跨市场");
-        assert!(keyword.starts_with("btc_跨市场|"));
-        assert!(!keyword.contains(&hedging.id));
     }
 
     #[test]
@@ -3291,8 +2186,14 @@ mod tests {
         }))
         .unwrap();
 
-        let (candidate_long, candidate_short) = resolve_update_legs(&current, &request).unwrap();
-        let next = apply_hedging_update(&current, &request, &candidate_long, &candidate_short);
+        let (candidate_long, candidate_short) =
+            resolve_update_legs(&current, &request.clone().into()).unwrap();
+        let next = apply_hedging_update(
+            &current,
+            &request.clone().into(),
+            &candidate_long,
+            &candidate_short,
+        );
 
         assert_eq!(next.id, current.id);
         assert_eq!(next.long, current.short);
@@ -3325,7 +2226,7 @@ mod tests {
         new_spot.market_type = super::super::MarketType::Spot;
         assert_eq!(existing_or_default_leverage(&record, &new_spot), None);
         let rebound = update_execution_settings(
-            &request,
+            &request.clone().into(),
             &record,
             &new_contract,
             &record.state.hedging.short,
@@ -3338,7 +2239,7 @@ mod tests {
         assert_eq!(rebound.short_leverage, Some(Decimal::from(7)));
         // An old swap client omitting preferences carries them with the market/account.
         let swapped = update_execution_settings(
-            &request,
+            &request.clone().into(),
             &record,
             &record.state.hedging.short,
             &record.state.hedging.long,
@@ -3353,7 +2254,7 @@ mod tests {
         request.short_leverage = Some(Decimal::TEN);
         request.execution_mode = Some(TradingMode::Slow);
         let explicit = update_execution_settings(
-            &request,
+            &request.clone().into(),
             &record,
             &record.state.hedging.short,
             &record.state.hedging.long,
@@ -3367,7 +2268,7 @@ mod tests {
         request.short_leverage = None;
         request.execution_mode = None;
         let status_only = update_execution_settings(
-            &request,
+            &request.clone().into(),
             &record,
             &record.state.hedging.long,
             &record.state.hedging.short,
@@ -3393,6 +2294,7 @@ mod tests {
         for leverage in [Decimal::ONE, Decimal::TEN] {
             assert_eq!(
                 configured_leverage(&spot, Some(leverage), Some(Decimal::ONE))
+                    .map_err(ApiError::from)
                     .unwrap_err()
                     .code,
                 "leverage_unsupported"
@@ -3401,7 +2303,7 @@ mod tests {
         request.long_leverage = Some(Decimal::ZERO);
         assert!(
             update_execution_settings(
-                &request,
+                &request.clone().into(),
                 &record,
                 &record.state.hedging.long,
                 &record.state.hedging.short,
@@ -3446,36 +2348,14 @@ mod tests {
             "slippage_ticks": 5
         }))
         .unwrap();
-        let (long, short) = resolve_update_legs(&current, &request).unwrap();
-        let next = apply_hedging_update(&current, &request, &long, &short);
+        let (long, short) = resolve_update_legs(&current, &request.clone().into()).unwrap();
+        let next = apply_hedging_update(&current, &request.clone().into(), &long, &short);
 
         assert_eq!(next.id, current.id);
         assert_eq!(next.created_at_ns, current.created_at_ns);
         assert_eq!(next.quantity, Decimal::ZERO);
         assert_eq!(next.long.instrument, "ETHUSDT");
         assert_eq!(next.short.instrument, "BTCUSDT");
-    }
-
-    #[test]
-    fn configured_leverage_rejects_fractional_input_without_rounding_legacy_values() {
-        let leg = HedgingLeg {
-            venue: super::super::Venue::Bybit,
-            market_type: super::super::MarketType::Futures,
-            instrument: "BTCUSDT".into(),
-            account_id: "test-account".into(),
-        };
-        let fractional = Decimal::new(125, 2);
-        assert_eq!(
-            configured_leverage(&leg, Some(fractional), None)
-                .unwrap_err()
-                .code,
-            "leverage_invalid"
-        );
-        // Omitted fields preserve legacy values; changing the policy must not round live settings.
-        assert_eq!(
-            configured_leverage(&leg, None, Some(fractional)).unwrap(),
-            Some(fractional)
-        );
     }
 
     #[tokio::test]

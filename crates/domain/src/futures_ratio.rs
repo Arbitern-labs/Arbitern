@@ -36,19 +36,29 @@ pub fn ratio_strategy_accepts_markets(
     short_market: MarketType,
     value_ratio: Decimal,
 ) -> bool {
-    let pair = (
+    ratio_strategy_for_markets(long_market, short_market) == Some(strategy)
+        && match strategy {
+            FUTURES_RATIO_STRATEGY_ID => {
+                FuturesRatioConfig::is_supported_position_value_ratio(value_ratio)
+            }
+            SPOT_RATIO_STRATEGY_ID => value_ratio == Decimal::ONE,
+            _ => false,
+        }
+}
+
+/// Infers the supported ratio strategy from the ordered market pair.
+#[must_use]
+pub fn ratio_strategy_for_markets(
+    long_market: MarketType,
+    short_market: MarketType,
+) -> Option<&'static str> {
+    match (
         PairMarketKind::from_market_type(long_market),
         PairMarketKind::from_market_type(short_market),
-    );
-    match strategy {
-        FUTURES_RATIO_STRATEGY_ID => {
-            pair == (PairMarketKind::Contract, PairMarketKind::Contract)
-                && FuturesRatioConfig::is_supported_position_value_ratio(value_ratio)
-        }
-        SPOT_RATIO_STRATEGY_ID => {
-            pair == (PairMarketKind::Spot, PairMarketKind::Contract) && value_ratio == Decimal::ONE
-        }
-        _ => false,
+    ) {
+        (PairMarketKind::Spot, PairMarketKind::Contract) => Some(SPOT_RATIO_STRATEGY_ID),
+        (PairMarketKind::Contract, PairMarketKind::Contract) => Some(FUTURES_RATIO_STRATEGY_ID),
+        _ => None,
     }
 }
 

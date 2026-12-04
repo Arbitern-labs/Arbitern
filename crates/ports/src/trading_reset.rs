@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct ResetStatus {
@@ -37,4 +38,19 @@ pub enum ResetRestart {
 
 pub trait ResetRestartPort: Send + Sync {
     fn request_restart(&self, restart: ResetRestart);
+}
+
+/// Application-owned reset lifecycle and mutation admission.
+#[async_trait::async_trait]
+pub trait TradingResetControl: Send + Sync {
+    async fn status(&self) -> ResetStatus;
+    async fn start(self: Arc<Self>) -> Result<ResetStatus>;
+    async fn factory_reset(&self) -> Result<Option<ResetStatus>>;
+    async fn lock_mutations(&self) -> tokio::sync::MutexGuard<'_, ()>;
+    async fn active(&self) -> bool;
+    async fn incomplete(&self) -> bool;
+
+    async fn blocks_card_write(&self) -> bool {
+        self.active().await || self.incomplete().await
+    }
 }

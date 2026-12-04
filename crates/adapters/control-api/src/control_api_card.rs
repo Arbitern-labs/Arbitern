@@ -9,27 +9,30 @@ use super::{
     unix_timestamp_ns,
 };
 
+use arb_engine_core::hedging_runtime::card_commands::GlobalCardSettingsSnapshot;
+
+fn settings_response(snapshot: &GlobalCardSettingsSnapshot) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "settings": snapshot.settings.unwrap_or_default(),
+        "configured": snapshot.settings.is_some(),
+        "held_cost": snapshot.held_cost.to_string(),
+    }))
+}
+
 pub(super) async fn settings(State(state): State<ControlApiState>) -> Json<serde_json::Value> {
-    Json(state.hedging_runtime.global_settings().await)
+    settings_response(&state.hedging_runtime.global_card_settings().await)
 }
 
 pub(super) async fn save_settings(
     State(state): State<ControlApiState>,
     Json(settings): Json<arb_domain::CardGlobalSettings>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if !settings.is_valid() {
-        return Err(ApiError::bad_request(
-            "card_settings_invalid",
-            "总成本上限必须非负，风险阈值须在 0–100%。",
-        ));
-    }
-    state
-        .control_state
-        .save_card_settings(settings)
-        .await
-        .map_err(map_control_state_error)?;
-    state.hedging_runtime.set_global_settings(settings).await;
-    Ok(Json(state.hedging_runtime.global_settings().await))
+    Ok(settings_response(
+        &state
+            .hedging_runtime
+            .save_global_card_settings(settings)
+            .await?,
+    ))
 }
 
 async fn require_card(state: &ControlApiState, id: &str) -> Result<HedgingRecord, ApiError> {
@@ -85,12 +88,16 @@ pub(super) async fn rebalance(
     Path(id): Path<String>,
     Json(request): Json<RebalanceRequest>,
 ) -> Result<StatusCode, ApiError> {
-    require_card(&state, &id).await?;
+    use arb_engine_core::hedging_runtime::card_commands::CardCommandError;
     state
         .hedging_runtime
         .request_rebalance(&id, request.mode)
         .await
-        .map_err(|error| ApiError::bad_request("rebalance_unavailable", error.to_string()))?;
+        .map_err(|error| match error {
+            CardCommandError::Missing => ApiError::not_found("hedging_not_found", "对冲不存在。"),
+            CardCommandError::Storage(error) => map_control_state_error(error),
+            error => ApiError::bad_request("rebalance_unavailable", error.to_string()),
+        })?;
     Ok(StatusCode::ACCEPTED)
 }
 

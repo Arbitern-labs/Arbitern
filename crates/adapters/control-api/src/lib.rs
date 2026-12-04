@@ -17,16 +17,15 @@ use arb_domain::{
     EpisodeFill, EpisodeFillPage, EpisodeFunding, EpisodeFundingPage, EpisodeQuery, EpisodeStatus,
     ExchangeAlert, ExchangeFillEvent, FormulaContext, FormulaEvaluationError, FormulaParameter,
     FormulaVariable, Hedging, HedgingCursor, HedgingExecutionSettings, HedgingLeg,
-    HedgingNotionalExecutionSettings, HedgingQuery as DomainHedgingQuery, HedgingRecord,
-    HedgingStatus, HedgingUpdate, HistoricalRateType, LedgerFact, LedgerFactKind,
-    MAX_FORMULA_PARAMS, MarketType, MetricDefinition, MetricDimension, NumericFormula,
-    OperatorLogCursor, OperatorLogLevel, OperatorLogPage, OperatorLogQuery, OperatorLogRecord,
-    PairCatalogEntry, PairDefinition, PairDefinitionKind, PositionSide, ReferenceData,
-    SPREAD_HISTORY_RETENTION_NS, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, SpreadBboSnapshot,
-    SpreadDirection, SpreadHistoryLeg, SpreadHistoryOrientation, SpreadHistoryQuery,
-    SpreadHistorySource, SpreadKeyPointReason, StoredHedging, StrategyDefinition,
-    StrategyQuery as DomainStrategyQuery, StrategySource, ThresholdDefinition, TickType, TradeFill,
-    Venue, builtin_metrics, builtin_strategies, builtin_thresholds,
+    HedgingQuery as DomainHedgingQuery, HedgingRecord, HedgingStatus, HistoricalRateType,
+    LedgerFact, LedgerFactKind, MAX_FORMULA_PARAMS, MarketType, MetricDefinition, MetricDimension,
+    NumericFormula, OperatorLogCursor, OperatorLogLevel, OperatorLogPage, OperatorLogQuery,
+    OperatorLogRecord, PairCatalogEntry, PairDefinition, PairDefinitionKind, PositionSide,
+    ReferenceData, SPREAD_HISTORY_RETENTION_NS, SpreadBboSnapshot, SpreadDirection,
+    SpreadHistoryLeg, SpreadHistoryOrientation, SpreadHistoryQuery, SpreadHistorySource,
+    SpreadKeyPointReason, StrategyDefinition, StrategyQuery as DomainStrategyQuery, StrategySource,
+    ThresholdDefinition, TickType, TradeFill, Venue, builtin_metrics, builtin_strategies,
+    builtin_thresholds,
 };
 use arb_engine_core::hedging_runtime::HedgingRuntime;
 use arb_engine_core::{
@@ -46,6 +45,7 @@ use arb_engine_core::{
     runtime_support::{now_rfc3339, random_resource_id, timestamp_ns_rfc3339, unix_timestamp_ns},
 };
 use arb_ports::ControlMarketQuery;
+use arb_ports::trading_reset::TradingResetControl;
 use arb_ports::venue_module::AccountWalletEquityKind;
 use arb_ports::{
     AccountDataError, AccountPipelineFactory, AccountRepositoryPort, ControlStateError,
@@ -286,17 +286,6 @@ pub struct StrategyMarketDescriptor {
 #[async_trait]
 pub trait RegisteredMarketSource: Send + Sync {
     async fn registered_bbo_markets(&self) -> Vec<RegisteredBboMarket>;
-}
-
-/// Application-owned reset lifecycle and mutation admission.
-#[async_trait]
-pub trait TradingResetControl: Send + Sync {
-    async fn status(&self) -> arb_ports::trading_reset::ResetStatus;
-    async fn start(self: Arc<Self>) -> Result<arb_ports::trading_reset::ResetStatus>;
-    async fn factory_reset(&self) -> Result<Option<arb_ports::trading_reset::ResetStatus>>;
-    async fn lock_mutations(&self) -> tokio::sync::MutexGuard<'_, ()>;
-    async fn active(&self) -> bool;
-    async fn incomplete(&self) -> bool;
 }
 
 #[derive(Clone)]

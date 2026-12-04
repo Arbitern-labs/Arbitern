@@ -441,6 +441,18 @@ async fn command_workflow(
         "stale_card_settings",
     )
     .await;
+    error(
+        send(client.command(
+            &commands.token,
+            CardCommand::Enable {},
+            Some(&tag),
+            "invalid-enable",
+        ))
+        .await,
+        StatusCode::CONFLICT,
+        "card_command_unavailable",
+    )
+    .await;
     let close = || client.command(&commands.token, CardCommand::Close {}, Some("*"), "key");
     let (first, retry) = tokio::join!(send(close()), send(close()));
     assert_eq!(first.status(), StatusCode::ACCEPTED);
@@ -493,7 +505,49 @@ async fn command_workflow(
         })
     );
 
+    let guard = reset.mutations.lock().await;
+    reset.mutation_requested.notified().await;
+    let disconnected = tokio::spawn(send(client.command(
+        &commands.token,
+        CardCommand::Close {},
+        Some("*"),
+        "disconnected",
+    )));
+    timeout(DEADLINE, reset.mutation_requested.notified())
+        .await
+        .unwrap();
+    disconnected.abort();
+    assert!(disconnected.await.unwrap_err().is_cancelled());
+    drop(guard);
+    // Wait for the admitted handoff by acquiring the same mutation guard.
+    let guard = reset.mutations.lock().await;
+    assert!(
+        database
+            .card_command_receipt(
+                &commands.item.id,
+                "disconnected",
+                unix_timestamp_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    drop(guard);
+
+    // Wait until HTTP authorization has passed and admission is blocked on the reset lock.
+    let guard = reset.mutations.lock().await;
+    let pending = tokio::spawn(send(close()));
+    timeout(DEADLINE, reset.mutation_requested.notified())
+        .await
+        .unwrap();
     tokens.revoke(&commands.item.id).await.unwrap();
+    drop(guard);
+    error(
+        pending.await.unwrap(),
+        StatusCode::UNAUTHORIZED,
+        "invalid_bearer",
+    )
+    .await;
     error(
         send(close()).await,
         StatusCode::UNAUTHORIZED,

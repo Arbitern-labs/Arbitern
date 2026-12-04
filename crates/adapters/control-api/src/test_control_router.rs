@@ -39,6 +39,8 @@ struct UnusedPorts(Arc<RouterFixtureReset>);
 pub struct RouterFixtureReset {
     pub active: AtomicBool,
     pub incomplete: AtomicBool,
+    pub mutations: tokio::sync::Mutex<()>,
+    pub mutation_requested: tokio::sync::Notify,
 }
 
 #[async_trait]
@@ -197,8 +199,8 @@ impl TradingResetControl for UnusedPorts {
     }
 
     async fn lock_mutations(&self) -> MutexGuard<'_, ()> {
-        static MUTATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        MUTATIONS.lock().await
+        self.0.mutation_requested.notify_one();
+        self.0.mutations.lock().await
     }
 
     async fn active(&self) -> bool {
@@ -656,4 +658,106 @@ pub fn history_router(
             "/api/core/v1",
             super::minute_candles_api::core_history_router(state, tokens),
         )
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_console_swap_restores_the_previous_worker_and_settings() {
+    use arb_domain::{
+        Hedging, HedgingExecutionSettings, HedgingLeg, HedgingRecord, HedgingStatus, StoredHedging,
+        Venue,
+    };
+    use rust_decimal::Decimal;
+
+    struct OfflineSubscriptions;
+
+    #[async_trait]
+    impl SubscriptionCoordinator for OfflineSubscriptions {
+        async fn ensure_bbo_many(&self, _: &[arb_domain::PairCatalogEntry]) -> Result<()> {
+            Ok(())
+        }
+
+        async fn reconcile_watched_catalog(
+            &self,
+            _: &[arb_domain::PairCatalogEntry],
+        ) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn replace_bbo_lease(
+            &self,
+            _: u64,
+            _: &[arb_domain::PairCatalogEntry],
+        ) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    let directory = std::env::temp_dir().join(super::random_resource_id().unwrap());
+    let shutdown = CancellationToken::new();
+    let _shutdown_guard = shutdown.clone().drop_guard();
+    let control = crate::test_support::control_state();
+    let leg = |instrument: &str| HedgingLeg {
+        venue: Venue::Okx,
+        market_type: MarketType::Swap,
+        instrument: instrument.into(),
+        account_id: "account".into(),
+    };
+    let record = HedgingRecord {
+        state: StoredHedging {
+            hedging: Hedging {
+                id: "swap".into(),
+                long: leg("BTC-USDT-SWAP"),
+                short: leg("ETH-USDT-SWAP"),
+                scale: Decimal::ONE,
+                quantity: Decimal::ZERO,
+                status: HedgingStatus::Disabled,
+                strategy: arb_domain::SPREAD_THRESHOLD_POSITION_STRATEGY_ID.into(),
+                params: vec![Some(Decimal::TEN), Some(Decimal::TWO), Some(Decimal::ONE)],
+                position_ladder: None,
+                created_at_ns: 1,
+            },
+            display_name: "swap".into(),
+            keyword: "swap".into(),
+            written_notional: None,
+        },
+        execution: HedgingExecutionSettings::default(),
+    };
+    control.insert_hedging(record.clone()).await.unwrap();
+    let (state, accounts) = build_state(
+        &directory,
+        Arc::new(AuthService::load(&directory).unwrap()),
+        Arc::new(PairCatalogStore::new()),
+        Arc::new(TickStore::new()),
+        Arc::new(MarketStore::new()),
+        Arc::new(OfflineSubscriptions),
+        RouterFixtureControl {
+            reset: Arc::default(),
+            access_tokens: crate::test_support::access_token_service(),
+            control_state: control.clone(),
+            event_stream: None,
+            shutdown: shutdown.clone(),
+        },
+    );
+    let runtime = state.hedging_runtime.clone();
+    runtime.sync("swap", "fixture").await.unwrap();
+    assert_eq!(runtime.runtime_state("swap").await["worker_running"], true);
+    let error = super::hedgings_api::swap_hedging_legs(
+        axum::extract::State(state),
+        axum::extract::Path("swap".into()),
+        None,
+    )
+    .await
+    .unwrap_err();
+    // No account facts are available. The swap must restore the old worker after the flatness check.
+    assert_eq!(error.code, "hedging_swap_requires_flat_pair");
+    assert_eq!(runtime.runtime_state("swap").await["worker_running"], true);
+    let current = runtime.current_record("swap").await.unwrap();
+    let saved = control.load_hedging("swap").await.unwrap().unwrap();
+    assert_eq!(current.state.hedging.long, record.state.hedging.long);
+    assert_eq!(saved.state.hedging.short, record.state.hedging.short);
+    shutdown.cancel();
+    runtime.stop("swap").await;
+    accounts.join().await.unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
 }
