@@ -21,7 +21,7 @@ use arb_ports::{
 use rust_decimal::Decimal;
 use std::{
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
     time::Duration,
@@ -31,6 +31,8 @@ use tokio::time::Instant;
 pub(super) const CATALOG_SPECS: &str = "catalog_specs";
 
 const CATALOG_SAMPLE_LIMIT: usize = 3;
+// Require at least one thousand units of quote turnover over the published 24h window.
+const MIN_SAMPLE_QUOTE_VOLUME: Decimal = Decimal::from_parts(1_000, 0, 0, false, 0);
 const REALTIME_WAIT: Duration = Duration::from_secs(12);
 const REALTIME_POLL: Duration = Duration::from_millis(200);
 const HISTORY_WINDOW_NS: i64 = 86_400_000_000_000;
@@ -84,14 +86,14 @@ impl PublicChecks {
             let is_bbo = subscription.channel == MarketChannel::BestBidAsk;
             *instruments.entry(subscription.instrument).or_default() |= is_bbo;
         }
-        let mut samples = 0;
+        let mut sampled = HashSet::new();
         for entry in catalog_subscriptions {
             if let std::collections::hash_map::Entry::Vacant(slot) =
-                instruments.entry(entry.instrument)
+                instruments.entry(entry.instrument.clone())
             {
                 slot.insert(false);
-                samples += 1;
-                if samples == CATALOG_SAMPLE_LIMIT {
+                sampled.insert(entry.instrument);
+                if sampled.len() == CATALOG_SAMPLE_LIMIT {
                     break;
                 }
             }
@@ -118,27 +120,42 @@ impl PublicChecks {
 
         let mut instruments: Vec<_> = instruments.into_iter().collect();
         instruments.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let mut bbo_checks = Vec::new();
         for batch in instruments.chunks(CATALOG_SAMPLE_LIMIT) {
             if checks.shutdown.is_cancelled() {
                 break;
             }
             let realtime =
                 Self::check_realtime(&self.ticks, checks, route_target, batch, coordinator).await;
-            for ((instrument, _), funding) in batch.iter().zip(realtime) {
-                if checks.shutdown.is_cancelled() {
-                    break;
-                }
-                let target = Target {
-                    instrument: Some(instrument),
-                    ..route_target
-                };
+            for ((instrument, _), (reading, elapsed)) in batch.iter().zip(realtime) {
+                bbo_checks.push((instrument, reading, elapsed));
+            }
+        }
+
+        let product_healthy = !checks.shutdown.is_cancelled()
+            && bbo_checks
+                .iter()
+                .any(|(_, reading, _)| matches!(reading.bbo, Outcome::Pass));
+        for (instrument, reading, elapsed) in bbo_checks {
+            let target = Target {
+                instrument: Some(instrument),
+                ..route_target
+            };
+            let (bbo, funding) = reading.outcomes(sampled.contains(instrument), product_healthy);
+            checks.record(target, "ws_bbo", bbo, elapsed);
+            let (outcome, rate) = match funding {
+                Ok(rate) => (Outcome::Pass, Some(rate)),
+                Err(outcome) => (outcome, None),
+            };
+            checks.record(target, "funding_realtime", outcome, elapsed);
+            if !checks.shutdown.is_cancelled() {
                 let subscription = Subscription {
                     venue,
                     market_type: market,
-                    instrument: instrument.clone(),
+                    instrument: instrument.to_owned(),
                     channel: MarketChannel::BestBidAsk,
                 };
-                self.check_instrument(checks, target, &subscription, funding)
+                self.check_instrument(checks, target, &subscription, rate)
                     .await;
             }
         }
@@ -250,7 +267,7 @@ impl PublicChecks {
         route: Target<'_>,
         batch: &[(String, bool)],
         coordinator: &dyn SubscriptionCoordinator,
-    ) -> Vec<Option<Decimal>> {
+    ) -> Vec<(RealtimeReading, Duration)> {
         let lease_entries: Vec<_> = batch
             .iter()
             .filter(|(_, has_bbo)| !has_bbo)
@@ -259,6 +276,7 @@ impl PublicChecks {
             })
             .collect();
         let started = Instant::now();
+        let started_ns = unix_timestamp_ns().unwrap_or_default();
         let expires = started + MARKET_LEASE_TTL;
         let lease_id = next_market_lease_id();
         // Registry commits must finish even if shutdown or the observation deadline arrives.
@@ -285,7 +303,11 @@ impl PublicChecks {
                 if !reading.ready() {
                     let pair = market_pair_id(route.venue, route.market, instrument);
                     let snapshot = ticks.market_snapshot(pair).await;
-                    reading.observe(snapshot.as_ref(), unix_timestamp_ns().unwrap_or_default());
+                    reading.observe(
+                        snapshot.as_ref(),
+                        started_ns,
+                        unix_timestamp_ns().unwrap_or_default(),
+                    );
                 }
             }
             if readings.iter().all(RealtimeReading::ready) {
@@ -304,22 +326,9 @@ impl PublicChecks {
             tracing::warn!(lease_id, %error, "self-check market lease release failed");
         }
 
-        batch
-            .iter()
-            .zip(readings)
-            .map(|((instrument, _), reading)| {
-                let target = Target {
-                    instrument: Some(instrument),
-                    ..route
-                };
-                checks.record(target, "ws_bbo", reading.bbo, elapsed);
-                let (outcome, rate) = match reading.funding {
-                    Ok(rate) => (Outcome::Pass, Some(rate)),
-                    Err(outcome) => (outcome, None),
-                };
-                checks.record(target, "funding_realtime", outcome, elapsed);
-                rate
-            })
+        readings
+            .into_iter()
+            .map(|reading| (reading, elapsed))
             .collect()
     }
 
@@ -443,8 +452,14 @@ impl PublicChecks {
     }
 }
 
-/// Missing summaries fall back to a deterministic spread across native symbols.
-fn rank_samples(entries: &mut [PairCatalogEntry], stats: &HashMap<String, MarketStats>) {
+/// Products without volume summaries still get a deterministic connectivity probe.
+fn rank_samples(entries: &mut Vec<PairCatalogEntry>, stats: &HashMap<String, MarketStats>) {
+    let turnover = |entry: &PairCatalogEntry| {
+        stats
+            .get(&entry.instrument)
+            .and_then(|row| row.quote_volume_24h)
+    };
+    let has_turnover = entries.iter().any(|entry| turnover(entry).is_some());
     entries.sort_by_cached_key(|entry| {
         let mut hash = DefaultHasher::new();
         entry.instrument.hash(&mut hash);
@@ -457,6 +472,16 @@ fn rank_samples(entries: &mut [PairCatalogEntry], stats: &HashMap<String, Market
         });
         (Reverse(liquidity), hash.finish(), entry.instrument.clone())
     });
+    if has_turnover {
+        let active = entries
+            .iter()
+            .take_while(|entry| {
+                turnover(entry).is_some_and(|value| value >= MIN_SAMPLE_QUOTE_VOLUME)
+            })
+            .count();
+        // Keep one diagnostic probe if the whole product has insufficient activity.
+        entries.truncate(active.max(1));
+    }
 }
 
 struct RealtimeReading {
@@ -464,12 +489,13 @@ struct RealtimeReading {
     funding: Result<Decimal, Outcome>,
     funding_supported: bool,
     admitted: bool,
+    saw_bbo_update: bool,
 }
 
 impl RealtimeReading {
     fn pending(funding_supported: bool) -> Self {
         Self {
-            bbo: Outcome::failure("missing", "Realtime BBO is unavailable"),
+            bbo: Outcome::failure("missing", "No realtime BBO update in window"),
             funding: Err(if funding_supported {
                 Outcome::failure("missing", "Realtime funding quote is unavailable")
             } else {
@@ -477,6 +503,7 @@ impl RealtimeReading {
             }),
             funding_supported,
             admitted: true,
+            saw_bbo_update: false,
         }
     }
 
@@ -499,8 +526,28 @@ impl RealtimeReading {
                 && (!self.funding_supported || self.funding.is_ok()))
     }
 
-    fn observe(&mut self, snapshot: Option<&MarketSnapshot>, now_ns: i64) {
-        if !matches!(self.bbo, Outcome::Pass) {
+    fn outcomes(self, sampled: bool, product_healthy: bool) -> (Outcome, Result<Decimal, Outcome>) {
+        let bbo = if self.admitted && sampled && product_healthy && !self.saw_bbo_update {
+            Outcome::Skip("no market activity in window")
+        } else {
+            self.bbo
+        };
+        (bbo, self.funding)
+    }
+
+    fn observe(&mut self, snapshot: Option<&MarketSnapshot>, started_ns: i64, now_ns: i64) {
+        if !matches!(self.bbo, Outcome::Pass)
+            && let Some(snapshot) = snapshot
+            && BBO_FIELDS.iter().any(|(kind, _)| {
+                snapshot.latest(*kind).is_some_and(|value| {
+                    value
+                        .time_ns
+                        .checked_add(value.timeliness_ns)
+                        .is_some_and(|received| (started_ns..=now_ns).contains(&received))
+                })
+            })
+        {
+            self.saw_bbo_update = true;
             self.bbo = bbo_outcome(snapshot, now_ns);
         }
         if self.funding_supported
@@ -548,19 +595,17 @@ fn catalog_error(error: &PairCatalogError) -> Outcome {
     }
 }
 
-fn bbo_outcome(snapshot: Option<&MarketSnapshot>, now_ns: i64) -> Outcome {
-    let Some(snapshot) = snapshot else {
-        return Outcome::failure("missing", "Realtime BBO is unavailable");
-    };
-    let fields = [
-        (TickType::BidPrice, "bid_price"),
-        (TickType::BidSize, "bid_size"),
-        (TickType::AskPrice, "ask_price"),
-        (TickType::AskSize, "ask_size"),
-    ];
+const BBO_FIELDS: [(TickType, &str); 4] = [
+    (TickType::BidSize, "bid_size"),
+    (TickType::AskSize, "ask_size"),
+    (TickType::BidPrice, "bid_price"),
+    (TickType::AskPrice, "ask_price"),
+];
+
+fn bbo_outcome(snapshot: &MarketSnapshot, now_ns: i64) -> Outcome {
     let mut values = [Decimal::ZERO; 4];
     let mut frame_version = None;
-    for (index, (kind, field)) in fields.into_iter().enumerate() {
+    for (index, (kind, field)) in BBO_FIELDS.into_iter().enumerate() {
         let Some(value) = snapshot.latest(kind) else {
             return Outcome::Fail {
                 kind: "missing",
@@ -583,7 +628,7 @@ fn bbo_outcome(snapshot: Option<&MarketSnapshot>, now_ns: i64) -> Outcome {
         }
         values[index] = value.value.value();
     }
-    let [bid, bid_size, ask, ask_size] = values;
+    let [bid_size, ask_size, bid, ask] = values;
     if bid <= Decimal::ZERO
         || bid_size <= Decimal::ZERO
         || ask <= Decimal::ZERO
@@ -653,13 +698,14 @@ const fn supports_funding(market: MarketType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arb_domain::self_check::Status::{Fail, Pass};
 
     #[test]
     fn ranks_by_quote_turnover_then_open_interest() {
-        let mut entries = ["A", "B", "C", "D"]
-            .map(|symbol| PairCatalogEntry::unclassified(Venue::Okx, MarketType::Swap, symbol));
-        let stats = [("B", 1, 999), ("C", 20, 3), ("D", 20, 4)]
+        let mut entries: Vec<_> = ["A", "B", "C", "D"]
+            .into_iter()
+            .map(|symbol| PairCatalogEntry::unclassified(Venue::Okx, MarketType::Swap, symbol))
+            .collect();
+        let stats = [("B", 999, 999), ("C", 1_000, 3), ("D", 1_000, 4)]
             .into_iter()
             .map(|(symbol, volume, oi)| {
                 let stats = MarketStats {
@@ -673,8 +719,11 @@ mod tests {
             .collect();
         rank_samples(&mut entries, &stats);
         assert_eq!(
-            entries.each_ref().map(|entry| entry.instrument.as_str()),
-            ["D", "C", "B", "A"]
+            entries
+                .iter()
+                .map(|entry| entry.instrument.as_str())
+                .collect::<Vec<_>>(),
+            ["D", "C"]
         );
     }
 
@@ -745,7 +794,7 @@ mod tests {
         };
         let mut checks = Checks::default();
         let start = Instant::now();
-        let rates = PublicChecks::check_realtime(
+        let readings = PublicChecks::check_realtime(
             &ticks,
             &mut checks,
             target,
@@ -753,13 +802,66 @@ mod tests {
             &registry,
         )
         .await;
-        assert_eq!(rates, [Some(Decimal::new(1, 4)), None]);
         assert_eq!(start.elapsed(), REALTIME_WAIT);
-        let statuses: Vec<_> = checks.results.iter().map(|check| check.status).collect();
-        assert_eq!(statuses, [Pass, Pass, Fail, Fail]);
+        let mut readings = readings.into_iter().map(|(reading, _)| reading);
+        let (bbo, funding) = readings.next().unwrap().outcomes(true, false);
+        assert!(matches!(bbo, Outcome::Pass));
+        assert_eq!(funding.ok(), Some(Decimal::new(1, 4)));
+        let (bbo, funding) = readings.next().unwrap().outcomes(true, true);
+        assert!(matches!(bbo, Outcome::Skip("no market activity in window")));
+        assert!(matches!(funding, Err(Outcome::Fail { .. })));
         let remaining = registry.self_check_subscriptions().await;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].instrument, watched.instrument);
+    }
+
+    #[tokio::test]
+    async fn cached_bbo_does_not_prove_health_and_partial_updates_are_failures() {
+        let ticks = TickStore::new();
+        let pair = market_pair_id(Venue::Gate, MarketType::Stock, "AAPL");
+        let partial_pair = market_pair_id(Venue::Gate, MarketType::Stock, "CRML");
+        ticks.reset(HashSet::from([pair, partial_pair])).await;
+        let values = BBO_FIELDS.map(|(kind, _)| (kind, Decimal::ONE));
+        assert!(
+            ticks
+                .apply(arb_domain::MarketFrame::new(pair, None, 1, 0, values).unwrap())
+                .await
+                .is_some()
+        );
+        let mut reading = RealtimeReading::pending(false);
+        reading.observe(ticks.market_snapshot(pair).await.as_ref(), 2, 3);
+        assert!(!reading.saw_bbo_update);
+        assert!(!reading.ready());
+
+        let prices = [
+            (TickType::BidPrice, Decimal::ONE),
+            (TickType::AskPrice, Decimal::ONE),
+        ];
+        assert!(
+            ticks
+                .apply(arb_domain::MarketFrame::new(partial_pair, None, 2, 0, prices).unwrap())
+                .await
+                .is_some()
+        );
+        let partial = ticks.market_snapshot(partial_pair).await;
+        reading.observe(partial.as_ref(), 2, 3);
+        assert!(
+            matches!(reading.outcomes(true, true).0, Outcome::Fail { field: Some(field), .. } if field == "bid_size")
+        );
+    }
+
+    #[test]
+    fn silence_requires_a_healthy_peer_and_an_admitted_sample() {
+        for (reading, sampled, healthy) in [
+            (RealtimeReading::pending(false), true, false),
+            (RealtimeReading::pending(false), false, true),
+            (RealtimeReading::unavailable(false), true, true),
+        ] {
+            assert!(matches!(
+                reading.outcomes(sampled, healthy).0,
+                Outcome::Fail { .. }
+            ));
+        }
     }
 
     #[tokio::test(start_paused = true)]
