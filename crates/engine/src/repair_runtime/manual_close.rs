@@ -291,7 +291,7 @@ impl RepairCoordinator {
             {
                 return Ok(false);
             }
-            let _persistence = self.runtime_hedgings.card_persistence.lock().await;
+            let _persistence = self.runtime_hedgings.lock_settings().await;
             if let Some(state) = &self.control_state {
                 state
                     .save_card_checkpoint(

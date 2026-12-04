@@ -580,6 +580,7 @@ fn build_state(
         account_execution.clone(),
         exchange_events.clone(),
         runtime_hedgings,
+        Arc::default(),
         Arc::new(StableFxStore::new()),
         OperatorLogEmitter::new(logs, Arc::default()),
         shutdown.clone(),

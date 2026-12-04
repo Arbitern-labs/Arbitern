@@ -25,20 +25,27 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 #[derive(Default)]
-pub(super) struct TestState {
+pub(crate) struct TestState {
     hedgings: RwLock<HashMap<String, HedgingRecord>>,
     ledger: Mutex<Vec<PersistedLedgerEvent>>,
     next_sequence: AtomicU64,
+    pub(super) adjustment_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    pub(super) adjustments: Mutex<Vec<i64>>,
+    pub(crate) checkpoints: Mutex<Vec<arb_domain::CardCheckpoint>>,
+    pub(crate) pauses: Mutex<Vec<(String, usize)>>,
+    pub(crate) episode: RwLock<Option<Episode>>,
+    pub(super) fail_next_profit: AtomicBool,
+    pub(super) profit_attempts: Mutex<Vec<String>>,
 }
 
 impl TestState {
-    pub(super) fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
@@ -167,6 +174,15 @@ impl ControlStatePort for TestState {
         Ok(())
     }
 
+    async fn pause_card(&self, id: &str) -> Result<(), ControlStateError> {
+        let checkpoints = self.checkpoints.lock().await.len();
+        self.pauses.lock().await.push((id.into(), checkpoints));
+        if let Some(record) = self.hedgings.write().await.get_mut(id) {
+            record.state.hedging.status = arb_domain::HedgingStatus::Disabled;
+        }
+        Ok(())
+    }
+
     async fn load_card_checkpoint(
         &self,
         _: &str,
@@ -177,12 +193,18 @@ impl ControlStatePort for TestState {
     async fn save_card_checkpoint(
         &self,
         _: &str,
-        _: arb_domain::CardCheckpoint,
+        checkpoint: arb_domain::CardCheckpoint,
     ) -> Result<(), ControlStateError> {
+        self.checkpoints.lock().await.push(checkpoint);
         Ok(())
     }
 
-    async fn apply_card_adjustment(&self, _: &str, _: i64) -> Result<(), ControlStateError> {
+    async fn apply_card_adjustment(&self, _: &str, at_ms: i64) -> Result<(), ControlStateError> {
+        if let Some((entered, resume)) = self.adjustment_gate.lock().await.take() {
+            entered.notify_one();
+            resume.notified().await;
+        }
+        self.adjustments.lock().await.push(at_ms);
         Ok(())
     }
 
@@ -193,7 +215,14 @@ impl ControlStatePort for TestState {
         Ok(Vec::new())
     }
 
-    async fn insert_card_profit(&self, _: arb_domain::CardProfit) -> Result<(), ControlStateError> {
+    async fn insert_card_profit(
+        &self,
+        profit: arb_domain::CardProfit,
+    ) -> Result<(), ControlStateError> {
+        self.profit_attempts.lock().await.push(profit.id);
+        if self.fail_next_profit.swap(false, Ordering::Relaxed) {
+            return control_unavailable();
+        }
         Ok(())
     }
 
@@ -450,8 +479,14 @@ impl EpisodeStatePort for TestState {
         Ok(false)
     }
 
-    async fn get_episode(&self, _: &str) -> Result<Option<Episode>, EpisodeStateError> {
-        Ok(None)
+    async fn get_episode(&self, id: &str) -> Result<Option<Episode>, EpisodeStateError> {
+        Ok(self
+            .episode
+            .read()
+            .await
+            .as_ref()
+            .filter(|episode| episode.id == id)
+            .cloned())
     }
 
     async fn latest_episode(&self, _: &str) -> Result<Option<Episode>, EpisodeStateError> {

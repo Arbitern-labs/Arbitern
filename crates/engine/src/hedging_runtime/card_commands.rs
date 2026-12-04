@@ -194,7 +194,7 @@ impl HedgingRuntime {
 
     /// Shares the settings boundary with the background card persistence worker.
     async fn lock_card_settings(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.runtime_hedgings.card_persistence.lock().await
+        self.runtime_hedgings.lock_settings().await
     }
 
     /// Persists the explicit zero target before handing closing to the independent repairer.

@@ -106,7 +106,7 @@ require_literal crates/engine/src/core_events.rs 'self.tx.try_send('
 
 # Forced compensation is derived from private facts, and card persistence has an independent
 # owner. No storage failure may prevent original-order queries on the next scan.
-require_literal crates/engine/src/repair_runtime.rs 'async fn run_card_persistence('
+require_literal crates/engine/src/card_state.rs 'async fn run_card_persistence('
 require_literal crates/engine/src/repair_runtime.rs 'async fn execute_forced_close('
 require_literal crates/engine/src/card_forced_close.rs 'ForcedFillAllocationFact'
 require_literal crates/engine/src/hedging_runtime.rs '&& !single_leg'

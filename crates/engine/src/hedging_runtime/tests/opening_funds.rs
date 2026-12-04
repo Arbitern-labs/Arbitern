@@ -250,6 +250,7 @@ async fn opening_fixture(
     let locks = Arc::new(PairLockRegistry::new());
     let worker = HedgingStrategyWorker {
         runtime_hedgings: runtime_store.clone(),
+        runtime_settings: Arc::default(),
         id: "opening-funds".into(),
         runtime_state: runtime.clone(),
         ticks: ticks.clone(),
@@ -1186,6 +1187,35 @@ async fn stale_source_books_block_before_execution() {
     stale.evaluate().await;
     assert!(stale.submissions().is_empty());
     assert!(matches!(
+        stale.observation().await,
+        HedgingTickObservation::BatchIdle {
+            reason: "card-book-freshness"
+        }
+    ));
+
+    let offset = -2_000_000_000;
+    let source_now = unix_timestamp_ns().unwrap() + offset;
+    for leg in [&stale.long, &stale.short] {
+        let mut frame = bbo_frame(leg, 10, source_now);
+        frame.timeliness_ns = -offset;
+        stale.ticks.apply(frame).await.unwrap();
+    }
+    // Keep the learned freshness window out of this check for the calibration input.
+    stale.runtime.card.lock().await.books = crate::card_books::CardBooks::default();
+    stale.evaluate().await;
+    assert!(matches!(
+        stale.observation().await,
+        HedgingTickObservation::BatchIdle {
+            reason: "card-book-freshness"
+        }
+    ));
+    stale
+        .worker
+        .runtime_settings
+        .clock_offset_ms
+        .store(-2_000, Ordering::Release);
+    stale.evaluate().await;
+    assert!(!matches!(
         stale.observation().await,
         HedgingTickObservation::BatchIdle {
             reason: "card-book-freshness"
@@ -3271,6 +3301,7 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
         worker.execution,
         worker.exchange_events,
         worker.runtime_hedgings,
+        worker.runtime_settings,
         worker.fx,
         crate::OperatorLogEmitter::new(logs, Arc::default()),
         CancellationToken::new(),
@@ -3311,7 +3342,32 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
             .as_bool()
             .unwrap()
     );
+    let first = runtime.tasks.lock().await[id].runtime_state.clone();
+    *first.spread_cycle_phase.lock().await = Some(SpreadThresholdCyclePhase::Holding);
+    let range = RatioQuantityRange::refresh(
+        None,
+        Decimal::from(100),
+        StrategistMarketInput {
+            max_quantity: None,
+            last_price: Decimal::from(100),
+            lot_size: Decimal::ONE,
+            min_quantity: Decimal::ONE,
+            min_notional: Decimal::ONE,
+        },
+        Decimal::ONE,
+        Decimal::from(1_000),
+    )
+    .unwrap();
+    *first.ratio_ranges.lock().await = (Some(range), Some(range));
+    *first.observation.lock().await = Some(HedgingTickObservation::PairLockBusy);
     runtime.sync(id, "control-update").await.unwrap();
+    let next = runtime.tasks.lock().await[id].runtime_state.clone();
+    assert!(Arc::ptr_eq(&first.card, &next.card));
+    assert!(next.spread_cycle_phase.lock().await.is_none());
+    let ranges = next.ratio_ranges.lock().await;
+    assert!(ranges.0.is_none() && ranges.1.is_none());
+    drop(ranges);
+    assert!(next.observation.lock().await.is_none());
     assert!(
         runtime.runtime_state(id).await["stopped"]
             .as_bool()
@@ -3350,7 +3406,13 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
             runtime_state: fixture.runtime,
         },
     );
-    runtime.close_card(id).await.unwrap();
+    let settings = runtime.runtime_hedgings.lock_settings().await;
+    let close = runtime.close_card(id);
+    tokio::pin!(close);
+    assert!(futures_util::poll!(&mut close).is_pending());
+    assert!(!stopped.load(Ordering::Acquire));
+    drop(settings);
+    close.await.unwrap();
     assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
     assert!(
         runtime
@@ -3361,4 +3423,125 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
             .hedging
             .is_manual_close()
     );
+    assert_final_card_flush(&runtime, &state, id).await;
+}
+
+async fn assert_final_card_flush(runtime: &HedgingRuntime, state: &TestState, id: &str) {
+    let store = &runtime.runtime_hedgings;
+    let settings = store.lock_settings().await;
+    let card = store.card(id).await;
+    // Simulate the final update made by an in-flight Worker on cancellation.
+    let (finished, worker_finished) = tokio::sync::oneshot::channel();
+    let cancel = CancellationToken::new();
+    let worker_cancel = cancel.clone();
+    let task = tokio::spawn(async move {
+        worker_cancel.cancelled().await;
+        card.lock().await.single_leg = true;
+        finished.send(()).unwrap();
+    });
+    let record = runtime.current_record(id).await.unwrap();
+    runtime.tasks.lock().await.insert(
+        id.into(),
+        RunningHedging {
+            cancel,
+            task,
+            runtime_state: paper_runtime_state(record),
+        },
+    );
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(runtime.pause_for_reset(), async {
+            worker_finished.await.unwrap();
+            // This is the command lock order. Shutdown must release lifecycle while
+            // still waiting to acquire settings for the final write.
+            let lifecycle = runtime.lifecycle.lock().await;
+            assert!(store.shared(id).await.is_some());
+            assert!(state.checkpoints.lock().await.is_empty());
+            drop(lifecycle);
+            drop(settings);
+        });
+    })
+    .await
+    .unwrap();
+    assert!(state.checkpoints.lock().await[0].single_leg);
+    assert!(store.shared(id).await.is_none());
+    assert!(!store.card(id).await.lock().await.single_leg);
+}
+
+#[tokio::test]
+async fn card_persistence_acks_only_the_written_adjustment_and_retries_profit() {
+    let fixture = opening_fixture(
+        (10, 11),
+        notional(50),
+        (
+            OpeningBalancePolicy::ExchangeMargin,
+            OpeningBalancePolicy::ExchangeMargin,
+        ),
+        HedgingStatus::Running,
+        Decimal::ZERO,
+        false,
+    )
+    .await;
+    fixture.set_positions(Decimal::ONE, Decimal::ONE).await;
+    fixture.set_positions(Decimal::ZERO, Decimal::ZERO).await;
+    let worker = fixture.worker;
+    let record = fixture.runtime.record.read().await.clone();
+    let positions = &worker.accounts.strategy_positions;
+    assert!(
+        positions
+            .force_settle_card(
+                &record.state.hedging,
+                unix_timestamp_ns().unwrap() + 3_000_000_000,
+            )
+            .await
+    );
+    let profits = positions.pending_profits().await;
+    assert_eq!(profits.len(), 1);
+
+    let state = test_state();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *state.adjustment_gate.lock().await = Some((entered.clone(), resume.clone()));
+    state.fail_next_profit.store(true, Ordering::Relaxed);
+    let card = worker.runtime_hedgings.card(&record.state.hedging.id).await;
+    worker.runtime_hedgings.install(record).await;
+    card.lock().await.adjustment_to_persist = Some(1);
+    let repairs = RepairCoordinator::new(
+        worker.ticks,
+        worker.markets,
+        worker.accounts.clone(),
+        worker.execution,
+        worker.locks,
+        worker.runtime_hedgings.clone(),
+        worker.trade_logs,
+        CancellationToken::new(),
+    )
+    .with_control_state(state.clone());
+    let (result, ()) = tokio::join!(repairs.persist_card_state(), async {
+        entered.notified().await;
+        assert!(
+            futures_util::FutureExt::now_or_never(worker.runtime_hedgings.lock_settings())
+                .is_none()
+        );
+        card.lock().await.adjustment_to_persist = Some(2);
+        resume.notify_one();
+    });
+    assert!(result.is_err());
+    assert_eq!(card.lock().await.adjustment_to_persist, Some(2));
+    assert_eq!(positions.pending_profits().await.len(), 1);
+    assert_eq!(state.checkpoints.lock().await.len(), 1);
+
+    repairs.persist_card_state().await.unwrap();
+    assert_eq!(card.lock().await.adjustment_to_persist, None);
+    assert!(positions.pending_profits().await.is_empty());
+    assert_eq!(*state.adjustments.lock().await, [1, 2]);
+    assert_eq!(
+        *state.profit_attempts.lock().await,
+        [profits[0].id.clone(), profits[0].id.clone()]
+    );
+    assert_eq!(state.checkpoints.lock().await.len(), 1);
+    card.lock().await.single_leg = true;
+    repairs.persist_card_state().await.unwrap();
+    assert_eq!(state.checkpoints.lock().await.len(), 2);
+    assert!(state.checkpoints.lock().await[1].single_leg);
 }

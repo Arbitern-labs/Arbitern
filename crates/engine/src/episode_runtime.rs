@@ -110,7 +110,7 @@ impl RoundStop {
         let Some(episode) = self.episodes.get_episode(episode).await? else {
             return Ok(None);
         };
-        let _settings = self.runtime_hedgings.card_persistence.lock().await;
+        let _settings = self.runtime_hedgings.lock_settings().await;
         let Some(record) = self.control.load_hedging(&episode.hedging).await? else {
             return Ok(None);
         };
@@ -347,6 +347,40 @@ mod tests {
                 ..HedgingExecutionSettings::default()
             },
         }
+    }
+
+    #[tokio::test]
+    async fn round_stop_uses_card_settings_lock_before_persisting_disable() {
+        let state = crate::hedging_runtime::HedgingTestState::new();
+        let store = Arc::new(RuntimeHedgingStore::new());
+        let record = record(HedgingStatus::Running, true);
+        let card = &record.state.hedging;
+        *state.episode.write().await = Some(arb_domain::Episode::open(
+            "round".into(),
+            card.id.clone(),
+            card.long.clone(),
+            card.short.clone(),
+            0,
+        ));
+        state.insert_hedging(record.clone()).await.unwrap();
+        let shared = store.install(record).await;
+        let round_stop = RoundStop::new(state.clone(), state.clone(), store.clone());
+        let settings = store.lock_settings().await;
+        let stop = round_stop.on_settling("round");
+        tokio::pin!(stop);
+        assert!(futures_util::poll!(&mut stop).is_pending());
+        assert!(state.pauses.lock().await.is_empty());
+        assert_eq!(
+            shared.read().await.state.hedging.status,
+            HedgingStatus::Running
+        );
+        drop(settings);
+        assert_eq!(stop.await.unwrap().as_deref(), Some("card"));
+        assert_eq!(state.pauses.lock().await.len(), 1);
+        assert_eq!(
+            shared.read().await.state.hedging.status,
+            HedgingStatus::Disabled
+        );
     }
 
     #[test]

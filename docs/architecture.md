@@ -78,6 +78,8 @@ Registry 註冊精確的賬戶與產品路由。範圍變更時先停止舊 Supe
 
 ## 正常 Tick
 
+Engine 的 `card_state` 保存跨 Worker 重建的卡片狀態。每次安裝 Worker 時重新初始化相位、比值數量區間與最近觀測。後臺寫入循環獨立於 333ms 原單巡檢，與卡片命令、Episode 輪次停用及人工全平收尾共用設定鎖。
+
 Engine 的 `HedgingRuntime` 管理每張卡片的 Worker，訂閱兩腿行情 Watch。兩腿更新後讀取內存快照，按 source time、BBO、賬戶狀態、風險和當前信號取得精確兩腿組合鎖；Tick→place 不讀 ControlStatePort、SQLite 或日誌隊列，也不創建修復任務。SF/FF/FS/SS、FR/SR 的數量規劃在 Engine 分開實現，SF/SS 的 AB/pre-trade 與 Gate/Bitget 產品 pre-trade 通過共享執行端口進入原生 Adapter。
 
 舊雙腿 `Ready` 總 gate、Episode 放行、`single_round` 目標鎖存、固定目標/網格/Formula 自動交易和週期正常下單不屬於當前架構。正常雙腿執行 Future 返回後，在組合鎖內非阻塞投遞一次結果日誌，再結束評估並釋鎖。控制面讀取內存診斷與賬本事實。
