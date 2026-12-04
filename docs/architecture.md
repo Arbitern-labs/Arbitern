@@ -96,6 +96,7 @@ AccountMirror 保存精確賬戶產品的權威倉位、餘額、風險、訂單
 ## 生命週期與維護例外
 
 Engine 實作 Hedging、333ms 修復與卡片人工全平、Episode 結算與對賬、價差歷史採集、穩定幣匯率刷新和品種交易狀態巡檢。Apps 注入控制狀態 Port、訂閱協調器和有界日誌發送端，並驅動恢復和停機。
+啓動時 Apps 以交易所賬戶身份呼叫 Engine 的 `recovery::restore_trading_state`。Engine 按全局帳本序號回放，再依序投影已歸屬成交、強制分攤和資金費對賬。Apps 等待恢復成功才啓動帳戶串流與交易 Worker。
 Apps 注入共享 Store、既有 Ports 和取消訊號，持有任務句柄並等待退出。Episode Settler
 先啓動，Reconciler 在執行註冊表就緒後加入。Application 先恢復控制面監控，再啓動匯率刷新，
 恢復交易 Worker，啓動價差歷史與診斷，最後綁定 HTTP。清理未完成時跳過交易 Worker 恢復。
