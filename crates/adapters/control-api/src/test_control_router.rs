@@ -591,6 +591,7 @@ fn build_state(
         projection,
         accounts: ports.clone(),
         venue_module: |_| None,
+        account_routes: Arc::default(),
         account_factory: ports.clone(),
         account_runtimes,
         account_mirror,

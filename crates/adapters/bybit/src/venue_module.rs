@@ -116,6 +116,10 @@ impl ProductModule for Product {
         }
     }
 
+    fn public_account_product(&self) -> bool {
+        matches!(self, Self::Spot | Self::Futures)
+    }
+
     fn account_startup_without_public_metadata(&self) -> bool {
         matches!(self, Self::Spot | Self::CrossMargin)
     }

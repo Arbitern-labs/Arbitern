@@ -17,7 +17,7 @@ use crate::{
     account_bootstrap,
     account_store::AccountStore,
     account_verifier::AccountVerifier,
-    architecture_contract::PIPELINES,
+    architecture_contract::pipeline_specs,
     clock_runtime::{RunningClockCalibration, start_clock_calibration},
     config::{FixedPairStrategyConfig, FixedPairStrategyDescriptor, MarketDataConfig},
     diagnostic_journal::RunningDiagnosticJournal,
@@ -504,7 +504,7 @@ async fn start_market_services(
     // Registry 合并 configured/watched owner，并负责 Store 准入与管线命令的原子顺序。
     let pipeline_control: Arc<dyn MarketPipelineControl> = pipelines.clone();
     let subscriptions = Arc::new(SubscriptionRegistry::new(
-        PIPELINES.iter().map(|spec| (spec.venue, spec.market_type)),
+        pipeline_specs().map(|spec| (spec.venue, spec.market_type)),
         pipeline_control,
         Arc::clone(&state.tick_store),
         Arc::clone(&state.market_changes),
@@ -523,7 +523,7 @@ async fn start_market_services(
     let catalog_runtime = start_pair_catalog_refresh(
         &state.pair_catalog,
         &pair_catalog_state,
-        crate::venue_registry::pair_catalog_adapters(),
+        arb_venue_registry::pair_catalog_adapters(),
         &state.shutdown,
     );
     let cross_ex_routing = start_derived_market_routing(
@@ -671,7 +671,8 @@ async fn start_control_services(
     let mut dependencies = ControlApiDependencies {
         accounts: state.account_store.clone(),
         control_directory: state.account_store.control_directory().to_path_buf(),
-        venue_module: crate::venue_registry::venue_module,
+        venue_module: arb_venue_registry::venue_module,
+        account_routes: crate::account_bootstrap::account_routes().into(),
         account_factory: state.account_verifier.clone(),
         account_runtimes: Arc::clone(&runtime.account_runtimes),
         tick_store: Arc::clone(&state.tick_store),
@@ -680,7 +681,7 @@ async fn start_control_services(
         pair_catalog: Arc::clone(&state.pair_catalog),
         // 选品统计复用同一组目录 Adapter 工厂，按需读取，不随目录刷新周期拉取。
         market_stats: Arc::new(arb_engine_core::market_stats::MarketStatsService::new(
-            crate::venue_registry::pair_catalog_adapters(),
+            arb_venue_registry::pair_catalog_adapters(),
         )),
         market_queries: markets.pipelines.clone(),
         subscriptions: markets.subscriptions.clone(),
@@ -783,7 +784,7 @@ async fn start_control_services(
             public: arb_engine_core::self_check::public::PublicChecks::new(
                 markets.pipelines.clone(),
                 state.tick_store.clone(),
-                crate::venue_registry::pair_catalog_adapters(),
+                arb_venue_registry::pair_catalog_adapters(),
             ),
             subscriptions: markets.subscriptions.clone(),
             accounts: state.account_store.clone(),

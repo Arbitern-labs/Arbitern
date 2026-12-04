@@ -47,13 +47,14 @@ Core 控制路由經本地目錄解析品種，由 `arb-history-service` 校驗�
 ## Venue 與產品構造
 
 共用的靜態 `arb-venue-registry` 統一提供八所與 Gate CrossEx 的公開行情、私有帳戶、
-執行／恢復、帳戶發現、錢包權益和交易對目錄。對外支持清單由 `PIPELINES` 和
-`SUPPORTED_ACCOUNT_ROUTES` 定義，內部帳戶工廠可涵蓋額外產品。應用傳入已按產品篩選的
+執行／恢復、帳戶發現、錢包權益和交易對目錄。應用按產品的行情能力推導 `PipelineSpec`，
+按公開帳戶能力與憑據規格推導帳戶目錄，並按控制台既有順序注入控制 API。Engine 的帳戶路由
+查詢接收這份目錄。應用傳入已按產品篩選的
 元數據與憑據，Adapter 配置各自的合約單位、帳戶模式與初始化步驟。Gate CrossEx 保留外部
 `Gate/CrossExSpot`、`Gate/CrossExFutures` 與運行期 `GateCrossEx/Spot`、`GateCrossEx/Futures`
 的身份映射，每條 CrossEx 行情管線從共享路由表獲得自己的掃描集合接收端。
 
-Apps 按 `PipelineSpec` 構造產品、啓停 Producer 並持有 join 句柄。Engine 訂閱 Registry 合併
+Apps 按 `PipelineSpec` 核對產品身分，統一經 `start_pipeline` 啓動，並持有 join 句柄。Engine 訂閱 Registry 合併
 配置、watched 與活躍行情租約的並集，先更新 Store 准入，再經 `MarketPipelineControl` 提交每條路由的完整目標訂閱。
 控制 API 的行情背景會話經 `SubscriptionCoordinator` 替換或釋放單連線 BBO 租約，從 TickStore 複製快照並在鎖外編碼和發送。Engine 目錄 Worker 經同一 Port 替換 watched 範圍，經 `DerivedMarketRouter`
 按目錄版本更新派生映射。Engine Consumer 對每幀同步查表，先提交並發佈原生幀，再按查表
@@ -122,4 +123,4 @@ LIQ/ADL 的源 Fill、卡片分配與補償命令分別由 Domain 事實、Engin
 
 應用的靜態 Venue 註冊表向 Aster 試點提供兩級構造入口。Venue 模塊聲明憑據欄位，並返回帳戶身份、產品能力和錢包模式。產品模塊使用運行期的 `(Venue, MarketType)`，提供公開行情、私有帳戶及執行工廠，各能力可以獨立選用。工廠只依賴 Domain 與 Ports 契約。
 
-應用繼續持有配置、帳戶存儲、發現超時和重試、`PipelineSpec`、任務池與取消流程。Gate CrossEx 對外與存儲路由沿用現有運行期身份轉換。`SUPPORTED_ACCOUNT_ROUTES` 仍是對外可註冊帳戶產品的權威清單。執行端口在構造時裝入現有應用包裝器，Tick 直接使用已註冊的執行端口。
+應用繼續持有配置、帳戶存儲、發現超時和重試、`PipelineSpec`、任務池與取消流程。Gate CrossEx 對外與存儲路由沿用現有運行期身份轉換。執行端口在構造時裝入現有應用包裝器，Tick 直接使用已註冊的執行端口。

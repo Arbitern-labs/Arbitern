@@ -25,6 +25,7 @@ pub struct AsterVenueModule;
 pub static MODULE: AsterVenueModule = AsterVenueModule;
 
 static SCHEMA: CredentialSchema = CredentialSchema {
+    profile: arb_ports::venue_module::CredentialProfile::Aster,
     fields: &[CredentialField {
         name: "api_private_key",
         secret: true,
@@ -155,6 +156,10 @@ impl ProductModule for AsterProduct {
             account: true,
             execution: true,
         }
+    }
+
+    fn public_account_product(&self) -> bool {
+        true
     }
 
     fn account_startup_without_public_metadata(&self) -> bool {

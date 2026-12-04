@@ -13,10 +13,9 @@ use super::{
     AccountPosition, AccountRuntimeView, AccountScope, AccountSecrets, AccountVerificationStatus,
     AccountView, AccountWalletEquityKind, AccountWalletProfile, ApiError, ControlApiState, Decimal,
     Deserialize, HashSet, IntoResponse, Json, JsonRejection, MarketType, NewAccount, Path, Query,
-    ResourceItems, Result, SUPPORTED_ACCOUNT_ROUTES, Serialize, State, StatusCode, Venue,
-    arbitern_formula_market_id, arbitern_formula_market_route, control_json, join_all,
-    map_account_discovery_error, normalized_decimal_json, now_rfc3339,
-    validate_supported_account_routes,
+    ResourceItems, Result, Serialize, State, StatusCode, Venue, arbitern_formula_market_id,
+    arbitern_formula_market_route, control_json, join_all, map_account_discovery_error,
+    normalized_decimal_json, now_rfc3339,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,7 +98,7 @@ pub(super) async fn create_account_inner(
     state: &ControlApiState,
     mut account: NewAccount,
 ) -> Result<AccountCreateOutcome, ApiError> {
-    validate_supported_account_routes(account.venue, &account.enabled_markets)?;
+    state.validate_enabled_markets(account.venue, &account.enabled_markets)?;
     // 先尝试发现真实身份和权限；失败只影响可用性，不再阻止用户保存凭据排障。
     let original_account = account.clone();
     let discovery = match discover_creation_routes(state.venue_module, &mut account).await {
@@ -576,7 +575,7 @@ pub(super) async fn update_account_inner(
         .runtime_account(id)
         .await
         .map_err(|_| ApiError::not_found("account_not_found", "账户不存在。"))?;
-    validate_supported_account_routes(account.venue, &request.enabled_markets)?;
+    state.validate_enabled_markets(account.venue, &request.enabled_markets)?;
     let had_runtime = state.account_runtimes.status(id).await.is_some();
     let view = state
         .accounts
@@ -1350,9 +1349,12 @@ pub(super) async fn account_state(
     }))
 }
 
-pub(super) async fn list_account_routes() -> Json<Vec<AccountRouteView>> {
+pub(super) async fn list_account_routes(
+    State(state): State<ControlApiState>,
+) -> Json<Vec<AccountRouteView>> {
     Json(
-        SUPPORTED_ACCOUNT_ROUTES
+        state
+            .account_routes
             .iter()
             .copied()
             .map(AccountRouteView::from)

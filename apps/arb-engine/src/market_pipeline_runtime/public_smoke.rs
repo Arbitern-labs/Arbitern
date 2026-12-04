@@ -5,7 +5,7 @@
 //! 本模块不启动 Application、账户、控制 API 或策略，也不复制 Adapter 工厂和协议解析。
 
 use super::MarketPipelineManager;
-use crate::architecture_contract::{PIPELINES, PipelineSpec};
+use crate::architecture_contract::{PipelineSpec, pipeline_specs};
 use anyhow::{Context, Result, anyhow};
 use arb_domain::{MarketChannel, MarketType, PairCatalogEntry, Subscription, TickType, Venue};
 use arb_engine_core::{MarketChangeHub, MarketIngestor, MarketStore, TickStore};
@@ -111,9 +111,7 @@ async fn public_all_routes_smoke() -> Result<()> {
 }
 
 async fn discover_cases() -> (Vec<RouteCase>, Vec<PairCatalogEntry>) {
-    let mut cases = PIPELINES
-        .iter()
-        .copied()
+    let mut cases = pipeline_specs()
         .map(|spec| RouteCase {
             spec,
             instrument: static_instrument(spec).map(str::to_owned),
@@ -179,7 +177,7 @@ async fn discover_for(
 }
 
 fn catalog(venue: Venue) -> Arc<dyn PairCatalogPort> {
-    crate::venue_registry::venue_module(venue)
+    arb_venue_registry::venue_module(venue)
         .unwrap()
         .pair_catalog()
 }
@@ -541,7 +539,7 @@ mod tests {
     #[test]
     fn static_samples_cover_only_known_native_mappings() {
         let mut routes = HashMap::new();
-        for spec in PIPELINES {
+        for spec in pipeline_specs() {
             if let Some(instrument) = static_instrument(spec) {
                 routes.insert((spec.venue, spec.market_type), instrument);
             }

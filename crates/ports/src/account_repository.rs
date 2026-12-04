@@ -264,14 +264,31 @@ impl NewAccount {
     }
 }
 
+const GATE_CROSSEX_FUTURES: (Venue, MarketType) = (Venue::Gate, MarketType::CrossExFutures);
+const GATE_CROSSEX_SPOT: (Venue, MarketType) = (Venue::Gate, MarketType::CrossExSpot);
+const CROSSEX_FUTURES: (Venue, MarketType) = (Venue::GateCrossEx, MarketType::Futures);
+const CROSSEX_SPOT: (Venue, MarketType) = (Venue::GateCrossEx, MarketType::Spot);
+
 #[must_use]
 pub const fn runtime_product_identity(
     venue: Venue,
     market_type: MarketType,
 ) -> (Venue, MarketType) {
     match (venue, market_type) {
-        (Venue::Gate, MarketType::CrossExFutures) => (Venue::GateCrossEx, MarketType::Futures),
-        (Venue::Gate, MarketType::CrossExSpot) => (Venue::GateCrossEx, MarketType::Spot),
+        GATE_CROSSEX_FUTURES => CROSSEX_FUTURES,
+        GATE_CROSSEX_SPOT => CROSSEX_SPOT,
+        route => route,
+    }
+}
+
+#[must_use]
+pub const fn public_account_product_identity(
+    venue: Venue,
+    market_type: MarketType,
+) -> (Venue, MarketType) {
+    match (venue, market_type) {
+        CROSSEX_FUTURES => GATE_CROSSEX_FUTURES,
+        CROSSEX_SPOT => GATE_CROSSEX_SPOT,
         route => route,
     }
 }

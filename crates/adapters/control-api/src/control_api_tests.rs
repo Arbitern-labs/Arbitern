@@ -3,7 +3,7 @@
 //! 将脱敏请求和临时状态送入父模块边界，以断言验证协议及状态结果；
 //! 不连接真实交易所，也不承担生产运行时装配或实盘验收。
 
-use super::account_discovery_api::validate_supported_account_route;
+use super::account_discovery_api::{validate_enabled_markets, validate_supported_account_route};
 use super::*;
 use crate::test_support::control_state;
 use arb_domain::{
@@ -1390,29 +1390,36 @@ async fn subscription_before_snapshot_covers_the_initial_revision_boundary() {
 }
 
 #[test]
-fn supported_account_routes_match_the_current_strategy_legs() {
-    assert_eq!(SUPPORTED_ACCOUNT_ROUTES.len(), 20);
-    let identities = SUPPORTED_ACCOUNT_ROUTES
-        .iter()
-        .map(|route| (route.venue, route.market_type))
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(identities.len(), SUPPORTED_ACCOUNT_ROUTES.len());
-    assert!(validate_supported_account_route(Venue::Binance, MarketType::UsdmFutures).is_ok());
-    assert!(validate_supported_account_route(Venue::Okx, MarketType::Swap).is_ok());
-    assert!(validate_supported_account_route(Venue::Binance, MarketType::Spot).is_ok());
-    assert!(validate_supported_account_route(Venue::Gate, MarketType::CrossExFutures).is_ok());
-    assert!(validate_supported_account_route(Venue::GateCrossEx, MarketType::Swap).is_err());
-    assert!(validate_supported_account_route(Venue::Kraken, MarketType::Futures).is_ok());
-    assert!(validate_supported_account_route(Venue::Aster, MarketType::Futures).is_ok());
-    assert!(validate_supported_account_route(Venue::Aster, MarketType::Spot).is_ok());
-    assert!(validate_supported_account_route(Venue::Binance, MarketType::Stock).is_ok());
+fn account_route_validation_uses_injected_products_and_preserves_error_codes() {
+    let routes = [SupportedAccountRoute {
+        venue: Venue::Gate,
+        market_type: MarketType::CrossExFutures,
+        credential_profile: arb_ports::venue_module::CredentialProfile::ApiKeySecret,
+    }];
+    assert!(
+        validate_supported_account_route(&routes, Venue::Gate, MarketType::CrossExFutures).is_ok()
+    );
+    assert_eq!(
+        serde_json::to_value(accounts_api::AccountRouteView::from(routes[0])).unwrap(),
+        serde_json::json!({
+            "venue": "gate",
+            "market_type": "cross_ex_futures",
+            "credential_profile": "api_key_secret",
+        }),
+    );
+    let crossex_swap =
+        validate_supported_account_route(&routes, Venue::GateCrossEx, MarketType::Swap)
+            .unwrap_err();
+    assert_eq!(crossex_swap.code, "unsupported_account_route");
     let binance_coinm =
-        validate_supported_account_route(Venue::Binance, MarketType::CoinmFutures).unwrap_err();
+        validate_supported_account_route(&routes, Venue::Binance, MarketType::CoinmFutures)
+            .unwrap_err();
     assert_eq!(binance_coinm.code, "coinm_temporarily_unsupported");
     let bybit_coinm =
-        validate_supported_account_route(Venue::Bybit, MarketType::CoinmFutures).unwrap_err();
+        validate_supported_account_route(&routes, Venue::Bybit, MarketType::CoinmFutures)
+            .unwrap_err();
     assert_eq!(bybit_coinm.code, "coinm_temporarily_unsupported");
-    assert!(validate_supported_account_routes(Venue::Gate, &[]).is_ok());
+    assert!(validate_enabled_markets(&routes, Venue::Gate, &[]).is_ok());
 }
 
 #[test]

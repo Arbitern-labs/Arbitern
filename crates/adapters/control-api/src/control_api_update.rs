@@ -1,11 +1,10 @@
 //! 控制台發布資訊與更新確認的 HTTP 入口；暫停策略及宿主機交接由更新服務負責。
 
 use super::{
-    ApiError, ControlApiState,
+    ApiError, AuthFailure, ControlApiState,
     self_update::{SelfUpdate, UpdateView},
     trading_reset_api,
 };
-use arb_ports::AuthFailure;
 use axum::{
     Extension, Json,
     extract::State,

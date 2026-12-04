@@ -139,6 +139,10 @@ impl ProductModule for BinanceProduct {
         }
     }
 
+    fn public_account_product(&self) -> bool {
+        !matches!(self, Self::CrossMargin)
+    }
+
     fn account_startup_without_public_metadata(&self) -> bool {
         !matches!(self, Self::UsdmFutures)
     }

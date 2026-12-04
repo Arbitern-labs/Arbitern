@@ -22,7 +22,35 @@ pub struct CredentialField {
     pub optional: bool,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum CredentialProfile {
+    /// 交易所只需要 API Key + Secret。
+    ApiKeySecret,
+    /// 交易所还要求独立的 passphrase。
+    ApiKeySecretPassphrase,
+    /// Hyperliquid 使用钱包私钥签名，并以地址/子账户标识请求。
+    Hyperliquid,
+    /// Aster 与 `arbitern` 一致只接收一个 EVM API Wallet 私钥。
+    Aster,
+    /// Kraken Spot/Futures 需要两组独立的 Key/Secret。
+    Kraken,
+}
+
+impl CredentialProfile {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKeySecret => "api_key_secret",
+            Self::ApiKeySecretPassphrase => "api_key_secret_passphrase",
+            Self::Hyperliquid => "hyperliquid",
+            Self::Aster => "aster",
+            Self::Kraken => "kraken",
+        }
+    }
+}
+
 pub struct CredentialSchema {
+    pub profile: CredentialProfile,
     pub fields: &'static [CredentialField],
 }
 
@@ -44,12 +72,15 @@ impl CredentialSchema {
     };
 
     pub const KEY_SECRET: Self = Self {
+        profile: CredentialProfile::ApiKeySecret,
         fields: &[Self::API_KEY, Self::API_SECRET],
     };
     pub const KEY_SECRET_PASSPHRASE: Self = Self {
+        profile: CredentialProfile::ApiKeySecretPassphrase,
         fields: &[Self::API_KEY, Self::API_SECRET, Self::PASSPHRASE],
     };
     pub const TWO_KEY_PAIRS: Self = Self {
+        profile: CredentialProfile::Kraken,
         fields: &[
             Self::API_KEY,
             Self::API_SECRET,
@@ -281,6 +312,9 @@ pub trait ProductModule: Send + Sync {
     fn market_type(&self) -> MarketType;
     fn runtime_name(&self) -> &'static str;
     fn capabilities(&self) -> ProductCapabilities;
+
+    /// Whether operators may select this product when registering an account.
+    fn public_account_product(&self) -> bool;
     fn account_startup_without_public_metadata(&self) -> bool;
 
     /// Validates metadata for account scoping, including subsequent scope checks.

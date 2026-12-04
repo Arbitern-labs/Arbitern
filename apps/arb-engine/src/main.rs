@@ -22,7 +22,8 @@ mod runtime_support;
 mod shutdown_signal;
 mod trading_reset;
 mod trading_reset_cleanup;
-mod venue_registry;
+#[cfg(test)]
+mod venue_registry_tests;
 
 use anyhow::Result;
 use application::Application;
