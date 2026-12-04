@@ -15,7 +15,7 @@ const {
   startStaticServer,
 } = require("./test-ui-workflow.cjs");
 
-const REPORT_DIR = process.env.ARBITERN_PLAYWRIGHT_REPORT_DIR || path.join(__dirname, "..", ".claude", "reports");
+const REPORT_DIR = process.env.ARBITERN_PLAYWRIGHT_REPORT_DIR || path.join(__dirname, "..", "target", "playwright-reports");
 const SCREENSHOT_PATH = path.join(REPORT_DIR, "self-check-ui.png");
 const DEFAULT_TIMEOUT = 8_000;
 

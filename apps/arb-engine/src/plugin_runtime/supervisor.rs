@@ -37,7 +37,7 @@ const BACKOFF: u8 = 2;
 
 pub(super) struct Config {
     pub root: PathBuf,
-    pub deno: PathBuf,
+    pub deno: Option<PathBuf>,
     pub sdk: PathBuf,
     pub base_url: String,
     pub tokens: Arc<AccessTokenService>,
@@ -367,7 +367,11 @@ impl Worker {
             .to_str()
             .filter(|path| !path.contains(','))
             .context("invalid plugin data directory")?;
-        Ok(Command::new(&config.deno)
+        let deno = config
+            .deno
+            .as_ref()
+            .context("Deno unavailable; set ARBITERN_DENO_BIN or add deno to PATH")?;
+        Ok(Command::new(deno)
             .args([
                 "run",
                 "--no-prompt",

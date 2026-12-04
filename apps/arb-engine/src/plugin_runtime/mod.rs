@@ -112,7 +112,7 @@ struct Prepared {
     bundled_dir: PathBuf,
     bundled: BTreeMap<String, Manifest>,
     sdk: PathBuf,
-    deno: PathBuf,
+    deno: Option<PathBuf>,
     installed: Vec<Installed>,
 }
 
@@ -228,7 +228,7 @@ impl PluginRuntime {
 struct RuntimePaths {
     bundled: PathBuf,
     sdk: PathBuf,
-    deno: PathBuf,
+    deno: Option<PathBuf>,
 }
 
 impl RuntimePaths {
@@ -239,23 +239,22 @@ impl RuntimePaths {
             env::var_os("ARBITERN_PLUGIN_SDK_DIR")
                 .map_or_else(|| PathBuf::from("plugins/sdk"), PathBuf::from),
         )?;
-        let deno = if let Some(bin) = env::var_os("ARBITERN_DENO_BIN") {
-            std::path::absolute(bin)?
-        } else {
-            let name = Path::new("deno");
-            let local = PathBuf::from(".claude/tools/deno/deno");
-            let bin = env::var_os("PATH")
-                .and_then(|path| {
-                    env::split_paths(&path)
-                        .map(|dir| dir.join(name))
-                        .find(|bin| bin.is_file())
-                })
-                .or_else(|| local.is_file().then_some(local))
-                .unwrap_or_else(|| PathBuf::from("/usr/local/bin/deno"));
-            std::path::absolute(bin)?
-        };
+        let deno = resolve_deno()?;
         Ok(Self { bundled, sdk, deno })
     }
+}
+
+fn resolve_deno() -> std::io::Result<Option<PathBuf>> {
+    let bin = env::var_os("ARBITERN_DENO_BIN")
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("PATH").and_then(|path| {
+                env::split_paths(&path)
+                    .map(|dir| dir.join("deno"))
+                    .find(|bin| bin.is_file())
+            })
+        });
+    bin.map(std::path::absolute).transpose()
 }
 
 impl Prepared {

@@ -6,5 +6,4 @@
 /web/control-ui/node_modules/
 /web/control-ui/dist/
 .gstack/
-/.claude/worktrees/
 /plugins/bundled/

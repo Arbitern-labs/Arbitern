@@ -23,7 +23,9 @@ const {
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const SDK_ROOT = path.join(REPO_ROOT, "plugins", "sdk");
-const DENO_FILE = process.env.ARBITERN_DENO_BIN || path.join(REPO_ROOT, ".claude", "tools", "deno", "deno");
+const DENO_FILE = process.env.ARBITERN_DENO_BIN
+  ? path.resolve(process.env.ARBITERN_DENO_BIN)
+  : "deno";
 
 const symbol = (market) => `${market.venue}:${market.market_type}:${market.instrument}`;
 
@@ -59,7 +61,7 @@ async function spawnDenoPlugin({ id = "xsec", coreOrigin, bearer, settings = {},
     `--allow-write=${data}`, "--import-map", imports, launcher,
   ], {
     cwd: data,
-    env: { DENO_DIR: cache, DENO_NO_UPDATE_CHECK: "1", NO_COLOR: "1" },
+    env: { PATH: process.env.PATH, DENO_DIR: cache, DENO_NO_UPDATE_CHECK: "1", NO_COLOR: "1" },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const stderr = [];
@@ -98,6 +100,7 @@ async function spawnDenoPlugin({ id = "xsec", coreOrigin, bearer, settings = {},
       if (frame.type !== "log") return frame;
     }
   };
+  await once(child, "spawn");
   await send({ type: "start", baseUrl: coreOrigin, bearer, settings });
   const ready = await nextResult();
   assert.equal(ready.type, "ready", stderr.join(""));

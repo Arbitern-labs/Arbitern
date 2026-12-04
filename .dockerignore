@@ -1,6 +1,3 @@
-.git
-.github
-.claude
 **/target
 **/node_modules
 web/control-ui/dist
@@ -35,6 +32,5 @@ plugins/notifications/*
 !plugins/notifications/panel/
 !plugins/notifications/panel/**
 **/*.md
-**/.claude
-**/.impeccable
+**/.*
 deploy

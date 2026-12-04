@@ -61,10 +61,10 @@ Supervisor 最多啓用 8 個插件，每 5 秒探測健康，管道每訊框最
 
 ## 本地驗證
 
-Dockerfile 固定 Deno 版本和歸檔摘要。本機若未安裝，將同版已驗證執行檔放在 `.claude/tools/deno/deno`。可用 `ARBITERN_DENO_BIN` 指定本地執行檔，`ARBITERN_PLUGIN_SDK_DIR` 和 `ARBITERN_BUNDLED_PLUGINS_DIR` 可覆寫預設套件路徑。測試使用離線 Core 路由、`plugins/fixtures/runtime-probe` 及本機假機會源。用 `npm --prefix web/control-ui run build:plugins` 生成本機預裝套件。
+Dockerfile 固定 Deno 版本和歸檔摘要。本機可用 `ARBITERN_DENO_BIN` 指定同版已驗證的執行檔，未設定時從 `PATH` 查找 `deno`。`ARBITERN_PLUGIN_SDK_DIR` 和 `ARBITERN_BUNDLED_PLUGINS_DIR` 可覆寫預設套件路徑。測試使用離線 Core 路由、`plugins/fixtures/runtime-probe` 及本機假機會源。用 `npm --prefix web/control-ui run build:plugins` 生成本機預裝套件。
 
 ```bash
-CARGO_BUILD_JOBS=1 cargo test -p arb-engine --bin arb-engine plugin_runtime::tests -- --include-ignored
+CARGO_BUILD_JOBS=1 cargo test -p arb-engine --bin arb-engine plugin_runtime::tests
 deno test --allow-net=127.0.0.1 --import-map=plugins/fixtures/notifications/imports.json plugins/fixtures/notifications/delivery_test.ts
 ```
 

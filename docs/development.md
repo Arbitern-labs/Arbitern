@@ -33,6 +33,8 @@ cargo check --workspace
 
 不添加賬戶時只需要公共外網訪問。控制服務端口固定爲 `8787`；仍可讀取 `ARBITERN_CONTROL_UI_DIR`、`ARBITERN_CONTROL_DATA_DIR` 和 `ARBITERN_CONTROL_MASTER_KEY`，具體安全約束見[安全邊界](./security.md)。
 
+本地插件運行時優先使用 `ARBITERN_DENO_BIN` 指定的執行檔，未設定時從 `PATH` 查找 `deno`。建議使用與 Dockerfile 相同的版本。
+
 ## 常用命令
 
 ```bash
