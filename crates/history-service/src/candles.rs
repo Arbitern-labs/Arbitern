@@ -15,6 +15,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 
 pub(crate) const MINUTE_NS: i64 = 60_000_000_000;
+const CANDLE_CONFIRMATION_GRACE_NS: i64 = 5_000_000_000;
 const FIVE_MINUTE_NS: i64 = 5 * MINUTE_NS;
 
 #[derive(Debug, Clone, Copy)]
@@ -77,7 +78,7 @@ struct MinuteCandleView {
 }
 
 impl HistoryService {
-    /// Reads and validates the latest closed minute directly from the public source.
+    /// Reads and validates the latest closed minute past the source confirmation grace period.
     ///
     /// # Errors
     /// Returns an error when the source is unsupported, unavailable or returns malformed candles.
@@ -86,7 +87,7 @@ impl HistoryService {
         request: &Subscription,
         now_ns: i64,
     ) -> Result<Option<KlinePoint>, HistoryError> {
-        let to_ns = now_ns.div_euclid(MINUTE_NS) * MINUTE_NS;
+        let to_ns = confirmed_minute_end(now_ns);
         let from_ns = to_ns.saturating_sub(MINUTE_NS);
         let points = pipelines
             .fetch_minute_candles(request, from_ns, to_ns)
@@ -267,9 +268,30 @@ fn aggregate_five(minutes: Vec<KlinePoint>) -> Vec<KlinePoint> {
     out
 }
 
+fn confirmed_minute_end(now_ns: i64) -> i64 {
+    let eligible_ns = now_ns.saturating_sub(CANDLE_CONFIRMATION_GRACE_NS);
+    eligible_ns.saturating_sub(eligible_ns.rem_euclid(MINUTE_NS))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_five_seconds_for_the_last_closed_minute_to_be_confirmed() {
+        let boundary = 3 * MINUTE_NS;
+        for now in [
+            boundary - 1,
+            boundary,
+            boundary + CANDLE_CONFIRMATION_GRACE_NS - 1,
+        ] {
+            assert_eq!(confirmed_minute_end(now), boundary - MINUTE_NS);
+        }
+        assert_eq!(
+            confirmed_minute_end(boundary + CANDLE_CONFIRMATION_GRACE_NS),
+            boundary
+        );
+    }
 
     #[test]
     fn minute_history_bounds_and_closed_decimal_candles() {

@@ -90,6 +90,9 @@ Kraken Spot 別名緩存只在短鎖內讀寫；5 分鐘後的按需刷新由獨
 
 Gate CrossEx 與 Gate Stock WS 使用 5 秒連接超時、500 毫秒起步且最高 30 秒的指數退避和最多 25% 抖動；訂閱集合在連接、會話和退避期間持續更新，重連後恢復訂閱。CrossEx 每 10 秒發送協議 Ping；Gate Stock 每 10 秒發送 `stock.ping`。CrossEx BBO 的價格和數量在同一個四值幀中提交；Gate Stock 上游只提供最優價、不提供數量，因此只把雙邊價格放在同一幀並顯式報告能力缺口，不僞造數量或 LastPrice，交易門禁仍會安全拒絕不完整 BBO。
 
+Gate Stock 的公開 REST `GET /stock/market/{symbol}/orderbook` 亦只提供價格及訂單標記。CrossEx 股票快照屬另一產品，實測 AAPL 的 `order_book_1` 兩側數量為 0，無法提供 Gate Stock 的可交易數量。公開自檢要求窗口內收到完整 BBO，只有同產品有其他品種通過時，未收到任何盤口更新的臨時抽樣品種才標記為跳過。收到缺少數量的價格更新仍屬失敗。[Gate Stock REST](https://www.gate.com/docs/developers/apiv4/en/stock/) · [Gate CrossEx WS](https://www.gate.com/docs/developers/crossex/ws/en/)
+
+
 ## 官方元數據 catalog
 
 15 條共享 Source 都必須實現遠程 catalog；trait 不再提供本地佔位回退。訂閱變化時及默認每 30 分鐘精確匹配 symbol 並寫入 MarketStore；停牌、結算或退市產品照常發佈 `trading_status=halted` 的元數據並暫停其行情輪詢（見 [規範化交易狀態](./README.md#規範化交易狀態2026-10-14)），不存在的產品仍報錯，錯誤按 instrument 隔離並沿統一退避序列重試。固定響應夾具覆蓋狀態、tick/lot/min/max/notional、合約乘數及資產語義。
