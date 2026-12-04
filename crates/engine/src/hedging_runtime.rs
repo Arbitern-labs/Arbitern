@@ -4541,7 +4541,7 @@ mod tests {
     }
 
     async fn test_runtime_state(state: &TestState, id: &str) -> SharedRuntimeHedging {
-        paper_runtime_state(state.load_hedging(id).await.unwrap().unwrap())
+        paper_runtime_state(state.control.load_hedging(id).await.unwrap().unwrap())
     }
 
     fn intent_order(seed: &AccountPosition, quantity: Decimal) -> SubmitOrder {
@@ -4864,7 +4864,7 @@ mod tests {
         let durations = run_tick_to_trade_paper_sample(
             |record| async move {
                 let id = record.state.hedging.id.clone();
-                state.insert_hedging(record).await.unwrap();
+                state.control.insert_hedging(record).await.unwrap();
                 test_runtime_state(state, &id).await
             },
             sample,
@@ -4874,6 +4874,7 @@ mod tests {
         )
         .await;
         state
+            .control
             .delete_hedging(&format!("paper-tick-to-trade-{sample}"))
             .await
             .unwrap();
@@ -4965,6 +4966,7 @@ mod tests {
         );
         let state = test_state();
         state
+            .control
             .insert_hedging(HedgingRecord {
                 state: StoredHedging {
                     hedging: arb_domain::Hedging {
@@ -5066,6 +5068,7 @@ mod tests {
         ));
         assert_eq!(
             state
+                .control
                 .load_hedging("spread-cycle")
                 .await
                 .unwrap()

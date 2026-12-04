@@ -1283,7 +1283,7 @@ mod tests {
         let control = crate::hedging_runtime::HedgingTestState::new();
         let coordinator = repair_fixture(std::slice::from_ref(&record))
             .await
-            .with_control_state(control.clone());
+            .with_control_state(control.control.clone());
         let snapshot = Arc::new(VerificationSnapshot {
             fail: AtomicBool::new(true),
             balances: Vec::new(),
@@ -1348,8 +1348,8 @@ mod tests {
         // Until the retirement marker is durable, even another verified pass cannot
         // emit the final empty checkpoint or disable the card.
         coordinator.reduce_card_once(&record).await.unwrap();
-        assert!(control.checkpoints.lock().await.is_empty());
-        assert!(control.pauses.lock().await.is_empty());
+        assert!(control.control.checkpoints().is_empty());
+        assert!(control.control.pauses().is_empty());
 
         let restored = crate::StrategyPositions::default();
         for event in &events {
@@ -1420,8 +1420,8 @@ mod tests {
         let finish = coordinator.reduce_card_once(&record);
         tokio::pin!(finish);
         assert!(futures_util::poll!(&mut finish).is_pending());
-        assert!(control.checkpoints.lock().await.is_empty());
-        assert!(control.pauses.lock().await.is_empty());
+        assert!(control.control.checkpoints().is_empty());
+        assert!(control.control.pauses().is_empty());
         drop(settings);
         assert_eq!(finish.await.unwrap(), RepairPass::Finish);
         assert_eq!(
@@ -1436,11 +1436,11 @@ mod tests {
             HedgingStatus::Disabled
         );
         assert_eq!(
-            *control.checkpoints.lock().await,
+            control.control.checkpoints(),
             [arb_domain::CardCheckpoint::default()]
         );
         assert_eq!(
-            *control.pauses.lock().await,
+            control.control.pauses(),
             [(record.state.hedging.id.clone(), 1)]
         );
         let state = card.lock().await;

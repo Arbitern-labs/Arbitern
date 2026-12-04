@@ -4,6 +4,7 @@ members = [
     "apps/arb-engine",
     "crates/domain",
     "crates/ports",
+    "crates/test-support",
     "crates/engine",
     "crates/history-service",
     "crates/venue-registry",
@@ -39,6 +40,7 @@ arb-domain = { path = "crates/domain" }
 arb-control-api = { path = "crates/adapters/control-api" }
 arb-engine-core = { path = "crates/engine" }
 arb-ports = { path = "crates/ports" }
+arb-test-support = { path = "crates/test-support" }
 arb-history-service = { path = "crates/history-service" }
 arb-venue-registry = { path = "crates/venue-registry" }
 adapter-binance = { path = "crates/adapters/binance" }
