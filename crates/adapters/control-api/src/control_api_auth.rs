@@ -410,7 +410,7 @@ pub fn control_bind_address() -> Result<SocketAddr> {
 
 pub(super) fn control_ui_directory() -> PathBuf {
     env::var_os(CONTROL_UI_DIR_ENV).map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/control-ui/dist"),
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../web/control-ui/dist"),
         PathBuf::from,
     )
 }
