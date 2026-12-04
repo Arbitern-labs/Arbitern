@@ -13,172 +13,30 @@ use arb_domain::{MarketType, Venue};
 /// 版本通知和按需逐帧历史流；参考数据则终止于 `MarketStore`。用户手动架构检查会把同一组能力与 Archify
 /// 源文件的路由清单和渲染 HTML 对照。
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct PipelineSpec {
     pub runtime_name: &'static str,
     pub venue: Venue,
     pub market_type: MarketType,
 }
 
-macro_rules! pipeline {
-    ($name:ident, $runtime:literal, $venue:expr, $market:expr) => {
-        pub const $name: PipelineSpec = PipelineSpec {
-            runtime_name: $runtime,
-            venue: $venue,
-            market_type: $market,
-        };
-    };
+impl PipelineSpec {
+    pub(crate) fn for_product(
+        product: &dyn arb_ports::venue_module::ProductModule,
+    ) -> Option<Self> {
+        product.capabilities().market_data.then(|| Self {
+            runtime_name: product.runtime_name(),
+            venue: product.venue(),
+            market_type: product.market_type(),
+        })
+    }
 }
 
-// 每个常量对应惰性工厂可创建的一条真实物理 Adapter 生命周期；不能只为文档占位。
-pipeline!(OKX_PIPELINE, "OKX Swap", Venue::Okx, MarketType::Swap);
-pipeline!(
-    BINANCE_SPOT_PIPELINE,
-    "Binance Spot",
-    Venue::Binance,
-    MarketType::Spot
-);
-pipeline!(
-    BINANCE_CROSS_MARGIN_PIPELINE,
-    "Binance Cross Margin",
-    Venue::Binance,
-    MarketType::CrossMargin
-);
-pipeline!(
-    BINANCE_FUTURES_PIPELINE,
-    "Binance USDⓈ-M",
-    Venue::Binance,
-    MarketType::UsdmFutures
-);
-pipeline!(OKX_SPOT_PIPELINE, "OKX Spot", Venue::Okx, MarketType::Spot);
-pipeline!(
-    OKX_CROSS_MARGIN_PIPELINE,
-    "OKX Cross Margin",
-    Venue::Okx,
-    MarketType::CrossMargin
-);
-pipeline!(
-    BINANCE_STOCK_PIPELINE,
-    "Binance Stock",
-    Venue::Binance,
-    MarketType::Stock
-);
-pipeline!(
-    BYBIT_FUTURES_PIPELINE,
-    "Bybit Futures",
-    Venue::Bybit,
-    MarketType::Futures
-);
-pipeline!(
-    BYBIT_SPOT_PIPELINE,
-    "Bybit Spot",
-    Venue::Bybit,
-    MarketType::Spot
-);
-pipeline!(
-    BITGET_FUTURES_PIPELINE,
-    "Bitget Futures",
-    Venue::Bitget,
-    MarketType::Futures
-);
-pipeline!(
-    BITGET_SPOT_PIPELINE,
-    "Bitget Spot",
-    Venue::Bitget,
-    MarketType::Spot
-);
-pipeline!(
-    GATE_FUTURES_PIPELINE,
-    "Gate Futures",
-    Venue::Gate,
-    MarketType::Futures
-);
-pipeline!(
-    GATE_SPOT_PIPELINE,
-    "Gate Spot",
-    Venue::Gate,
-    MarketType::Spot
-);
-pipeline!(
-    GATE_STOCK_PIPELINE,
-    "Gate Stock",
-    Venue::Gate,
-    MarketType::Stock
-);
-pipeline!(
-    GATE_CROSSEX_FUTURES_PIPELINE,
-    "Gate CrossEx Futures",
-    Venue::GateCrossEx,
-    MarketType::Futures
-);
-pipeline!(
-    GATE_CROSSEX_SPOT_PIPELINE,
-    "Gate CrossEx Spot",
-    Venue::GateCrossEx,
-    MarketType::Spot
-);
-pipeline!(
-    HYPERLIQUID_FUTURES_PIPELINE,
-    "Hyperliquid Futures",
-    Venue::Hyperliquid,
-    MarketType::Futures
-);
-pipeline!(
-    HYPERLIQUID_SPOT_PIPELINE,
-    "Hyperliquid Spot",
-    Venue::Hyperliquid,
-    MarketType::Spot
-);
-pipeline!(
-    KRAKEN_FUTURES_PIPELINE,
-    "Kraken Futures",
-    Venue::Kraken,
-    MarketType::Futures
-);
-pipeline!(
-    KRAKEN_SPOT_PIPELINE,
-    "Kraken Spot",
-    Venue::Kraken,
-    MarketType::Spot
-);
-pipeline!(
-    ASTER_FUTURES_PIPELINE,
-    "Aster Futures",
-    Venue::Aster,
-    MarketType::Futures
-);
-pipeline!(
-    ASTER_SPOT_PIPELINE,
-    "Aster Spot",
-    Venue::Aster,
-    MarketType::Spot
-);
-
-/// 供惰性工厂与一致性测试枚举全部受支持生产管线的权威清单。
-pub const PIPELINES: [PipelineSpec; 22] = [
-    OKX_PIPELINE,
-    BINANCE_SPOT_PIPELINE,
-    BINANCE_CROSS_MARGIN_PIPELINE,
-    BINANCE_FUTURES_PIPELINE,
-    OKX_SPOT_PIPELINE,
-    OKX_CROSS_MARGIN_PIPELINE,
-    BINANCE_STOCK_PIPELINE,
-    BYBIT_FUTURES_PIPELINE,
-    BYBIT_SPOT_PIPELINE,
-    BITGET_FUTURES_PIPELINE,
-    BITGET_SPOT_PIPELINE,
-    GATE_FUTURES_PIPELINE,
-    GATE_SPOT_PIPELINE,
-    GATE_STOCK_PIPELINE,
-    GATE_CROSSEX_FUTURES_PIPELINE,
-    GATE_CROSSEX_SPOT_PIPELINE,
-    HYPERLIQUID_FUTURES_PIPELINE,
-    HYPERLIQUID_SPOT_PIPELINE,
-    KRAKEN_FUTURES_PIPELINE,
-    KRAKEN_SPOT_PIPELINE,
-    ASTER_FUTURES_PIPELINE,
-    ASTER_SPOT_PIPELINE,
-];
+pub(crate) fn pipeline_specs() -> impl Iterator<Item = PipelineSpec> {
+    arb_venue_registry::VENUE_MODULES
+        .iter()
+        .flat_map(|module| module.products().iter().copied())
+        .filter_map(PipelineSpec::for_product)
+}
 
 #[cfg(test)]
 mod tests {
@@ -230,10 +88,9 @@ mod tests {
         HISTORICAL_RATE_SERIES_LIMIT, KLINE_SERIES_LIMIT, LedgerService,
     };
     use arb_ports::{
-        AccessTokenStatePort, AccountCapabilityPort, AccountEventStreamPort, AccountSnapshotPort,
-        ControlStatePort, EpisodeStatePort, ExecutionHistoryPort, ExecutionHistoryResolverPort,
-        MarginAccountPort, OperatorLogStatePort, OrderExecutionPort, OrderRecoveryPort,
-        PairCatalogStatePort, PersistencePort,
+        AccessTokenStatePort, AccountEventStreamPort, AccountSnapshotPort, ControlStatePort,
+        EpisodeStatePort, ExecutionHistoryPort, ExecutionHistoryResolverPort, OperatorLogStatePort,
+        OrderExecutionPort, OrderRecoveryPort, PairCatalogStatePort, PersistencePort,
     };
     use serde::Deserialize;
     use std::collections::HashSet;
@@ -306,7 +163,7 @@ mod tests {
 
         assert_pair_catalog_state_adapter::<SqlitePersistenceAdapter>();
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let adapters = crate::venue_registry::pair_catalog_adapters();
+        let adapters = arb_venue_registry::pair_catalog_adapters();
         let venues = adapters
             .iter()
             .map(|adapter| adapter.venue())
@@ -342,7 +199,7 @@ mod tests {
         let diagram = parse_diagram();
 
         let inventory = card_text(&diagram, "22 条受支持行情路由 · 不等于全部启动");
-        for pipeline in PIPELINES {
+        for pipeline in pipeline_specs() {
             assert!(
                 inventory.contains(pipeline.runtime_name),
                 "missing {}",
@@ -552,8 +409,6 @@ mod tests {
         assert_object_safe::<dyn AccountEventStreamPort>();
         assert_object_safe::<dyn ExecutionHistoryPort>();
         assert_object_safe::<dyn ExecutionHistoryResolverPort>();
-        assert_object_safe::<dyn AccountCapabilityPort>();
-        assert_object_safe::<dyn MarginAccountPort>();
         let diagram = parse_diagram();
         assert_connection(
             &diagram,
@@ -667,9 +522,8 @@ mod tests {
 
         let (status, _status_rx) = mpsc::channel(1);
         let (_scan, scan) = tokio::sync::watch::channel(HashSet::new());
-        for spec in PIPELINES {
-            let product =
-                crate::venue_registry::product_module(spec.venue, spec.market_type).unwrap();
+        for spec in pipeline_specs() {
+            let product = arb_venue_registry::product_module(spec.venue, spec.market_type).unwrap();
             let adapter = product
                 .market_data(MarketDataContext {
                     status: status.clone(),

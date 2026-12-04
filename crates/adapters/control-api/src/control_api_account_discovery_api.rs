@@ -8,10 +8,12 @@ use arb_ports::venue_module::DiscoveryErrorKind;
 use arb_engine_core::account_discovery::{AccountDiscoveryFailure, account_error_message};
 
 use super::{
-    AccountDataError, ApiError, HashSet, MarketType, StatusCode, Venue, supported_account_route,
+    AccountDataError, ApiError, ControlApiState, HashSet, MarketType, StatusCode,
+    SupportedAccountRoute, Venue, supported_account_route,
 };
 
 pub(super) fn validate_supported_account_route(
+    routes: &[SupportedAccountRoute],
     venue: Venue,
     market_type: MarketType,
 ) -> Result<(), ApiError> {
@@ -21,7 +23,7 @@ pub(super) fn validate_supported_account_route(
             "当前版本暂不接入币本位合约。",
         ));
     }
-    if supported_account_route(venue, market_type).is_some() {
+    if supported_account_route(routes, venue, market_type).is_some() {
         Ok(())
     } else {
         Err(ApiError::bad_request(
@@ -31,7 +33,18 @@ pub(super) fn validate_supported_account_route(
     }
 }
 
-pub(super) fn validate_supported_account_routes(
+impl ControlApiState {
+    pub(super) fn validate_enabled_markets(
+        &self,
+        venue: Venue,
+        enabled_markets: &[MarketType],
+    ) -> Result<(), ApiError> {
+        validate_enabled_markets(&self.account_routes, venue, enabled_markets)
+    }
+}
+
+pub(super) fn validate_enabled_markets(
+    routes: &[SupportedAccountRoute],
     venue: Venue,
     enabled_markets: &[MarketType],
 ) -> Result<(), ApiError> {
@@ -44,7 +57,7 @@ pub(super) fn validate_supported_account_routes(
         ));
     }
     for market_type in enabled_markets {
-        validate_supported_account_route(venue, *market_type)?;
+        validate_supported_account_route(routes, venue, *market_type)?;
     }
     Ok(())
 }

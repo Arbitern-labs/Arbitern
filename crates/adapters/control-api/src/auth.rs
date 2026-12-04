@@ -5,7 +5,6 @@
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use anyhow::{Context, Result, anyhow, bail};
-use arb_ports::{AuthFailure, AuthPort, AuthenticatedSession, LoginSession};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -35,6 +34,31 @@ const TOTP_STEP_SECONDS: u64 = 30;
 const SETUP_CODE_FILE: &str = "setup-code.txt";
 const SETUP_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 pub(crate) const SESSION_ACTOR: &str = "cloudflare-access";
+
+#[derive(Debug, Clone)]
+pub(crate) struct LoginSession {
+    pub(crate) session_token: String,
+    pub(crate) csrf_token: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AuthenticatedSession {
+    pub(crate) actor: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthFailure {
+    SetupRequired,
+    AlreadyInitialized,
+    InvalidTotpCode,
+    InvalidSession,
+    InvalidCsrf,
+    NoPendingTotp,
+    InvalidSetupCode,
+    TooManyAttempts,
+    TotpRequired,
+    Storage,
+}
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -166,17 +190,24 @@ impl AuthService {
     }
 }
 
-#[async_trait::async_trait]
-impl AuthPort for AuthService {
-    fn standalone(&self) -> bool {
+impl AuthService {
+    pub(crate) fn standalone(&self) -> bool {
         self.standalone
     }
 
-    async fn totp_enabled(&self) -> bool {
+    pub(crate) async fn totp_enabled(&self) -> bool {
         self.state.lock().await.totp_secret.is_some()
     }
 
-    async fn begin_totp_enrollment(
+    #[cfg(test)]
+    pub(crate) async fn begin_totp_setup(
+        &self,
+    ) -> std::result::Result<(String, String), AuthFailure> {
+        self.begin_totp_enrollment(None, std::net::Ipv4Addr::LOCALHOST.into())
+            .await
+    }
+
+    pub(crate) async fn begin_totp_enrollment(
         &self,
         setup_code: Option<&str>,
         peer: IpAddr,
@@ -208,7 +239,7 @@ impl AuthPort for AuthService {
         Ok((secret_text, uri))
     }
 
-    async fn confirm_totp_enrollment(
+    pub(crate) async fn confirm_totp_enrollment(
         &self,
         code: &str,
         setup_code: Option<&str>,
@@ -255,7 +286,7 @@ impl AuthPort for AuthService {
         Ok(session)
     }
 
-    async fn login(
+    pub(crate) async fn login(
         &self,
         code: &str,
         peer: IpAddr,
@@ -292,14 +323,14 @@ impl AuthPort for AuthService {
         Ok(session)
     }
 
-    async fn logout(&self, token: &str) -> Result<()> {
+    pub(crate) async fn logout(&self, token: &str) -> Result<()> {
         let mut state = self.state.lock().await;
         let token_hash = hash_token(token);
         state.sessions.retain(|item| item.token_hash != token_hash);
         persist_locked(&self.path, &state)
     }
 
-    async fn disable_totp(&self) -> std::result::Result<bool, AuthFailure> {
+    pub(crate) async fn disable_totp(&self) -> std::result::Result<bool, AuthFailure> {
         if self.standalone {
             return Err(AuthFailure::TotpRequired);
         }
@@ -314,7 +345,7 @@ impl AuthPort for AuthService {
         Ok(true)
     }
 
-    async fn authenticate(
+    pub(crate) async fn authenticate(
         &self,
         token: &str,
         csrf: Option<&str>,

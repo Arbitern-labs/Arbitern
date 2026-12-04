@@ -38,7 +38,7 @@ use arb_engine_core::{
     build_formula_context,
 };
 use arb_engine_core::{
-    account_discovery::{SUPPORTED_ACCOUNT_ROUTES, VenueLookup, supported_account_route},
+    account_discovery::{SupportedAccountRoute, VenueLookup, supported_account_route},
     market_stats::MarketStatsService,
     opportunity_runtime::{
         OpportunityError, OpportunityObserver, OpportunityRuntime, RegisteredBboMarket,
@@ -48,14 +48,14 @@ use arb_engine_core::{
 use arb_ports::ControlMarketQuery;
 use arb_ports::venue_module::AccountWalletEquityKind;
 use arb_ports::{
-    AccountDataError, AccountPipelineFactory, AccountRepositoryPort, AuthFailure, AuthPort,
-    AuthenticatedSession, ControlStateError, ControlStatePort, EpisodeStateError, EpisodeStatePort,
-    LoginSession, OperatorLogStatePort, OperatorStateError, PersistedLedgerEvent,
-    SpreadHistoryError, SpreadHistoryPort, SubscriptionCoordinator,
+    AccountDataError, AccountPipelineFactory, AccountRepositoryPort, ControlStateError,
+    ControlStatePort, EpisodeStateError, EpisodeStatePort, OperatorLogStatePort,
+    OperatorStateError, PersistedLedgerEvent, SpreadHistoryError, SpreadHistoryPort,
+    SubscriptionCoordinator,
     account_repository::{AccountSecrets, AccountVerificationStatus, AccountView, NewAccount},
 };
 use async_trait::async_trait;
-use auth::AuthService;
+use auth::{AuthFailure, AuthService, AuthenticatedSession, LoginSession};
 use axum::{
     Extension, Json, Router,
     body::Body,
@@ -96,7 +96,7 @@ mod trading_reset_api;
 
 #[path = "control_api_account_discovery_api.rs"]
 mod account_discovery_api;
-use account_discovery_api::{map_account_discovery_error, validate_supported_account_routes};
+use account_discovery_api::map_account_discovery_error;
 
 #[path = "control_api_projection.rs"]
 mod control_projection;
@@ -303,11 +303,12 @@ pub trait TradingResetControl: Send + Sync {
 /// Handler 共享的只读/服务句柄集合；所有可变业务状态仍由各自的 Engine 服务串行化。
 struct ControlApiState {
     reset_cleanup: Arc<dyn TradingResetControl>,
-    auth: Arc<dyn AuthPort>,
+    auth: Arc<AuthService>,
     auth_required: bool,
     projection: Arc<ControlProjection>,
     accounts: Arc<dyn AccountRepositoryPort>,
     venue_module: VenueLookup,
+    account_routes: Arc<[SupportedAccountRoute]>,
     account_factory: Arc<dyn AccountPipelineFactory>,
     account_runtimes: Arc<AccountRuntimeManager>,
     account_mirror: Arc<AccountMirror>,
@@ -348,6 +349,7 @@ pub struct ControlApiDependencies {
     pub accounts: Arc<dyn AccountRepositoryPort>,
     pub control_directory: PathBuf,
     pub venue_module: VenueLookup,
+    pub account_routes: Arc<[SupportedAccountRoute]>,
     pub account_factory: Arc<dyn AccountPipelineFactory>,
     pub account_runtimes: Arc<AccountRuntimeManager>,
     pub tick_store: Arc<TickStore>,
@@ -508,6 +510,7 @@ pub async fn start_control_api(
         accounts,
         control_directory,
         venue_module,
+        account_routes,
         account_factory,
         account_runtimes,
         tick_store,
@@ -546,6 +549,7 @@ pub async fn start_control_api(
         projection,
         accounts,
         venue_module,
+        account_routes,
         account_factory,
         account_runtimes,
         account_mirror,

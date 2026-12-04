@@ -5,7 +5,6 @@
 mod account;
 mod account_pipeline;
 pub mod account_repository;
-mod auth;
 pub mod card_commands;
 mod catalog;
 mod control_state;
@@ -22,13 +21,11 @@ mod spread_history;
 pub mod trading_reset;
 
 pub use account::{
-    AccountCapabilityPort, AccountCleanupMarketPort, AccountDataError, AccountEventSink,
-    AccountEventStreamPort, AccountSnapshotPort, ExecutionHistoryPort,
-    ExecutionHistoryResolverPort, MarginAccountPort,
+    AccountCleanupMarketPort, AccountDataError, AccountEventSink, AccountEventStreamPort,
+    AccountSnapshotPort, ExecutionHistoryPort, ExecutionHistoryResolverPort,
 };
 pub use account_pipeline::{AccountPipelineFactory, AccountRuntimePorts};
 pub use account_repository::AccountRepositoryPort;
-pub use auth::{AuthFailure, AuthPort, AuthenticatedSession, LoginSession};
 pub use catalog::{
     PairCatalogError, PairCatalogPort, PairCatalogScope, PairCatalogStateError,
     PairCatalogStatePort,

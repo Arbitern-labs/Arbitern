@@ -4,7 +4,7 @@
 use super::*;
 use arb_domain::{InstrumentKind, MarketFrame, ReferenceData, RiskLimitSource, Subscription};
 use arb_engine_core::{MarketChangeHub, SubscriptionRegistry};
-use arb_ports::{AuthPort, MarketPipelineControl, MarketRoute, SubscriptionCoordinator};
+use arb_ports::{MarketPipelineControl, MarketRoute, SubscriptionCoordinator};
 use axum::{
     body::{Body, to_bytes},
     http::{Request, header},

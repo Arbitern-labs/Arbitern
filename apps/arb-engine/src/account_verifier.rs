@@ -59,8 +59,7 @@ impl AccountVerifier {
         instruments: &[String],
         purpose: ExecutionPurpose,
     ) -> Result<Option<ExecutionPorts>, AccountDataError> {
-        let Some(product) =
-            crate::venue_registry::product_module(account.venue, account.market_type)
+        let Some(product) = arb_venue_registry::product_module(account.venue, account.market_type)
         else {
             return Ok(None);
         };
@@ -126,7 +125,7 @@ impl AccountVerifier {
 #[async_trait::async_trait]
 impl AccountPipelineFactory for AccountVerifier {
     async fn market_metadata_ready(&self, account: &RuntimeAccount) -> bool {
-        if crate::venue_registry::product_module(account.venue, account.market_type).is_some_and(
+        if arb_venue_registry::product_module(account.venue, account.market_type).is_some_and(
             arb_ports::venue_module::ProductModule::account_startup_without_public_metadata,
         ) {
             return true;
@@ -149,8 +148,7 @@ impl AccountPipelineFactory for AccountVerifier {
         &self,
         account: &RuntimeAccount,
     ) -> Result<AccountRuntimePorts, AccountDataError> {
-        let Some(product) =
-            crate::venue_registry::product_module(account.venue, account.market_type)
+        let Some(product) = arb_venue_registry::product_module(account.venue, account.market_type)
         else {
             return unsupported(account);
         };
@@ -174,7 +172,7 @@ impl AccountPipelineFactory for AccountVerifier {
     ) -> Result<Vec<AccountInstrument>, AccountDataError> {
         let (request, metadata) = self.runtime_context(account).await;
         if let Some(product) =
-            crate::venue_registry::product_module(account.venue, account.market_type)
+            arb_venue_registry::product_module(account.venue, account.market_type)
         {
             product.validate_account_metadata(&metadata)?;
         }
@@ -192,7 +190,7 @@ impl AccountPipelineFactory for AccountVerifier {
 }
 
 fn registered_credentials(account: &RuntimeAccount) -> arb_ports::venue_module::VenueCredentials {
-    let module = crate::venue_registry::venue_module(account.venue)
+    let module = arb_venue_registry::venue_module(account.venue)
         .expect("registered product must have a venue module");
     account
         .secrets
@@ -211,7 +209,7 @@ fn account_factory_context<'a>(
 }
 
 fn unsupported<T>(account: &RuntimeAccount) -> Result<T, AccountDataError> {
-    // 理论上由 SUPPORTED_ACCOUNT_ROUTES 先过滤；保留显式失败以阻止未知路由启动。
+    // 理论上由公开账户产品目录先过滤；保留显式失败以阻止未知路由启动。
     Err(AccountDataError::InvalidRequest(format!(
         "unsupported account route {} {}",
         account.venue.as_str(),

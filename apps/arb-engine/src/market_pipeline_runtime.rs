@@ -5,7 +5,7 @@
 //! Producer 和一个 Engine Consumer，由这里持有任务句柄。一次性 REST 查询复用此工厂。
 //! 协议解析、订阅 owner 决策、行情帧消费与历史存储分别由 Adapter 或 Engine 负责。
 
-use crate::architecture_contract::{PIPELINES, PipelineSpec};
+use crate::architecture_contract::PipelineSpec;
 use adapter_gate::CrossExRouteTable;
 use anyhow::{Context, Result};
 use arb_domain::{InstrumentMetadata, KlinePoint, Subscription, Venue};
@@ -26,7 +26,7 @@ struct InitialPipelineState {
 
 /// 一条物理行情管线的应用级生命周期：一个 Adapter Producer 和唯一实时 Consumer。
 pub(crate) struct RunningPipeline {
-    spec: &'static PipelineSpec,
+    spec: PipelineSpec,
     command_tx: mpsc::Sender<AdapterCommand>,
     adapter_task: JoinHandle<AdapterRunResult>,
     consumer_task: JoinHandle<()>,
@@ -143,20 +143,13 @@ impl MarketPipelineManager {
     }
 
     /// 统一通过产品工厂和管线规格创建公开行情端口。
-    fn create_adapter(
-        &self,
-        route: Route,
-    ) -> Result<(Arc<dyn MarketDataAdapter>, &'static PipelineSpec)> {
-        let Some(product) = crate::venue_registry::product_module(route.0, route.1) else {
+    fn create_adapter(&self, route: Route) -> Result<(Arc<dyn MarketDataAdapter>, PipelineSpec)> {
+        let Some(product) = arb_venue_registry::product_module(route.0, route.1) else {
             return unsupported_route(route);
         };
-        if !product.capabilities().market_data {
+        let Some(spec) = PipelineSpec::for_product(product) else {
             return unsupported_route(route);
-        }
-        let spec = PIPELINES
-            .iter()
-            .find(|spec| (spec.venue, spec.market_type) == route)
-            .with_context(|| format!("missing pipeline spec for {}", product.runtime_name()))?;
+        };
         let Some(adapter) = product.market_data(arb_ports::venue_module::MarketDataContext {
             status: self.status_tx.clone(),
             scan_instruments: (route.0 == Venue::GateCrossEx)
@@ -200,9 +193,9 @@ fn unsupported_route<T>(route: Route) -> Result<T> {
 #[async_trait]
 impl MarketPipelineControl for MarketPipelineManager {
     fn supports(&self, route: Route) -> bool {
-        PIPELINES
-            .iter()
-            .any(|spec| (spec.venue, spec.market_type) == route)
+        arb_venue_registry::product_module(route.0, route.1)
+            .and_then(PipelineSpec::for_product)
+            .is_some()
     }
 
     async fn reconcile(&self, route: Route, desired: HashSet<Subscription>) -> Result<()> {
@@ -245,7 +238,7 @@ impl MarketPipelineControl for MarketPipelineManager {
 /// App 持有两者的句柄，停机先请求 Producer 退出，再等待 Consumer 排空。
 async fn start_pipeline(
     adapter: Arc<dyn MarketDataAdapter>,
-    spec: &'static PipelineSpec,
+    spec: PipelineSpec,
     initial: InitialPipelineState,
     shutdown: &CancellationToken,
     market_ingestor: Arc<MarketIngestor>,
@@ -382,7 +375,7 @@ mod tests {
             Arc::new(MarketStore::new()),
             Arc::new(CrossExRouteTable::new()),
         );
-        for expected in &PIPELINES {
+        for expected in crate::architecture_contract::pipeline_specs() {
             let route = (expected.venue, expected.market_type);
             let (adapter, spec) = manager.create_adapter(route).unwrap();
             assert_eq!((adapter.venue(), adapter.market_type()), route);
@@ -408,7 +401,8 @@ mod tests {
             Arc::new(CrossExRouteTable::new()),
         ));
         let registry = SubscriptionRegistry::new(
-            PIPELINES.iter().map(|spec| (spec.venue, spec.market_type)),
+            crate::architecture_contract::pipeline_specs()
+                .map(|spec| (spec.venue, spec.market_type)),
             manager.clone(),
             ticks,
             changes,

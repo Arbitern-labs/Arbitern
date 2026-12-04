@@ -9,41 +9,14 @@ use arb_domain::{AccountDiscovery, AccountWalletProfile, MarketType, Venue};
 use arb_ports::{
     AccountDataError,
     venue_module::{
-        DiscoveryError, DiscoveryErrorKind, DiscoveryErrorMessage, VenueModule, exchange_code,
-        safe_exchange_message, transport_failure_reason,
+        CredentialProfile, DiscoveryError, DiscoveryErrorKind, DiscoveryErrorMessage, VenueModule,
+        exchange_code, safe_exchange_message, transport_failure_reason,
     },
 };
 
 use arb_ports::account_repository::{NewAccount, RuntimeAccount};
 use arb_ports::venue_module::AccountWalletEquityKind;
 use rust_decimal::Decimal;
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum CredentialProfile {
-    /// 交易所只需要 API Key + Secret。
-    ApiKeySecret,
-    /// 交易所还要求独立的 passphrase。
-    ApiKeySecretPassphrase,
-    /// Hyperliquid 使用钱包私钥签名，并以地址/子账户标识请求。
-    Hyperliquid,
-    /// Aster 与 `arbitern` 一致只接收一个 EVM API Wallet 私钥。
-    Aster,
-    /// Kraken Spot/Futures 需要两组独立的 Key/Secret。
-    Kraken,
-}
-
-impl CredentialProfile {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ApiKeySecret => "api_key_secret",
-            Self::ApiKeySecretPassphrase => "api_key_secret_passphrase",
-            Self::Hyperliquid => "hyperliquid",
-            Self::Aster => "aster",
-            Self::Kraken => "kraken",
-        }
-    }
-}
 
 /// 一个可被发现、验证并装配的产品级账户路由。
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -56,115 +29,13 @@ pub struct SupportedAccountRoute {
     pub credential_profile: CredentialProfile,
 }
 
-macro_rules! route {
-    ($venue:expr, $market_type:expr, $credentials:expr) => {
-        SupportedAccountRoute {
-            venue: $venue,
-            market_type: $market_type,
-            credential_profile: $credentials,
-        }
-    };
-}
-
-// 该表逐项列出支持的账户 market 注册表；协议兼容别名不进入用户产品面。
-pub const SUPPORTED_ACCOUNT_ROUTES: [SupportedAccountRoute; 20] = [
-    route!(
-        Venue::Binance,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Binance,
-        MarketType::UsdmFutures,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Binance,
-        MarketType::Stock,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Okx,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecretPassphrase
-    ),
-    route!(
-        Venue::Okx,
-        MarketType::Swap,
-        CredentialProfile::ApiKeySecretPassphrase
-    ),
-    route!(
-        Venue::Bybit,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Bybit,
-        MarketType::Futures,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Bitget,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecretPassphrase
-    ),
-    route!(
-        Venue::Bitget,
-        MarketType::Futures,
-        CredentialProfile::ApiKeySecretPassphrase
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::Spot,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::Futures,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::Stock,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::CrossExFutures,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Gate,
-        MarketType::CrossExSpot,
-        CredentialProfile::ApiKeySecret
-    ),
-    route!(
-        Venue::Hyperliquid,
-        MarketType::Spot,
-        CredentialProfile::Hyperliquid
-    ),
-    route!(
-        Venue::Hyperliquid,
-        MarketType::Futures,
-        CredentialProfile::Hyperliquid
-    ),
-    route!(Venue::Aster, MarketType::Futures, CredentialProfile::Aster),
-    route!(Venue::Aster, MarketType::Spot, CredentialProfile::Aster),
-    route!(Venue::Kraken, MarketType::Spot, CredentialProfile::Kraken),
-    route!(
-        Venue::Kraken,
-        MarketType::Futures,
-        CredentialProfile::Kraken
-    ),
-];
-
 #[must_use]
 pub fn supported_account_route(
+    routes: &[SupportedAccountRoute],
     venue: Venue,
     market_type: MarketType,
 ) -> Option<SupportedAccountRoute> {
-    // 线性查表虽小但最容易审计，避免通过字符串拼接意外落到错误产品 Adapter。
-    SUPPORTED_ACCOUNT_ROUTES
+    routes
         .iter()
         .copied()
         .find(|route| route.venue == venue && route.market_type == market_type)

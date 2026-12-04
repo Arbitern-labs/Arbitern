@@ -4,20 +4,19 @@
 //! 绑定后统一校验会话与写请求 CSRF。Core Bearer API 使用独立路由。
 
 use super::{
-    AUTH_REQUIRED_ENV, ApiError, AuthFailure, AuthenticatedSession, CONTROL_HOST_ENV, CONTROL_PORT,
-    CONTROL_UI_DIR_ENV, Context, ControlApiState, Deserialize, HeaderMap, HeaderValue,
-    IntoResponse, IpAddr, Ipv4Addr, Json, JsonRejection, LoginSession, Next, PathBuf, Request,
-    Response, Result, Serialize, SocketAddr, State, StatusCode, control_json, env, header,
+    AUTH_REQUIRED_ENV, ApiError, AuthFailure, AuthService, AuthenticatedSession, CONTROL_HOST_ENV,
+    CONTROL_PORT, CONTROL_UI_DIR_ENV, Context, ControlApiState, Deserialize, HeaderMap,
+    HeaderValue, IntoResponse, IpAddr, Ipv4Addr, Json, JsonRejection, LoginSession, Next, PathBuf,
+    Request, Response, Result, Serialize, SocketAddr, State, StatusCode, control_json, env, header,
 };
 
-use arb_ports::AuthPort;
 use axum::{Extension, extract::ConnectInfo};
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub(super) struct ControlAuthState {
     pub(super) auth_required: bool,
-    pub(super) auth: Arc<dyn AuthPort>,
+    pub(super) auth: Arc<AuthService>,
     pub(super) ui_preferences: Arc<super::UiPreferences>,
 }
 

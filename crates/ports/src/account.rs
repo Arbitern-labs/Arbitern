@@ -1,12 +1,11 @@
-//! 账户同步、执行历史、账户能力和保证金视图的出站/入站契约。
-//! 输入是账户范围、快照/历史查询以及取消令牌，输出是标准化快照、私有事件、历史事实或只读能力结果；私有流持续到取消。
+//! 账户同步与执行历史的出站/入站契约。
+//! 输入是账户范围、快照/历史查询以及取消令牌，输出是标准化快照、私有事件和历史事实；私有流持续到取消。
 //! 交易所认证与协议解析、账户镜像的聚合/对账以及借还款策略不属于本模块。
 
 use crate::order_execution::OrderExecutionError;
 use arb_domain::{
-    AccountCapability, AccountEvent, AccountScope, AccountSnapshot, AccountSnapshotRequest,
-    ExecutionHistoryPage, ExecutionHistoryQuery, FundingPayment, MarginAssetState, MarketType,
-    TradeFill,
+    AccountEvent, AccountScope, AccountSnapshot, AccountSnapshotRequest, ExecutionHistoryPage,
+    ExecutionHistoryQuery, FundingPayment, MarketType, TradeFill,
 };
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -83,28 +82,6 @@ pub trait ExecutionHistoryResolverPort: Send + Sync {
         account: &AccountScope,
         market_type: MarketType,
     ) -> Option<Arc<dyn ExecutionHistoryPort>>;
-}
-
-/// Read-only account configuration required before an order may be prepared.
-#[async_trait]
-pub trait AccountCapabilityPort: Send + Sync {
-    async fn fetch_capabilities(
-        &self,
-        account: &AccountScope,
-        market_type: MarketType,
-        instrument: Option<&str>,
-    ) -> Result<Vec<AccountCapability>, AccountDataError>;
-}
-
-/// Read-only margin debt and borrow-capacity view. Borrow/repay commands are intentionally not
-/// exposed until their policy and audit requirements are defined.
-#[async_trait]
-pub trait MarginAccountPort: Send + Sync {
-    async fn fetch_margin_assets(
-        &self,
-        account: &AccountScope,
-        market_type: MarketType,
-    ) -> Result<Vec<MarginAssetState>, AccountDataError>;
 }
 
 #[derive(Debug, Error)]

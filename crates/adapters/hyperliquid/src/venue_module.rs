@@ -21,6 +21,7 @@ use rust_decimal::Decimal;
 use std::sync::Arc;
 
 static SCHEMA: CredentialSchema = CredentialSchema {
+    profile: arb_ports::venue_module::CredentialProfile::Hyperliquid,
     fields: &[
         CredentialField {
             name: "api_private_key",
@@ -164,6 +165,10 @@ impl ProductModule for Product {
             account: true,
             execution: true,
         }
+    }
+
+    fn public_account_product(&self) -> bool {
+        true
     }
 
     fn account_startup_without_public_metadata(&self) -> bool {
