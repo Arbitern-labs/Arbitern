@@ -43,9 +43,39 @@ const a2Fund = (m) => (m.product === 'perp' ? FUNDING[m.venue] : null);
 const a2Per8 = (f) => (f ? (f[0] / f[1]) * 8 : null);
 /** 自選列表裡的簡寫閾值：去掉正號與多餘的零。 */
 const a2Short = (s, v) => (s.basis === 'ratio' ? `${+v.toFixed(2)}%` : state.unit === 'bp' ? `${+(v * 100).toFixed(1)}bp` : `${+v.toFixed(3)}%`);
-/** 交易所標記：中性的字母徽標，不使用任何交易所圖形。 */
-const a2Vb = (venue, cls = '') => `<span class="vb ${cls}" aria-hidden="true">${esc(VENUES[venue].short)}</span>`;
-const a2Cav = (base, cls = '') => `<span class="cav ${cls}" aria-hidden="true">${esc(String(base).slice(0, 1))}</span>`;
+const A2_COINS = new Set(['BTC', 'ETH', 'SOL', 'PEPE', 'DOGE', 'USDT', 'USDC']);
+const a2Vb = (venue, cls = '', alt = '') => {
+  const ext = venue === 'kraken' ? 'svg' : 'webp';
+  return `<img class="vb ${cls}" src="assets/exchanges/${venue}.${ext}" alt="${esc(alt)}">`;
+};
+const a2Cav = (base) => A2_COINS.has(base)
+  ? `<img class="cav" src="assets/coins/${base.toLowerCase()}.svg" alt="">`
+  : `<span class="cav fallback" aria-hidden="true">${esc(base.slice(0, 4))}</span>`;
+function a2PairIcon(s, cls = '') {
+  const paired = s.basis === 'ratio' && s.a.base !== s.b.base;
+  return `<span class="coin-stack ${cls}" aria-hidden="true">${a2Cav(s.a.base)}${paired ? a2Cav(s.b.base) : ''}</span>`;
+}
+
+const a2RenderStatusA = renderStatus;
+renderStatus = function () {
+  a2RenderStatusA();
+  $$('#statusbar .vs').forEach((item, i) => item.firstElementChild.insertAdjacentHTML('afterend', a2Vb(VENUE_ORDER[i], 'xs')));
+};
+
+const a2RenderAddPartsA = renderAddParts;
+renderAddParts = function () {
+  a2RenderAddPartsA();
+  for (const row of $$('#add-results [data-act="add-pick"]')) {
+    const m = M(row.dataset.v);
+    row.cells[0].insertAdjacentHTML('afterbegin', a2Vb(m.venue, 'xs'));
+    row.cells[3].insertAdjacentHTML('afterbegin', a2Cav(m.base));
+    if (A2_COINS.has(m.quote)) row.cells[4].insertAdjacentHTML('afterbegin', a2Cav(m.quote));
+  }
+  for (const slot of $$('#add-slots .slot')) {
+    const m = state.add[slot.dataset.v];
+    if (m) slot.querySelector('.ss').insertAdjacentHTML('afterbegin', a2Vb(m.venue, 'xs'));
+  }
+};
 /** 示意的持倉量與 24h 成交額（計價幣）：按標的規模 × 交易所流動性生成，固定不跳動。 */
 const A2_SCALE = { BTC: 9.2e9, ETH: 4.1e9, SOL: 1.1e9, XAU: 2.3e8, CL: 8.6e7, PEPE: 3.2e8, DOGE: 6.4e8, SKHYNIX: 2.6e7 };
 function a2Mkt(m) {
@@ -69,7 +99,7 @@ function a2Carry(s) {
   return { v: (a2Per8(fb) ?? 0) - (a2Per8(fa) ?? 0) };
 }
 
-/* ---------- 自選列表行：幣標 + 狀態點、兩腿字母徽標、價差 ---------- */
+/* ---------- 自選列表行：幣標 + 狀態點、兩腿交易所圖示、價差 ---------- */
 function rowHTML(s) {
   const st = statusOf(s), r = s.rule;
   const hitIn = r && openOf(s) > r.entry, hitOut = r && s.pos && closeOf(s) < r.exit;
@@ -79,9 +109,9 @@ function rowHTML(s) {
     : st === 'pause' ? '<span class="wst">暫停</span>' : '';
   const imb = s.imb && !s.err ? '<span class="wst warn">不平衡</span>' : '';
   return `<div class="wrow st-${st} ${s.id === state.sel ? 'sel' : ''}" data-id="${s.id}" data-spread="${s.id}" role="option" aria-selected="${s.id === state.sel}">
-    <span class="wav">${a2Cav(s.a.base)}<span class="dot ${st}" data-tip="${STATUS_TIP[st]}"></span></span>
+    <span class="wav">${a2PairIcon(s)}<span class="dot ${st}" data-tip="${STATUS_TIP[st]}"></span></span>
     <div style="min-width:0"><div class="wname"><span>${esc(labelOf(s))}</span>${s.basis === 'ratio' ? '<span class="tagm">比值</span>' : ''}${stTxt}${imb}</div>
-    <div class="wlegs">${a2Vb(s.a.venue, 'xs')}${PRODUCTS[s.a.product].short}<span class="x">⇄</span>${a2Vb(s.b.venue, 'xs')}${PRODUCTS[s.b.product].short}${s.pos ? '<span class="wpos">持倉</span>' : ''}</div></div>
+    <div class="wlegs">${a2Vb(s.a.venue, 'xs', VENUES[s.a.venue].name)}${PRODUCTS[s.a.product].short}<span class="x">⇄</span>${a2Vb(s.b.venue, 'xs', VENUES[s.b.venue].name)}${PRODUCTS[s.b.product].short}${s.pos ? '<span class="wpos">持倉</span>' : ''}</div></div>
     <div class="wr num"><div class="wv ${hitIn ? 'hit' : hitOut ? 'hitx' : ''} ${s.flash || ''}" data-tip="${esc(midTip(s))}">${fmtVal(s, s.live)}</div><div class="v2" data-tip="${r ? '入場線 / 出場線' : '沒有規則'}">${r ? `${a2Short(s, r.entry)} / ${a2Short(s, r.exit)}` : '—'}</div></div>
     <button class="wmore" data-act="ctx" data-id="${s.id}" aria-label="更多操作">⋯</button></div>`;
 }
@@ -106,11 +136,12 @@ function renderCenter() {
   el.innerHTML = `<div class="a2-main">
       <div class="card pcard">
         <div class="pairbar">
-          <button class="pcoin" data-act="palette" data-tip="切換價差（⌘K）">${a2Cav(s.a.base, 'lg')}<span class="pname"><b>${esc(labelOf(s))}<span class="chev" aria-hidden="true">▾</span></b><span class="pbadges">${badges(s)}</span></span></button>
+          <button class="pcoin" data-act="palette" data-tip="切換價差（⌘K）">${a2PairIcon(s, 'lg')}<span class="pname"><b>${esc(labelOf(s))}<span class="chev" aria-hidden="true">▾</span></b><span class="pbadges">${badges(s)}</span></span></button>
           ${leg(s.a, 'a')}<span class="pswap" aria-hidden="true">⇄</span>${leg(s.b, 'b')}
           <button class="btn ghost icon sm pcopy" data-act="copy" data-tip="複製品種代碼" aria-label="複製品種代碼">⧉</button>
           <div class="pstats" id="a2-stats"></div>
         </div>
+        <div class="position-summary" id="a2-position" hidden></div>
         <div class="legs" id="legs"></div>
       </div>
       <div id="alerts" class="a2-alerts"></div>
@@ -165,11 +196,34 @@ function legsHTML(s) {
   return `<table class="g qt"><thead><tr><th>腿 · 市場</th><th class="r">買一</th><th class="r">賣一</th><th class="r" data-tip="按 1 小時折算">資金費 1h</th><th class="r" data-tip="按 8 小時折算，方便兩腿比較">資金費 8h</th><th class="r" data-tip="交易所每次結算收取的費率與倒數">本期 · 倒數</th><th class="r">持倉量</th><th class="r">24h 成交額</th><th class="r">錢包</th></tr></thead><tbody>${row(s.a, px.a, 'a')}${row(s.b, px.b, 'b')}</tbody></table>`;
 }
 
+function a2PositionHTML(s) {
+  if (!s.rule && !s.pos) return '';
+  if (!s.pos) {
+    const distance = triggerDist(s);
+    return `<span>未持倉</span><small>${distance > 0 ? `距入場 ${distText(s, distance)}` : '已達入場線'}</small>`;
+  }
+
+  // 與底部持倉表的合計列使用相同的中間價、費用口徑與精度。
+  const p = s.pos, px = prices(s);
+  const unrealized = legPnl(p.a, px.a.mid) + legPnl(p.b, px.b.mid);
+  const net = p.realized + unrealized + p.funding + p.fee;
+  const notional = p.a.qty * px.a.mid + p.b.qty * px.b.mid;
+  return `<div class="position-metric"><small>本回合淨收益</small><b class="num ${sign(net)}" data-position="net">${fmtS(net, 2)}</b></div>
+    <div class="position-metric"><small>持倉名義</small><b class="num" data-position="notional">${fmt(notional, 2)} <span>USDT</span></b></div>
+    <div class="position-metric position-breakdown"><small>未實現</small><b class="num ${sign(unrealized)}" data-position="unrealized">${fmtS(unrealized, 2)}</b></div>
+    <div class="position-metric position-breakdown"><small>資金費</small><b class="num ${sign(p.funding)}" data-position="funding">${fmtS(p.funding, 2)}</b></div>`;
+}
+
 function updateCenterLive() {
   const s = current();
   if (!s || !$('#legs')) return;
   $('#legs').innerHTML = legsHTML(s);
   $('#a2-stats').innerHTML = a2StatsHTML(s);
+  const summary = $('#a2-position');
+  const html = a2PositionHTML(s);
+  summary.innerHTML = html;
+  summary.hidden = !html;
+  summary.classList.toggle('flat', !s.pos);
   a2Live(s);
 }
 
@@ -275,7 +329,7 @@ function a2MarginHTML(s) {
       ${row('未實現盈虧', P ? `<span class="${sign(legPnl(P, mid))}">${fmtS(legPnl(P, mid), 2)}</span>` : '—')}
       ${row('距強平', ld == null ? '—' : `<span class="${ld < 20 ? 'warn' : ''}">${fmt(ld, 1)}%</span>`, P?.liq ? `強平價 ${fmtPx(P.liq)}` : m.product === 'spot' ? '現貨沒有強平價' : '')}</div>`;
   };
-  return `<div class="mhd"><span>保證金與倉位</span>${s.imb ? '<span class="pill warn">兩腿不平衡</span>' : s.pos ? '<span class="pill ok">兩腿平衡</span>' : '<span class="mute">空倉</span>'}</div><div class="mcs">${col('a')}${col('b')}</div>`;
+  return `<div class="mhd"><span>保證金與倉位</span>${s.imb ? '<span class="pill warn">兩腿不平衡</span>' : s.pos ? '<span class="pill ok">兩腿平衡</span>' : ''}</div><div class="mcs">${col('a')}${col('b')}</div>`;
 }
 
 /* ---------- 圖表 ---------- */
