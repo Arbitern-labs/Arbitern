@@ -494,6 +494,8 @@ async function handleApi(route, state) {
   // plugin tests override this response when they need installed panels.
   if (pathname === "/api/v1/plugin-registry" && method === "GET") return responseJson(route, []);
   if (pathname === "/api/v1/plugin-packages" && method === "GET") return responseJson(route, []);
+  // The console polls the updater status; the fixture runs with updates disabled.
+  if (pathname === "/api/v1/update" && method === "GET") return responseJson(route, { enabled: false });
 
   if (pathname === "/api/v1/ui-preferences" && method === "GET") {
     return responseJson(route, { language: state.uiLanguage ?? "zh-CN" });
