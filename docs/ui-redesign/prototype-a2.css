@@ -130,48 +130,23 @@ kbd{font-family:var(--font-code);border-radius:5px;border-bottom-width:1px;backg
 .search{height:30px;width:120px;border-radius:9px;border:1px solid transparent;background:var(--panel-2);padding:0 10px}
 .search:focus{border-color:var(--accent)}
 .chips{border-bottom:0;padding:0 10px 8px;gap:4px}
-.watch .ph{gap:6px;padding-inline:12px}
-.watch .pt{white-space:nowrap}
-.watch .chips{gap:2px;padding-inline:8px}
-.watch .chip{gap:3px;padding-inline:3px;height:23px;font-size:10.5px}
-.watch .search{min-width:36px;width:100%;max-width:120px}
-#a2-watch-sort{flex:none;color:var(--text-2);background:var(--panel-2);border:1px solid var(--line);border-radius:7px;padding:4px;font:inherit;font-size:11px}
-.wtotals{margin:0 10px 4px;padding:5px 7px;background:var(--panel-2);border-radius:8px;max-height:90px;overflow:auto;flex:none}
-.wtotals-line{display:flex;justify-content:space-between;gap:6px}
-.wtotals-line > :last-child{text-align:right}
-.wtotals-line small{color:var(--text-3);font-size:10px;font-weight:400}
-.wtotals-line b{display:block;font-size:12px;font-weight:600;white-space:nowrap}
-.whead{border-bottom:0;padding:4px 35px 6px 44px}
+.whead{border-bottom:0;padding:4px 34px 6px 16px}
 .wbody{padding:0 6px 8px}
-.wrow{grid-template-columns:22px minmax(0,1fr) auto 18px;column-gap:6px;row-gap:3px;padding:5px 5px 5px 8px;border-bottom:0;border-radius:9px;margin-bottom:2px}
+.wrow{grid-template-columns:30px minmax(0,1fr) auto 18px;gap:10px;padding:9px 6px 9px 10px;border-bottom:0;border-radius:12px;margin-bottom:2px}
 .wrow:hover{background:var(--panel-2)}
 .wrow.sel{background:var(--panel-2);box-shadow:inset 0 0 0 1px var(--line-2)}
-.wrow:is(.sel,.w-error,.w-warn)::before{content:"";position:absolute;left:0;top:6px;bottom:6px;width:2px;border-radius:2px;background:var(--accent)}
-.wrow.w-error::before{background:var(--down)}
-.wrow.w-warn::before{background:var(--warn)}
-.wav{position:relative;display:inline-flex;align-self:start;margin-top:2px}
-.wav .cav{width:22px;height:22px;font-size:11px}
-.wav .dot{position:absolute;right:-2px;bottom:-2px;width:7px;height:7px;border:2px solid var(--panel);box-sizing:content-box;background:var(--panel)}
+.wrow.sel::before{left:-6px;top:12px;bottom:12px;width:3px;border-radius:2px}
+.wav{position:relative;display:inline-flex}
+.wav .dot{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border:2px solid var(--panel);box-sizing:content-box;background:var(--panel)}
 .wav .dot.run{background:var(--up)}.wav .dot.error{background:var(--down);box-shadow:none}.wav .dot.stale{background:var(--warn)}
-.wav .dot.pause{background:var(--text-3)}.wav .dot.watch{background:var(--panel-2);border:2px dotted var(--text-3);width:5px;height:5px}
-.widentity{min-width:0}
-.wname{font-weight:600;font-size:13px;gap:3px}
-.wname > :first-child{overflow:hidden;text-overflow:ellipsis}
-.wname .tagm{flex:none}
-.wlegs{display:flex;align-items:center;gap:1px;margin-top:1px;font-size:10px}
-.wlegs .x{margin:0 2px}
-.wspread{display:flex;flex-wrap:wrap;column-gap:4px;color:var(--text-3);font-size:9.5px;line-height:1.25}
-.wspread span{white-space:nowrap}
-.wr{align-self:start;line-height:1.3;white-space:nowrap}
-.wpnl{font-size:15px;font-weight:600}
-.wr small{color:var(--text-3);font-size:9px;font-weight:400}
-.wnotional,.wflat,.wdist,.wquote{color:var(--text-3)}
-.wnotional,.wdist{font-size:10px}
-.wquote{font-size:13px}
-.wflags{grid-column:2 / -1;display:flex;flex-wrap:wrap;gap:3px 5px}
-.wflags .wst{padding:0 4px;border:1px solid var(--line);border-radius:4px;line-height:1.2}
-.wflags .wst:is(.err,.warn){border-color:currentColor}
-.wmore:focus-visible{opacity:1}
+.wav .dot.pause{background:var(--text-3);border-color:var(--panel)}.wav .dot.watch{background:var(--panel-2);border:2px dotted var(--text-3);width:6px;height:6px}
+.wname{font-weight:600;font-size:13.5px;gap:6px}
+.wlegs{display:flex;align-items:center;gap:1px;margin-top:3px;font-size:11.5px}
+.wlegs .x{margin:0 5px}
+.wpos{margin-left:6px;color:var(--accent);font-size:11px}
+.wr{line-height:1.35}
+.wr .wv{font-size:13.5px;font-weight:500;padding:0 4px;border-radius:6px;margin-right:-4px}
+.wr .v2{font-size:11px;margin-top:2px}
 .tagm{border-radius:999px;border-color:transparent;background:var(--exit-weak);padding:0 6px}
 
 /* ---------- 中間：價差頭部、行情表、圖表 ---------- */

@@ -9,7 +9,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600&display=swap" rel="stylesheet">
 <!-- 方案 A2：沿用方案 A 的結構、數據與交互；共用樣式之上疊加 A2 的視覺令牌與佈局 -->
 <link rel="stylesheet" href="prototype.css?v=a2-2">
-<link rel="stylesheet" href="prototype-a2.css?v=a2-list">
+<link rel="stylesheet" href="prototype-a2.css?v=a2-3">
 </head>
 <body data-layout-key="a2-layout">
 <div id="app" data-mview="watch">
@@ -26,18 +26,9 @@
   </header>
   <main class="workspace">
     <aside class="pane watch" aria-label="自選價差">
-      <div class="ph"><span class="pt">自選</span><span class="pc num" id="watch-count"></span><input id="watch-q" class="search" placeholder="篩選" aria-label="篩選自選">
-        <select id="a2-watch-sort" aria-label="自選排序">
-          <option value="">預設排序</option>
-          <option value="net">按收益</option>
-          <option value="notional">按持倉</option>
-          <option value="trigger">按距觸發</option>
-        </select>
-      </div>
+      <div class="ph"><span class="pt">自選</span><span class="pc num" id="watch-count"></span><input id="watch-q" class="search" placeholder="篩選" aria-label="篩選自選"></div>
       <div class="chips" id="watch-chips"></div>
-      <div class="wtotals" id="watch-totals"></div>
-      <div class="whead"><span>價差</span><span>本回合淨收益 / 持倉</span></div>
-      <span id="watch-sort" hidden></span>
+      <div class="whead"><span id="whead-l">價差</span><button class="sort" data-act="sort" id="watch-sort" data-tip="按中位價差排序">中位價差</button></div>
       <div class="wbody" id="watch-body" role="listbox" aria-label="自選價差列表"></div>
     </aside>
     <div class="splitter v" data-split="watch" aria-hidden="true"></div>
@@ -59,6 +50,6 @@
 <script src="prototype-a-data.js?v=20261014f"></script>
 <script src="prototype-a.js?v=20261014f"></script>
 <script src="prototype-a-ui.js?v=20261014f"></script>
-<script src="prototype-a2.js?v=a2-list"></script>
+<script src="prototype-a2.js?v=a2-3"></script>
 </body>
 </html>

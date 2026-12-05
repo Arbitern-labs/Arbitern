@@ -69,71 +69,21 @@ function a2Carry(s) {
   return { v: (a2Per8(fb) ?? 0) - (a2Per8(fa) ?? 0) };
 }
 
-/* ---------- 自選列表 ---------- */
-const a2WatchSort = {
-  net: (s) => -(posFacts(s)?.net ?? -Infinity),
-  notional: (s) => -(posFacts(s)?.notional ?? -Infinity),
-  trigger: (s) => isStale(s) ? Infinity : Math.max(0, triggerDist(s) ?? Infinity),
-};
-const a2VisibleSpreads = visibleSpreads;
-visibleSpreads = function () {
-  const list = a2VisibleSpreads();
-  const rank = a2WatchSort[$('#a2-watch-sort').value];
-  return rank ? list.map((s) => ({ s, rank: rank(s) }))
-    .sort((a, b) => a.rank - b.rank).map(({ s }) => s) : list;
-};
-const a2RenderWatch = renderWatch;
-renderWatch = function () {
-  a2RenderWatch();
-  const totals = new Map();
-  for (const s of state.spreads) {
-    const p = posFacts(s);
-    if (!p) continue;
-    const unit = quoteLabel(s);
-    const total = totals.get(unit) ?? { notional: 0, net: 0 };
-    total.notional += p.notional;
-    total.net += p.net;
-    totals.set(unit, total);
-  }
-  if (!totals.size) totals.set('USDT', { notional: 0, net: 0 });
-  $('#watch-totals').innerHTML = [...totals].map(([unit, p]) => `<div class="wtotals-line">
-    <div><small>總持倉名義</small><b class="num">${fmt(p.notional, 2)} <small>${esc(unit)}</small></b></div>
-    <div><small>本回合合計收益</small><b class="num ${sign(p.net)}">${fmtS(p.net, 2)} <small>${esc(unit)}</small></b></div>
-  </div>`).join('');
-};
-ACTIONS['a2-watch-open'] = (row) => select(row.dataset.id, () => {
-  if (isMobile() && state.mview === 'watch') setMview('chart');
-});
-$('#a2-watch-sort').addEventListener('change', renderWatch);
-
+/* ---------- 自選列表行：幣標 + 狀態點、兩腿字母徽標、價差 ---------- */
 function rowHTML(s) {
-  const st = statusOf(s), r = s.rule, p = posFacts(s);
-  const stale = isStale(s), distance = triggerDist(s), unit = esc(quoteLabel(s));
-  const pending = s.pending || s.opening || s.closing || state.orders.some((o) => o.sid === s.id && o.status === 'unknown');
-  const stopTrade = s.stopTrade || r?.stopTrade;
-  const stopped = stopTrade || r?.oneClick === 'close';
-  const badge = (label, cls = '') => `<span class="wst ${cls}">${label}</span>`;
-  const flags = [
-    s.err && badge('需處理', 'err'),
-    s.imb && badge('不平衡', 'warn'),
-    stale && badge('行情中斷', 'warn'),
-    pending && badge('待確認', 'warn'),
-    stopped && badge(stopTrade ? '停止交易' : '停止開倉', 'warn'),
-    st === 'pause' && !stopped && badge('暫停'),
-  ].filter(Boolean).join('');
-  const metrics = p ? `<div class="wpnl ${sign(p.net)}" data-tip="已實現 + 浮盈 + 資金費 + 手續費"><span>${fmtS(p.net, 2)}</span> <small>${unit}</small></div>
-    <div class="wnotional">持 <span>${fmt(p.notional, 2)}</span> <small>${unit}</small></div>`
-    : r ? `<div class="wflat">未持倉</div><div class="wdist">${stale ? '距入場 —' : distance <= 0 ? '達入場線' : `距入場 ${distText(s, distance)}`}</div>`
-    : `<div class="wquote" data-tip="${esc(midTip(s))}">${fmtVal(s, s.live)}</div><div class="wflat">只看行情</div>`;
-  const attention = s.err ? 'error' : s.imb || stale || pending || stopped ? 'warn' : '';
-  return `<div class="wrow st-${st} ${attention ? `w-${attention}` : ''} ${s.id === state.sel ? 'sel' : ''}" data-id="${s.id}" data-spread="${s.id}" data-act="a2-watch-open" role="option" aria-selected="${s.id === state.sel}">
+  const st = statusOf(s), r = s.rule;
+  const hitIn = r && openOf(s) > r.entry, hitOut = r && s.pos && closeOf(s) < r.exit;
+  const stTxt = st === 'error' ? '<span class="wst err">需處理</span>'
+    : st === 'stale' ? '<span class="wst warn">行情中斷</span>'
+    : st === 'watch' ? '<span class="wst">只看行情</span>'
+    : st === 'pause' ? '<span class="wst">暫停</span>' : '';
+  const imb = s.imb && !s.err ? '<span class="wst warn">不平衡</span>' : '';
+  return `<div class="wrow st-${st} ${s.id === state.sel ? 'sel' : ''}" data-id="${s.id}" data-spread="${s.id}" role="option" aria-selected="${s.id === state.sel}">
     <span class="wav">${a2Cav(s.a.base)}<span class="dot ${st}" data-tip="${STATUS_TIP[st]}"></span></span>
-    <div class="widentity"><div class="wname"><span>${esc(labelOf(s))}</span>${s.basis === 'ratio' ? '<span class="tagm">比值</span>' : ''}</div>
-    <div class="wlegs">${a2Vb(s.a.venue, 'xs')}${PRODUCTS[s.a.product].short}<span class="x">⇄</span>${a2Vb(s.b.venue, 'xs')}${PRODUCTS[s.b.product].short}</div>
-    ${r ? `<div class="wspread num"><span data-tip="${esc(midTip(s))}">${fmtVal(s, s.live)}</span><span data-tip="入場線 / 出場線">${a2Short(s, r.entry)} / ${a2Short(s, r.exit)}</span></div>` : ''}</div>
-    <div class="wr num">${metrics}</div>
-    <button class="wmore" data-act="ctx" data-id="${s.id}" aria-label="更多操作">⋯</button>
-    ${flags ? `<div class="wflags">${flags}</div>` : ''}</div>`;
+    <div style="min-width:0"><div class="wname"><span>${esc(labelOf(s))}</span>${s.basis === 'ratio' ? '<span class="tagm">比值</span>' : ''}${stTxt}${imb}</div>
+    <div class="wlegs">${a2Vb(s.a.venue, 'xs')}${PRODUCTS[s.a.product].short}<span class="x">⇄</span>${a2Vb(s.b.venue, 'xs')}${PRODUCTS[s.b.product].short}${s.pos ? '<span class="wpos">持倉</span>' : ''}</div></div>
+    <div class="wr num"><div class="wv ${hitIn ? 'hit' : hitOut ? 'hitx' : ''} ${s.flash || ''}" data-tip="${esc(midTip(s))}">${fmtVal(s, s.live)}</div><div class="v2" data-tip="${r ? '入場線 / 出場線' : '沒有規則'}">${r ? `${a2Short(s, r.entry)} / ${a2Short(s, r.exit)}` : '—'}</div></div>
+    <button class="wmore" data-act="ctx" data-id="${s.id}" aria-label="更多操作">⋯</button></div>`;
 }
 
 /* ---------- 中間：價差頭部 + 兩腿行情 + 圖表；右側：規則面板 ---------- */
