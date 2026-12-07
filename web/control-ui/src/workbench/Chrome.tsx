@@ -3,7 +3,7 @@
 //! 不负责页面内容与交易写操作。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { listEpisodes } from "../api/control-api";
+import { getHostMetrics, listEpisodes, type HostMetrics as HostMetricsView } from "../api/control-api";
 import { useAccountEquity } from "./equityStore";
 import type { AccountView, ExecutionApiLatencyResponse, HedgingRecord, Venue } from "../api/contracts";
 import { accountSyncDegradedMessage } from "../App";
@@ -129,14 +129,36 @@ function highestRisk(records: HedgingRecord[], views: Map<string, CardView>): { 
 }
 
 /** 部署这台机器的 CPU / 内存 / 磁盘（方案 A2 状态栏右下）。后端还没有主机指标接口，先显示 --；接口加上后在这里读取并填入百分比。 */
+const GB = 1024 ** 3;
+const gbText = (bytes: number) => (bytes / GB).toFixed(bytes >= 100 * GB ? 0 : 1);
+
+/** 右下角的部署机器资源：每 5 秒读一次后端；读不到（旧后端、非 Linux）显示 --。超过 75% 标黄，超过 90% 标红。 */
 function HostMetrics() {
-  const item = (label: string, tip: string) => (
-    <span className="a2-host"><span title={tip}>{label}</span><span className="a2-hbar" aria-hidden="true"><i style={{ width: 0 }} /></span><span className="num">--</span></span>);
+  const [m, setM] = useState<HostMetricsView | null>(null);
+  const visible = usePageVisible();
+  useEffect(() => {
+    if (!visible) return;
+    const controller = new AbortController();
+    const load = () => getHostMetrics(controller.signal).then(setM).catch(() => undefined);
+    void load();
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [visible]);
+  const item = (label: string, pct: number | null, text: string, tip: string) => {
+    const lv = pct == null ? "" : pct >= 90 ? "err" : pct >= 75 ? "warn" : "";
+    return <span className={`a2-host ${lv}`}><span title={tip}>{label}</span><span className="a2-hbar" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.max(0, pct ?? 0)).toFixed(0)}%` }} /></span><span className="num">{text}</span></span>;
+  };
+  const cpu = m?.cpu_percent ?? null;
+  const mem = m?.memory ?? null, disk = m?.disk ?? null;
+  const share = (u: { used_bytes: number; total_bytes: number } | null) => (u && u.total_bytes > 0 ? (u.used_bytes / u.total_bytes) * 100 : null);
+  const mp = share(mem), dp = share(disk);
   return (
     <span className="a2-hosts" aria-label={t("部署机器资源")}>
-      {item("CPU", t("部署这台机器的 CPU 使用率\n超过 75% 标黄，超过 90% 标红\n后端暂未提供，显示 --"))}
-      {item(t("内存"), t("部署这台机器的内存使用\n后端暂未提供，显示 --"))}
-      {item(t("磁盘"), t("部署这台机器的磁盘使用\n满了以后行情与成交记录无法写入\n后端暂未提供，显示 --"))}
+      {item("CPU", cpu, cpu == null ? "--" : `${cpu.toFixed(0)}%`, t("部署这台机器的 CPU 使用率\n全部核心平均\n超过 75% 标黄，超过 90% 标红"))}
+      {item(t("内存"), mp, mem ? `${gbText(mem.used_bytes)}/${gbText(mem.total_bytes)} GB` : "--",
+        mem ? t("部署这台机器的内存\n已用 {0} GB / 共 {1} GB（{2}%）", [gbText(mem.used_bytes), gbText(mem.total_bytes), mp!.toFixed(0)]) : t("部署这台机器的内存使用"))}
+      {item(t("磁盘"), dp, dp == null ? "--" : `${dp.toFixed(0)}%`,
+        disk ? t("数据目录所在磁盘\n已用 {0} GB / 共 {1} GB\n满了以后行情与成交记录无法写入", [gbText(disk.used_bytes), gbText(disk.total_bytes)]) : t("部署这台机器的磁盘使用\n满了以后行情与成交记录无法写入"))}
     </span>
   );
 }

@@ -506,6 +506,9 @@ async function handleApi(route, state) {
     state.uiLanguage = body.language ?? "zh-CN";
     return responseJson(route, { language: state.uiLanguage });
   }
+  if (pathname === "/api/v1/host-metrics" && method === "GET") {
+    return responseJson(route, { cpu_percent: 12.5, memory: { used_bytes: 6 * 2 ** 30, total_bytes: 16 * 2 ** 30 }, disk: { used_bytes: 70 * 2 ** 30, total_bytes: 200 * 2 ** 30 } });
+  }
   if (pathname === "/api/v1/egress-ip" && method === "GET") {
     return responseJson(route, { ip: "203.0.113.10" });
   }

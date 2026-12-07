@@ -205,6 +205,9 @@ use accounts_api::{
     update_arbitern_account,
 };
 
+#[path = "control_api_host_metrics.rs"]
+mod host_metrics_api;
+
 #[path = "control_api_auth.rs"]
 mod auth_api;
 mod control_api_plugins;
@@ -667,6 +670,7 @@ fn build_router(
         .route("/api/v1/debug/stores", get(debug_stores))
         .route("/api/v1/account-routes", get(list_account_routes))
         .route("/api/v1/egress-ip", get(get_egress_ip))
+        .route("/api/v1/host-metrics", get(host_metrics_api::host_metrics))
         .route(
             "/api/v1/accounts",
             get(list_accounts).post(create_arbitern_account),

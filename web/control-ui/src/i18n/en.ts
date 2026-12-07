@@ -2440,9 +2440,6 @@ export const en: Readonly<Record<string, string>> = {
   "部署机器资源": "Server resources",
   "内存": "Memory",
   "磁盘": "Disk",
-  "部署这台机器的 CPU 使用率\n超过 75% 标黄，超过 90% 标红\n后端暂未提供，显示 --": "CPU usage of the server running Arbitern\nYellow above 75%, red above 90%\nNot provided by the backend yet, shown as --",
-  "部署这台机器的内存使用\n后端暂未提供，显示 --": "Memory usage of the server running Arbitern\nNot provided by the backend yet, shown as --",
-  "部署这台机器的磁盘使用\n满了以后行情与成交记录无法写入\n后端暂未提供，显示 --": "Disk usage of the server running Arbitern\nWhen full, market data and fills can no longer be written\nNot provided by the backend yet, shown as --",
 
   // workbench A2 (Detail / WatchList / Workbench)
   "A 买一 / B 卖一：低于出场线时平仓": "A bid / B ask: closes below the exit line",
@@ -2542,4 +2539,11 @@ export const en: Readonly<Record<string, string>> = {
   "总权益": "Total equity",
   "粘贴到下面并验证": "Paste it below and verify",
   "设置 IP 白名单": "Set the IP whitelist",
+
+  // workbench/Chrome.tsx host metrics
+  "部署这台机器的 CPU 使用率\n全部核心平均\n超过 75% 标黄，超过 90% 标红": "CPU usage of the host machine\nAverage over all cores\nAmber above 75%, red above 90%",
+  "部署这台机器的内存\n已用 {0} GB / 共 {1} GB（{2}%）": "Host machine memory\n{0} GB used of {1} GB ({2}%)",
+  "部署这台机器的内存使用": "Memory usage of the host machine",
+  "数据目录所在磁盘\n已用 {0} GB / 共 {1} GB\n满了以后行情与成交记录无法写入": "Disk holding the data directory\n{0} GB used of {1} GB\nWhen full, market data and fills can no longer be written",
+  "部署这台机器的磁盘使用\n满了以后行情与成交记录无法写入": "Disk usage of the host machine\nWhen full, market data and fills can no longer be written",
 };

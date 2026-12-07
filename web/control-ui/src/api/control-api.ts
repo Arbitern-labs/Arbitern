@@ -285,6 +285,22 @@ export async function getEgressIp(signal?: AbortSignal): Promise<string | null> 
   return egressIpCache;
 }
 
+/** 部署机器的资源占用：CPU 0–100、内存与数据目录磁盘的已用 / 总字节；读不到的项为 null。 */
+export interface HostMetrics {
+  cpu_percent: number | null;
+  memory: { used_bytes: number; total_bytes: number } | null;
+  disk: { used_bytes: number; total_bytes: number } | null;
+}
+
+export async function getHostMetrics(signal?: AbortSignal): Promise<HostMetrics> {
+  const response = await apiFetch(`${API_BASE}/host-metrics`, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) throw await responseError(response);
+  return (await response.json()) as HostMetrics;
+}
+
 export async function listAccountRoutes(signal?: AbortSignal): Promise<AccountRouteView[]> {
   const response = await apiFetch(`${API_BASE}/account-routes`, {
     headers: { Accept: "application/json" },
