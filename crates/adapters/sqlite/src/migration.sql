@@ -339,6 +339,16 @@ CREATE TABLE IF NOT EXISTS self_check_runs (
     payload_json TEXT NOT NULL
 );
 
+-- 部署机器资源采样（每分钟一条，最多保留 7 天）；读不到的项为 NULL。
+CREATE TABLE IF NOT EXISTS host_metrics (
+    at_ms       INTEGER PRIMARY KEY,
+    cpu_percent REAL,
+    mem_used    INTEGER,
+    mem_total   INTEGER,
+    disk_used   INTEGER,
+    disk_total  INTEGER
+);
+
 COMMIT;
 
 -- Mutable card projections never replace immutable exchange facts.

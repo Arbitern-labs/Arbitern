@@ -272,6 +272,25 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const body = await readBody(req), venue = String(body.venue ?? "");
     return send(res, 200, { items: [{ name: "统一账户", markets: ["spot", "futures"], equity: EQUITY[venue] ?? null }] });
   }
+  if (path === "/host-metrics/history") {
+    // 模拟历史：每分钟一点（7 天每 10 分钟），中间留一段停机缺口；CPU 白天高、夜里低，内存缓慢上涨，磁盘逐渐变满。
+    const range = new URL(req.url ?? "", "http://x").searchParams.get("range") ?? "24h";
+    const span = { "1h": 3_600_000, "24h": 86_400_000, "7d": 7 * 86_400_000 }[range] ?? 86_400_000;
+    const step = range === "7d" ? 600_000 : 60_000, gb = 1024 ** 3, now = Date.now();
+    const points = [];
+    for (let at = Math.floor((now - span) / step) * step + step; at <= now; at += step) {
+      const k = (at - (now - span)) / span;
+      if (k > 0.42 && k < 0.47) continue;
+      const h = at / 3_600_000;
+      points.push({
+        at_ms: at,
+        cpu_percent: Math.round(Math.max(2, 22 + 14 * Math.sin(h / 3.8) + 9 * Math.sin(at / 410_000) + (Math.sin(at / 97_000) > 0.97 ? 50 : 0)) * 10) / 10,
+        memory: { used_bytes: Math.round((5.6 + 1.2 * k + 0.25 * Math.sin(at / 900_000)) * gb), total_bytes: 16 * gb },
+        disk: { used_bytes: Math.round((66 + 5.4 * k) * gb), total_bytes: 200 * gb },
+      });
+    }
+    return send(res, 200, { range, step_ms: step, points });
+  }
   if (path === "/host-metrics") {
     // 模拟一台 4 核 16 GB、200 GB 磁盘的机器：CPU 在 8–40% 之间缓慢起伏，内存与磁盘基本不变。
     const s = Date.now() / 1000, gb = 1024 ** 3;

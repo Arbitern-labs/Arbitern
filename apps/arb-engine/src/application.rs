@@ -695,6 +695,7 @@ async fn start_control_services(
         episode_state: state.persistence.clone(),
         operator_logs: state.persistence.clone(),
         spread_history: state.spread_history.clone(),
+        host_metrics: state.persistence.clone(),
         access_tokens,
         event_stream,
         self_check: None,

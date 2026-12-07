@@ -5,6 +5,7 @@ mod access_token;
 mod card_commands;
 mod control;
 mod episode;
+mod host_metrics;
 mod ledger;
 mod operator_log;
 mod pair_catalog;
@@ -2390,6 +2391,44 @@ mod tests {
                 let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn host_samples_round_trip_and_prune_past_the_window() {
+        use arb_ports::host_metrics::{HostMetricsStatePort, HostSample, HostUsage};
+
+        let database = TestDatabase::new();
+        let adapter = database.adapter();
+        let sample = |at_ms| HostSample {
+            at_ms,
+            cpu_percent: Some(12.5),
+            memory: Some(HostUsage {
+                used_bytes: 6,
+                total_bytes: 16,
+            }),
+            disk: None,
+        };
+        adapter.save_host_sample(sample(1_000), 0).await.unwrap();
+        adapter.save_host_sample(sample(2_000), 0).await.unwrap();
+        assert_eq!(
+            adapter.host_samples(0).await.unwrap(),
+            vec![sample(1_000), sample(2_000)]
+        );
+        assert_eq!(
+            adapter.host_samples(1_500).await.unwrap(),
+            vec![sample(2_000)]
+        );
+        // 保留窗口之外的旧样本在下一次写入时删除
+        adapter
+            .save_host_sample(sample(3_000), 2_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            adapter.host_samples(0).await.unwrap(),
+            vec![sample(2_000), sample(3_000)]
+        );
+        let reopened = database.adapter();
+        assert_eq!(reopened.host_samples(0).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
