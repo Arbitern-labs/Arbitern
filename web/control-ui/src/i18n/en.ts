@@ -2526,4 +2526,20 @@ export const en: Readonly<Record<string, string>> = {
   "视图切换": "Switch view",
   "记录": "Records",
   "选择一个价差": "Select a spread",
+
+  // workbench/SettingsPage.tsx (A2)
+  "{0} 个账户 · USDT 计": "{0} accounts · in USDT",
+  "{0} 条持仓腿": "{0} position legs",
+  "{0} 条持仓腿 · {1} 组价差有持仓": "{0} position legs · {1} spreads with a position",
+  "{0} 正常": "{0} healthy",
+  "{0} 组价差有持仓": "{0} spreads with a position",
+  "先用只读接口验证，通过后才保存": "Checked with read-only calls first; saved only if it passes",
+  "全部交易所已添加": "All exchanges added",
+  "只开交易权限，不开提现权限": "Enable trading only, never withdrawals",
+  "只能看行情，不能下单": "Market data only, no orders",
+  "在 {0} 开通统一账户并创建 API 密钥": "Open a unified account on {0} and create an API key",
+  "填这台服务器的出口 IP": "Use this server's egress IP",
+  "总权益": "Total equity",
+  "粘贴到下面并验证": "Paste it below and verify",
+  "设置 IP 白名单": "Set the IP whitelist",
 };

@@ -277,9 +277,19 @@
 .wb-editor-form[data-tab=exec]:not(:has(.futures-ratio-inputs--card)) :is(.strategy-basics-grid,.strategy-options-grid,.spread-threshold-inputs,.strategy-amount-grid,.strategy-form-row--leverage,.strategy-card-options,.strategy-form-note){display:none}
 .wb-editor-form[data-tab=adjust]:not(:has(.futures-ratio-inputs--card)) :is(.strategy-basics-grid,.strategy-options-grid,.spread-threshold-inputs,.strategy-amount-grid,.strategy-form-row--leverage,.strategy-execution-controls,.slippage-advanced-control,.strategy-form-note){display:none}
 
-/* 设置页（原型类名，样式在 proto.css）：三栏网格占工作台主区域；窄屏改为单列 */
-.wb .wbp.spage{display:grid;grid-template-columns:200px minmax(0,1fr) 320px;min-width:0;min-height:0;background:var(--bg)}
-@media (max-width:860px){.wb .wbp.spage{display:flex;flex-direction:column;overflow:auto}}
+/* 设置页（方案 A2，样式在 proto.css 的 a2s-*）：左侧标签卡片 + 内容区，与工作台三栏同样的边距与圆角；窄屏改为单列 */
+.wb .wbp.spage{display:grid;grid-template-columns:220px minmax(0,1fr);gap:var(--gap);padding:0 var(--gap);min-width:0;min-height:0;background:var(--bg);
+  --s-card:#1c1c1f;--s-head:#232326;--s-line:rgba(255,255,255,.09);--s-div:rgba(255,255,255,.06);--s-ctl:#2b2b2f}
+.wb .wbp.spage>.snav{border:1px solid var(--line);border-radius:var(--radius);overflow:auto}
+.wb .wbp.spage>.sbody{min-width:0;min-height:0;overflow:auto;background:transparent}
+.wb .wbp.spage .stab{display:flex;align-items:center;width:100%}
+.wb .wbp.spage .stab .t{flex:1;text-align:left;white-space:nowrap}
+.wb .wbp.spage .a2s-card{font:inherit;text-align:left;cursor:pointer}
+.wb .wbp.spage .a2s-hero .a2s-st{flex:none}
+.wb .wbp.spage .scontent:not(.a2s-wrap){padding:18px 22px}
+@media (min-width:861px) and (max-width:1365px){.wb .wbp.spage{grid-template-columns:196px minmax(0,1fr)}.wb .wbp.spage .a2s-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:1100px){.wb .wbp.spage .a2s-cols{grid-template-columns:minmax(0,1fr)}.wb .wbp.spage .a2s-side{position:static}}
+@media (max-width:860px){.wb .wbp.spage{display:flex;flex-direction:column;overflow:auto;padding:0 8px 8px}.wb .wbp.spage>.sbody{overflow:visible}.wb .wbp.spage .a2s-steps{grid-template-columns:minmax(0,1fr)}.wb .wbp.spage .a2s-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 /* 只看行情的卡片：虚线边框，与原型 .card.watch 一致 */
 .wb .st-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}
 /* 策略窗口图表上方的回看范围与聚合周期（与详情同一组按钮） */
@@ -304,7 +314,6 @@
 .wbp .brand{color:var(--text)}
 
 /* ---------- 设置 → 系统分组：两栏（不显示右侧账户状态） ---------- */
-.wb .wbp.spage[data-tab^="s:"]{grid-template-columns:200px minmax(0,1fr)}
 .wbp .sys .inp.txt input{text-align:left;font-family:inherit}
 .wbp .sys .sitem .sc>.inp.txt{flex:1;width:auto}
 .wbp .sys .sitem .sc .inp.txt{grid-template-columns:minmax(0,1fr)}

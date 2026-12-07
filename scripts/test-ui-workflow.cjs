@@ -1599,7 +1599,7 @@ async function assertWorkbenchAccount(page, state) {
       assert.deepEqual(account.enabled_markets, []);
       assert.deepEqual(account.available_markets, []);
       assert.equal(account.runtime, undefined);
-      await assertVisible(main.getByText(/已保存 · 验证失败.*API key 无效/), "saved account diagnostic");
+      await assertVisible(main.locator(".a2s-form .pnote").getByText(/已保存 · 验证失败.*API key 无效/), "saved account diagnostic");
       return account;
     };
     const failed = await add("删除验证失败账户");

@@ -1,7 +1,9 @@
-//! 设置页（方案 I 原型）：只管交易所。三栏：左侧竖排标签（全部交易所、已添加账户、未添加交易所，另有系统设置）；
-//! 中间是我们自己的可改设置（账户名称、按钱包分组的产品是否允许交易（组头显示该钱包权益）、币名映射、移除账户；未添加的交易所为添加表单），修改后底部撤销 / 保存；
-//! 右侧是从交易所读到的账户状态，只读（连接、资金、持仓、交易所侧设置）。账户列表每 5 秒刷新，权益合计与按钱包拆分来自共用的 equityStore（每 15 秒一轮）；中间的产品按钱包分组并显示各钱包权益。
-//! 系统分组（全局风控、两步验证、浏览器通知、访问令牌等）由 SystemSettings 渲染，只有两栏，不显示右侧账户状态。
+//! 设置页（方案 A2）：只管交易所。左侧竖排标签（全部交易所、已添加账户、未添加交易所，另有系统设置），右侧是内容：
+//! 总览是指标卡（总权益、账户、连接、持仓）与交易所卡片（已添加 / 未添加），底部是危险操作；
+//! 单个交易所是头部（图标、名称、连接状态、权益）加两栏：左边是我们自己的可改设置（账户名称、按钱包分组的产品是否允许交易、
+//! 币名映射、移除账户；未添加的交易所为添加表单），修改后底部撤销 / 保存；右边是从交易所读到的账户状态卡片，只读。
+//! 账户列表每 5 秒刷新，权益合计与按钱包拆分来自共用的 equityStore（每 15 秒一轮）。
+//! 系统分组（全局风控、两步验证、浏览器通知、访问令牌等）由 SystemSettings 渲染，没有右侧状态。
 //! 不负责单个价差的交易参数（在策略窗口里）。
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -22,19 +24,21 @@ import { accountWalletEquity, useAccountEquity } from "./equityStore";
 import { SGrp, SItem, Tgl } from "./settingsKit";
 import type { SettingsTarget } from "./BalanceMenu";
 import { SYSTEM_PAGES, SystemSettings, type SystemPage } from "./SystemSettings";
+import { VenueBadge } from "./VenueBadge";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
 
 type Tab = { kind: "overview" } | { kind: "account"; id: string } | { kind: "add"; venue: Venue } | { kind: "system"; page: SystemPage };
 const tabKey = (t: Tab) => (t.kind === "account" ? `a:${t.id}` : t.kind === "add" ? `v:${t.venue}` : t.kind === "system" ? `s:${t.page}` : t.kind);
 
+/** 右栏的状态卡：标题条 + 内容。 */
 const SSec = ({ title, side, children }: { title: string; side?: ReactNode; children: ReactNode }) => (
-  <section className="ssec"><div className="ssh"><span>{title}</span>{side}</div>{children}</section>
+  <section className="a2s-box"><h4><span>{title}</span>{side}</h4>{children}</section>
 );
-const Kv = ({ k, v, cls = "" }: { k: string; v: ReactNode; cls?: string }) => <><span className="k">{k}</span><span className={`v ${cls}`}>{v}</span></>;
-const SHead = ({ name, cls, text }: { name: string; cls: string; text: string }) => (
-  <div className="sshead"><b>{name}</b><span className={`pill ${cls}`} style={{ margin: 0 }}>{text}</span></div>
-);
+const Kv = ({ k, v, cls = "" }: { k: string; v: ReactNode; cls?: string }) => <div className="a2s-kv"><span>{k}</span><b className={cls}>{v}</b></div>;
+/** 连接状态小标：绿点 + 延迟或「已同步」；红点 + 原因；未添加为灰点。 */
+const Status = ({ cls, text }: { cls: "ok" | "err" | "off"; text: string }) => <span className={`a2s-st ${cls === "ok" ? "" : cls}`}><i />{text}</span>;
+const GRID_ICON = <span className="a2-sico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1.5" /><rect x="9" y="2" width="5" height="5" rx="1.5" /><rect x="2" y="9" width="5" height="5" rx="1.5" /><rect x="9" y="9" width="5" height="5" rx="1.5" /></svg></span>;
 const timeText = (iso?: string) => (iso ? `${new Date(iso).toLocaleTimeString("zh-CN", { hour12: false, timeZone: "UTC" })} UTC` : "—");
 
 function useAccounts() {
@@ -113,51 +117,77 @@ export function SettingsPage({ theme, snapshot, latency, records, views, target 
   const legCount = (a: AccountView) => legsOf(a, records, views).length;
   const totalEquity = Object.values(equity).filter((v): v is number => v != null).reduce((s, v) => s + v, 0);
   const totalLegs = (accounts ?? []).reduce((n, a) => n + legCount(a), 0);
-  const tabBtn = (t: Tab, text: string, badge?: { text: string; cls?: string }) => (
+  const tabBtn = (t: Tab, text: string, badge?: { text: string; cls?: string }, icon?: ReactNode) => (
     <button key={tabKey(t)} type="button" role="tab" aria-selected={tabKey(t) === tabKey(tab)} className={`stab ${tabKey(t) === tabKey(tab) ? "on" : ""}`} onClick={() => setTab(t)}>
-      {text}{badge ? <span className={`n ${badge.cls ?? ""}`}>{badge.text}</span> : null}</button>
+      {icon}<span className="t">{text}</span>{badge ? <span className={`n ${badge.cls ?? ""}`}>{badge.text}</span> : null}</button>
   );
+  const status = (a: AccountView): { cls: "ok" | "err"; text: string } => {
+    if (ok(a)) { const ms = lat(a.venue); return { cls: "ok", text: ms == null ? t("已同步") : `${ms}ms` }; }
+    return { cls: "err", text: a.verification_status === "unverified" ? t("未验证") : accountSyncDegradedMessage(a) ? t("同步异常") : t("连接中断") };
+  };
+  const withPosition = records.filter((r) => views.get(r.hedging.id)?.hasPosition).length;
+  const venueSide = tab.kind === "account" && account
+    ? <AccountSide account={account} latency={lat(account.venue)} equity={equity[account.id] ?? null} legs={legsOf(account, records, views)} />
+    : tab.kind === "add" ? <aside className="a2s-side" aria-label={t("账户状态")}>
+      <SSec title={t("连接")}><Kv k={t("私有账户流")} v={t("未连接")} /><Kv k={t("延迟")} v={t("未添加")} /></SSec>
+      <SSec title={t("添加并验证后读取")}><ul className="a2s-list">{[t("权益"), t("持仓、余额与挂单"), t("可交易的产品"), t("账户类型与提现权限")].map((x) => <li key={x}>{x}</li>)}</ul></SSec>
+    </aside> : null;
 
   return (
-    <main className="wbp spage" data-theme={theme} data-tab={tabKey(tab)}>
+    <main className="wbp spage a2sp" data-theme={theme} data-tab={tabKey(tab)}>
       <nav className="snav" role="tablist" aria-label={t("交易所")}>
-        {tabBtn({ kind: "overview" }, t("全部交易所"), { text: String(accounts?.length ?? 0) })}
+        {tabBtn({ kind: "overview" }, t("全部交易所"), { text: String(accounts?.length ?? 0) }, GRID_ICON)}
         <h5>{t("已添加")}</h5>
         {(accounts ?? []).map((a) => {
-          const ms = lat(a.venue);
-          return tabBtn({ kind: "account", id: a.id }, label(a), ok(a) ? { text: ms == null ? t("已同步") : `${ms}ms`, cls: "ok" } : { text: a.verification_status === "unverified" ? t("未验证") : accountSyncDegradedMessage(a) ? t("异常") : t("断开"), cls: "err" });
+          const st = status(a);
+          return tabBtn({ kind: "account", id: a.id }, label(a), st, <VenueBadge venue={a.venue} size="sm" />);
         })}
         {missing.length ? <h5>{t("未添加")}</h5> : null}
-        {missing.map((v) => tabBtn({ kind: "add", venue: v }, VENUE_LABELS[v]))}
+        {missing.map((v) => tabBtn({ kind: "add", venue: v }, VENUE_LABELS[v], { text: t("添加"), cls: "add" }, <VenueBadge venue={v} size="sm" />))}
         <h5>{t("系统")}</h5>
         {SYSTEM_PAGES.map(([page, text]) => tabBtn({ kind: "system", page }, text))}
       </nav>
 
-      <div className="sbody"><div className="scontent">
+      <div className="sbody a2s-body"><div className={`scontent ${tab.kind === "system" ? "" : "a2s-wrap"} ${tab.kind === "account" || tab.kind === "add" ? "venue" : ""}`}>
         {tab.kind === "overview" ? <>
-          <div className="shead"><div><h2>{t("交易所")}</h2><p>{t("管理交易所账户与账户级设置。每个价差的入场、出场、规模和杠杆在价差详情的规则里设置，不在这里。")}</p></div>
-            {missing.length ? <button type="button" className="btn primary sm" onClick={() => setTab({ kind: "add", venue: missing[0] })}>{t("+ 添加账户")}</button> : null}</div>
-          {error ? <div className="pnote warn">{error}</div> : null}
-          <SGrp>
-            <table className="g"><thead><tr><th>{t("交易所")}</th><th>{t("账户")}</th><th>{t("账户类型")}</th><th>{t("允许交易的产品")}</th><th className="r">{t("权益 USDT")}</th><th className="r">{t("持仓腿")}</th><th>{t("状态")}</th></tr></thead>
-              <tbody>
-                {(accounts ?? []).map((a) => (
-                  <tr key={a.id} className="clk" onClick={() => setTab({ kind: "account", id: a.id })}>
-                    <td>{VENUE_LABELS[a.venue]}</td><td>{a.alias}</td><td>{ACCOUNT_PROFILE_LABELS[a.wallet_profile]}</td>
-                    <td>{a.enabled_markets.map((m) => marketLabel(a.venue, m)).join(" / ") || "—"}</td>
-                    <td className="r num">{equity[a.id] == null ? "—" : moneyText(equity[a.id], 2)}</td>
-                    <td className="r num">{legCount(a) || "—"}</td>
-                    <td className={ok(a) ? "up" : "down"}>{ok(a) ? t("已同步{0}", [lat(a.venue) == null ? "" : ` ${lat(a.venue)}ms`]) : accountRuntimeLabel(a)}</td>
-                  </tr>))}
-                {missing.map((v) => (
-                  <tr key={v} className="clk" onClick={() => setTab({ kind: "add", venue: v })}>
-                    <td>{VENUE_LABELS[v]}</td><td colSpan={5}><span className="warn">{t("未添加账户，只能看行情，不能下单")}</span></td>
-                    <td><button type="button" className="btn sm">{t("添加")}</button></td></tr>))}
-              </tbody></table>
-          </SGrp>
-          <SGrp title={t("危险操作")} danger><TradingReset layout="item" /></SGrp>
+          <header className="shead a2s-head"><div><h2>{t("交易所")}</h2><p>{t("管理交易所账户与账户级设置。每个价差的入场、出场、规模和杠杆在价差详情的规则里设置，不在这里。")}</p></div>
+            {missing.length ? <button type="button" className="btn primary" onClick={() => setTab({ kind: "add", venue: missing[0] })}>{t("+ 添加账户")}</button> : null}</header>
+          {error ? <div className="pnote warn" style={{ marginBottom: 16 }}>{error}</div> : null}
+          <section className="a2s-stats">
+            <div className="a2s-stat"><small>{t("总权益")}</small><b className="num">{moneyText(totalEquity, 2)}</b><span>{t("{0} 个账户 · USDT 计", [accounts?.length ?? 0])}</span></div>
+            <div className="a2s-stat"><small>{t("连接")}</small><b className="num">{(accounts?.length ?? 0) - down.length}<span> / {t("{0} 正常", [accounts?.length ?? 0])}</span></b>
+              {down.length ? <span className="a2s-warn">{down.map((a) => `${label(a)} ${status(a).text}`).join("、")}</span> : <span>{t("全部已同步")}</span>}</div>
+            <div className="a2s-stat"><small>{t("持仓腿")}</small><b className="num">{totalLegs}</b><span>{t("{0} 组价差有持仓", [withPosition])}</span></div>
+            <div className="a2s-stat"><small>{t("未添加")}</small><b className="num">{missing.length}</b><span>{missing.length ? t("只能看行情，不能下单") : t("全部交易所已添加")}</span></div>
+          </section>
+          <h3 className="a2s-sec">{t("已添加")} <span className="num">{accounts?.length ?? 0}</span><small>{t("{0} 条持仓腿 · {1} 组价差有持仓", [totalLegs, withPosition])}</small></h3>
+          <div className="a2s-grid">
+            {(accounts ?? []).map((a) => {
+              const st = status(a), legs = legCount(a);
+              return (
+                <button key={a.id} type="button" className={`a2s-card ${st.cls === "err" ? "down" : ""}`} onClick={() => setTab({ kind: "account", id: a.id })}>
+                  <span className="a2s-ctop"><VenueBadge venue={a.venue} size="lg" /><span className="a2s-cname"><b>{label(a)}</b><small>{a.alias} · {ACCOUNT_PROFILE_LABELS[a.wallet_profile]}</small></span><Status {...st} /></span>
+                  <span className="a2s-ceq"><small>{t("权益")}</small><b className="num">{equity[a.id] == null ? "—" : moneyText(equity[a.id], 2)}</b></span>
+                  <span className="a2s-cfoot"><span className="a2s-tags">{a.enabled_markets.length ? a.enabled_markets.map((m) => <span key={m}>{marketLabel(a.venue, m)}</span>) : <span>{t("只看行情")}</span>}</span>
+                    <span className={legs ? "" : "mute"}>{legs ? t("{0} 条持仓腿", [legs]) : t("无持仓")}</span></span>
+                </button>
+              );
+            })}
+          </div>
+          {missing.length ? <>
+            <h3 className="a2s-sec">{t("未添加")} <span className="num">{missing.length}</span></h3>
+            <div className="a2s-grid">{missing.map((v) => (
+              <button key={v} type="button" className="a2s-card add" onClick={() => setTab({ kind: "add", venue: v })}>
+                <span className="a2s-ctop"><VenueBadge venue={v} size="lg" /><span className="a2s-cname"><b>{VENUE_LABELS[v]}</b>
+                  <small>{routes.filter((r) => r.venue === v).map((r) => marketLabel(v, r.market_type)).join(" / ")}</small></span></span>
+                <span className="a2s-addtxt">{t("未添加账户，只能看行情，不能下单")}</span>
+                <span className="btn sm a2s-cta">{t("添加")} {VENUE_LABELS[v]}</span>
+              </button>))}</div>
+          </> : null}
+          <div className="a2s-form"><SGrp title={t("危险操作")} danger><TradingReset layout="item" /></SGrp></div>
         </> : tab.kind === "account" ? (account
           ? <AccountPanel key={account.id} account={account} profile={routes.find((r) => r.venue === account.venue)?.credential_profile} title={label(account)} count={count} legs={legCount(account)} onDirty={setDirty}
+            status={status(account)} equity={equity[account.id] ?? null} side={venueSide}
             onChanged={(next) => {
               setAccounts((list) => list?.map((a) => (a.id === account.id ? next : a)) ?? null);
               if (next.id !== account.id) {
@@ -166,33 +196,18 @@ export function SettingsPage({ theme, snapshot, latency, records, views, target 
             }}
             onDeleted={() => { setDirty(false); setAccounts((list) => list?.filter((a) => a.id !== account.id) ?? null); setTabState({ kind: "overview" }); }} />
           : <div className="pnote">{t("账户已不存在")}</div>)
-        : tab.kind === "add" ? <AddAccount key={tab.venue} venue={tab.venue} routes={routes.filter((r) => r.venue === tab.venue)} count={count} onDirty={setDirty}
+        : tab.kind === "add" ? <AddAccount key={tab.venue} venue={tab.venue} routes={routes.filter((r) => r.venue === tab.venue)} count={count} onDirty={setDirty} side={venueSide}
             onCreated={(a) => { setDirty(false); setAccounts((list) => [...(list ?? []), a]); setTabState({ kind: "account", id: a.id }); reload(); }} />
         : <SystemSettings key={tab.page} page={tab.page} theme={theme} snapshot={snapshot} />}
       </div></div>
-
-      {tab.kind === "system" ? null : <aside className="sside" aria-label={t("账户状态")}>
-        {tab.kind === "account" && account ? <AccountSide account={account} title={label(account)} latency={lat(account.venue)} equity={equity[account.id] ?? null} legs={legsOf(account, records, views)} />
-          : tab.kind === "add" ? <>
-            <SHead name={VENUE_LABELS[tab.venue]} cls="warn" text={t("未添加账户")} />
-            <SSec title={t("连接")}><div className="skv"><Kv k={t("私有账户流")} v={t("未连接")} /><Kv k={t("延迟")} v={t("未添加")} /></div></SSec>
-            <SSec title={t("添加并验证后读取")}><div className="slist"><span>{t("权益")}</span><span>{t("持仓、余额与挂单")}</span><span>{t("可交易的产品")}</span><span>{t("账户类型与提现权限")}</span></div></SSec>
-          </> : <>
-            <SHead name={t("全部交易所")} cls={down.length ? "err" : "ok"} text={down.length ? t("{0} 个连接中断", [down.length]) : t("全部已同步")} />
-            <SSec title={t("资金合计")}><div className="sbig">{moneyText(totalEquity, 2)}<small> USDT</small></div></SSec>
-            <SSec title={t("账户")}><div className="skv">
-              <Kv k={t("已添加")} v={t("{0} 个", [accounts?.length ?? 0])} /><Kv k={t("未添加")} v={t("{0} 个", [missing.length])} />
-              <Kv k={t("连接中断")} v={down.length ? down.map((a) => label(a)).join("、") : t("无")} cls={down.length ? "down" : ""} /></div></SSec>
-            <SSec title={t("持仓")}><div className="skv"><Kv k={t("持仓腿")} v={t("{0} 条", [totalLegs])} /><Kv k={t("有持仓的价差")} v={t("{0} 组", [records.filter((r) => views.get(r.hedging.id)?.hasPosition).length])} /></div></SSec>
-          </>}
-      </aside>}
     </main>
   );
 }
 
 /* ---------- 已添加的交易所：账户、产品、币名映射、移除账户；修改后底部撤销 / 保存 ---------- */
-function AccountPanel({ account, profile, title, count, legs, onDirty, onChanged, onDeleted }: {
+function AccountPanel({ account, profile, title, count, legs, status, equity, side, onDirty, onChanged, onDeleted }: {
   account: AccountView; profile: CredentialProfile; title: string; count: (venue: Venue, market: string) => number; legs: number;
+  status: { cls: "ok" | "err"; text: string }; equity: number | null; side: ReactNode;
   onDirty: (v: boolean) => void; onChanged: (a: AccountView) => void; onDeleted: () => void;
 }) {
   const [rekey, setRekey] = useState(false);
@@ -222,7 +237,9 @@ function AccountPanel({ account, profile, title, count, legs, onDirty, onChanged
   const rest = products.filter((m) => !grouped.has(m));
   const productGroups = [...walletGroups, ...(rest.length || !walletGroups.length ? [{ name: t("产品"), equity: undefined, markets: rest }] : [])];
   return <>
-    <div className="shead"><div><h2>{title}</h2><p>{account.alias} · {ACCOUNT_PROFILE_LABELS[account.wallet_profile]}</p></div></div>
+    <header className="shead a2s-hero"><VenueBadge venue={account.venue} size="xl" /><div className="a2s-htxt"><h2>{title}</h2><p>{account.alias} · {ACCOUNT_PROFILE_LABELS[account.wallet_profile]}</p></div><Status {...status} />
+      <div className="a2s-heq"><small>{t("权益")}</small><b className="num">{equity == null ? "—" : moneyText(equity, 2)}</b><span>USDT</span></div></header>
+    <div className="a2s-cols"><div className="a2s-form">
     {account.verification_status !== "verified" || account.discovery_error || accountSyncDegradedMessage(account) ? <div className="pnote warn" style={{ marginBottom: 14 }}>{accountRuntimeLabel(account)}</div> : null}
     <SGrp title={t("账户")}>
       <SItem label={t("账户名称")} desc={t("在价差的两腿上显示")}><div className="inp"><input value={alias} maxLength={64} autoComplete="off" spellCheck={false} onChange={(e) => setAlias(e.target.value)} /><span className="u" /></div></SItem>
@@ -269,6 +286,7 @@ function AccountPanel({ account, profile, title, count, legs, onDirty, onChanged
       <button type="button" className="btn ghost sm" disabled={!dirty || busy} onClick={revert}>{t("撤销")}</button>
       <button type="button" className="btn primary sm" disabled={!dirty || busy} onClick={() => void save()}>{busy ? t("正在保存…") : t("保存")}</button>
     </div>
+    </div>{side}</div>
   </>;
 }
 
@@ -364,8 +382,8 @@ function CredentialFields({ profile, form, setForm }: { profile: CredentialProfi
 }
 
 /* ---------- 未添加的交易所：添加账户表单，“验证并保存” ---------- */
-function AddAccount({ venue, routes, count, onDirty, onCreated }: {
-  venue: Venue; routes: AccountRouteView[]; count: (venue: Venue, market: string) => number;
+function AddAccount({ venue, routes, count, side, onDirty, onCreated }: {
+  venue: Venue; routes: AccountRouteView[]; count: (venue: Venue, market: string) => number; side: ReactNode;
   onDirty: (v: boolean) => void; onCreated: (a: AccountView) => void;
 }) {
   const profile = routes[0]?.credential_profile;
@@ -386,7 +404,13 @@ function AddAccount({ venue, routes, count, onDirty, onCreated }: {
     finally { setBusy(false); }
   };
   return <>
-    <div className="shead"><div><h2>{t("添加")} {VENUE_LABELS[venue]}  {t("账户")}</h2><p>{t("还没有添加账户：可以看这个交易所的行情，但不能在这里下单。")}</p></div></div>
+    <header className="shead a2s-hero"><VenueBadge venue={venue} size="xl" /><div className="a2s-htxt"><h2>{t("添加")} {VENUE_LABELS[venue]}  {t("账户")}</h2><p>{t("还没有添加账户：可以看这个交易所的行情，但不能在这里下单。")}</p></div><Status cls="off" text={t("未添加")} /></header>
+    <ol className="a2s-steps">
+      <li><b>{t("在 {0} 开通统一账户并创建 API 密钥", [VENUE_LABELS[venue]])}</b><span>{t("只开交易权限，不开提现权限")}</span></li>
+      <li><b>{t("设置 IP 白名单")}</b><span>{t("填这台服务器的出口 IP")}</span></li>
+      <li><b>{t("粘贴到下面并验证")}</b><span>{t("先用只读接口验证，通过后才保存")}</span></li>
+    </ol>
+    <div className="a2s-cols"><div className="a2s-form">
     <SGrp title={t("账户")}>
       <SItem label={t("账户名称")} desc={t("在价差的两腿上显示，用来区分同一交易所的多个账户")}>
         <div className="inp"><input value={form.alias} placeholder={t("例如 主账户")} autoComplete="off" spellCheck={false} onChange={(e) => { const v = e.target.value; setForm((f) => ({ ...f, alias: v })); }} /><span className="u" /></div></SItem>
@@ -401,12 +425,13 @@ function AddAccount({ venue, routes, count, onDirty, onCreated }: {
       <button type="button" className="btn ghost sm" disabled={!dirty || busy} onClick={() => { setForm(EMPTY_FORM); setError(null); }}>{t("撤销")}</button>
       <button type="button" className="btn primary sm" disabled={incomplete || busy} onClick={() => void save()}>{busy ? t("正在验证…") : t("验证并保存")}</button>
     </div>
+    </div>{side}</div>
   </>;
 }
 
 /* ---------- 右栏：从交易所读到的账户状态，只读 ---------- */
-function AccountSide({ account, title, latency, equity, legs }: {
-  account: AccountView; title: string; latency: number | null; equity: number | null; legs: Leg[];
+function AccountSide({ account, latency, equity, legs }: {
+  account: AccountView; latency: number | null; equity: number | null; legs: Leg[];
 }) {
   const [state, setState] = useState<AccountStateView | null>(null);
   const visible = usePageVisible();
@@ -421,26 +446,29 @@ function AccountSide({ account, title, latency, equity, legs }: {
   const running = accountConnectionIndicator(account) === "running";
   const positions = (state?.positions ?? []).filter((p) => Number(p.quantity) !== 0);
   const wallets = accountWalletEquity(account.id);
-  return <>
-    <SHead name={title} cls={running ? "ok" : "err"} text={running ? t("已同步") : account.verification_status === "unverified" ? t("未验证") : accountSyncDegradedMessage(account) ? t("同步异常") : t("连接中断")} />
-    <SSec title={t("连接")}><div className="skv">
-      <Kv k={t("私有账户流")} v={running ? t("正常") : accountSyncDegradedMessage(account) ? t("同步异常") : accountRuntimeLabel(account)} cls={running ? "up" : "down"} />
-      <Kv k={t("延迟")} v={latency == null ? "—" : `${latency} ms`} />
-      <Kv k={t("最后同步")} v={timeText(account.runtime?.last_snapshot_at)} cls={accountSyncDegradedMessage(account) ? "down" : undefined} />
-    </div></SSec>
-    <SSec title={t("资金")} side={<small>{t("账户快照")}</small>}><div className="sbig">{equity == null ? "—" : moneyText(equity, 2)}<small> USDT</small></div>
-      {wallets.length > 1 && <div className="skv">{wallets.map((w) => <Kv key={w.name} k={t(w.name)} v={w.equity == null ? "—" : `${moneyText(w.equity, 2)} USDT`} />)}</div>}</SSec>
-    <SSec title={t("持仓")} side={<small>{legs.length || positions.length}  {t("条腿")}</small>}>
-      {legs.length ? <div className="slist">{legs.map((l, i) => <span key={i} className="sl2"><span>{l.name}</span><span className={`legtag ${l.marker.toLowerCase()}`}>{l.marker}</span><span>{l.side}</span><span className="num">{qtyText(l.qty)} {l.base}</span></span>)}</div>
-        : positions.length ? <div className="slist">{positions.map((p) => (
-          <span key={`${p.key.market_type}-${p.key.instrument}-${p.key.side}`} className="sl2"><span>{p.key.instrument}</span><span /><span>{p.key.side === "short" || Number(p.quantity) < 0 ? t("空") : t("多")}</span>
-            <span className="num">{qtyText(Math.abs(Number(p.quantity)))}</span></span>))}</div>
-        : <div className="slist"><span>{t("无持仓")}</span></div>}
-    </SSec>
-    <SSec title={t("交易所侧设置")}><div className="skv">
-      <Kv k={t("账户类型")} v={ACCOUNT_PROFILE_LABELS[account.wallet_profile]} />
-      <Kv k={t("API 权限")} v={account.funds_permission_enabled ? t("含提现（建议关闭）") : t("交易（不含提现）")} cls={account.funds_permission_enabled ? "warn" : ""} />
-      <Kv k={t("可交易产品")} v={account.enabled_markets.map((m) => marketLabel(account.venue, m)).join(" / ") || "—"} />
-    </div></SSec>
-  </>;
+  return (
+    <aside className="a2s-side" aria-label={t("账户状态")}>
+      <SSec title={t("连接")}>
+        <Kv k={t("私有账户流")} v={running ? t("正常") : accountSyncDegradedMessage(account) ? t("同步异常") : accountRuntimeLabel(account)} cls={running ? "up" : "down"} />
+        <Kv k={t("延迟")} v={latency == null ? "—" : `${latency} ms`} />
+        <Kv k={t("最后同步")} v={timeText(account.runtime?.last_snapshot_at)} cls={accountSyncDegradedMessage(account) ? "down" : undefined} />
+      </SSec>
+      <SSec title={t("资金")} side={<small>{t("账户快照")}</small>}>
+        <div className="a2s-big num">{equity == null ? "—" : moneyText(equity, 2)}<small> USDT</small></div>
+        {wallets.length > 1 && wallets.map((w) => <Kv key={w.name} k={t(w.name)} v={w.equity == null ? "—" : `${moneyText(w.equity, 2)} USDT`} />)}
+      </SSec>
+      <SSec title={t("持仓")} side={<small>{legs.length || positions.length}  {t("条腿")}</small>}>
+        {legs.length ? legs.map((l, i) => <div key={i} className="a2s-leg"><span>{l.name}</span><span className={`legtag ${l.marker.toLowerCase()}`}>{l.marker}</span><span>{l.side}</span><b className="num">{qtyText(l.qty)} {l.base}</b></div>)
+          : positions.length ? positions.map((p) => (
+            <div key={`${p.key.market_type}-${p.key.instrument}-${p.key.side}`} className="a2s-leg"><span>{p.key.instrument}</span><span /><span>{p.key.side === "short" || Number(p.quantity) < 0 ? t("空") : t("多")}</span>
+              <b className="num">{qtyText(Math.abs(Number(p.quantity)))}</b></div>))
+          : <p className="a2s-empty">{t("无持仓")}</p>}
+      </SSec>
+      <SSec title={t("交易所侧设置")}>
+        <Kv k={t("账户类型")} v={ACCOUNT_PROFILE_LABELS[account.wallet_profile]} />
+        <Kv k={t("API 权限")} v={account.funds_permission_enabled ? t("含提现（建议关闭）") : t("交易（不含提现）")} cls={account.funds_permission_enabled ? "warn" : ""} />
+        <Kv k={t("可交易产品")} v={account.enabled_markets.map((m) => marketLabel(account.venue, m)).join(" / ") || "—"} />
+      </SSec>
+    </aside>
+  );
 }
