@@ -2,6 +2,31 @@
   "$comment": "面向用户的更新日志，最新版本在最前。每个版本 1–4 条；level 为 major、feature 或 fix；zh 与 en 都必填。",
   "versions": [
     {
+      "version": "1.4.0",
+      "changes": [
+        {
+          "level": "major",
+          "zh": "全新控制台界面：套利工作台改为自选、详情、策略规则三栏，设置页重新设计，右下角显示部署机器的 CPU、内存与磁盘",
+          "en": "Redesigned console: a three-column workbench (watchlist, detail, strategy rule), a new settings page, and host CPU, memory and disk in the status bar"
+        },
+        {
+          "level": "feature",
+          "zh": "交易所返回异常数据时停止开仓并提示，不再按默认值继续交易",
+          "en": "Opening stops with a warning when an exchange returns invalid data, instead of trading on default values"
+        },
+        {
+          "level": "feature",
+          "zh": "新增交易所自检，定时检查各交易所的公开行情与资金费接口",
+          "en": "Added an exchange self-check that regularly tests each exchange's public market-data and funding endpoints"
+        },
+        {
+          "level": "fix",
+          "zh": "修正 Gate 股票合约时间戳、Gate CrossEx 与 Aster 实时资金费等数据问题",
+          "en": "Fixed Gate stock futures timestamps and realtime funding for Gate CrossEx and Aster, among other data issues"
+        }
+      ]
+    },
+    {
       "version": "1.3.0",
       "changes": [
         {
