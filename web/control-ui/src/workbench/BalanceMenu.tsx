@@ -52,7 +52,9 @@ export function BalanceMenu({ accounts, onManage }: { accounts: AccountView[]; o
   };
   const known = connected.map(venueEquity).filter((x): x is number => x != null);
   const total = known.length ? known.reduce((s, x) => s + x, 0) : null;
-  const shown = connected.slice(0, 3);
+  // 按钮上的图标：有已连接的交易所就显示它们；一个都没有时显示支持接入的交易所（灰色），提示可以去连接。
+  const iconVenues = connected.length ? connected : supported;
+  const shown = iconVenues.slice(0, 3);
 
   // 面板贴按钮右下方，水平方向夹在视口内；高度不超过视口底部。
   const place = () => {
@@ -100,9 +102,9 @@ export function BalanceMenu({ accounts, onManage }: { accounts: AccountView[]; o
   return <>
     <button ref={btnRef} type="button" className="a2-balbtn" aria-haspopup="dialog" aria-expanded={open}
       aria-label={t("总余额 {0}，已连接 {1} 个交易所，查看账户", [usd(total), connected.length])} onClick={() => setOpen((o) => !o)}>
-      <span className="a2-vstack" aria-hidden="true">
+      <span className={`a2-vstack ${connected.length ? "" : "off"}`} aria-hidden="true">
         {shown.map((v) => <VenueBadge key={v} venue={v} />)}
-        {connected.length > shown.length ? <i className="num">+{connected.length - shown.length}</i> : null}
+        {iconVenues.length > shown.length ? <i className="num">+{iconVenues.length - shown.length}</i> : null}
       </span>
       <svg className="a2-wal" viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5" width="15" height="11" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M5 5 13 2.8c.8-.2 1.5.4 1.5 1.2V5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><circle cx="13.8" cy="10.5" r="1.2" fill="currentColor" /></svg>
       <span className="a2-balv"><small>{t("总余额")}</small><b className="num">{usd(total)}</b></span>

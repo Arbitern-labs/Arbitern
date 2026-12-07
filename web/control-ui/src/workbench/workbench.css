@@ -573,3 +573,6 @@
   .wb[data-mview=term] .wb-main.a2w{display:none}
   .wb[data-mview=term] .terminal{display:flex;grid-row:2;margin:0 8px 8px}
 }
+
+/* 顶栏总余额：还没有连接任何交易所时，图标显示支持接入的交易所，灰色表示未连接 */
+.wbp .a2-vstack.off .vb{filter:grayscale(1);opacity:.55}
