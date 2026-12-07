@@ -4,23 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>arbitern · 方案 A2 原型</title>
+<link rel="icon" href="assets/icon.svg?v=1" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600&display=swap" rel="stylesheet">
 <!-- 方案 A2：沿用方案 A 的結構、數據與交互；共用樣式之上疊加 A2 的視覺令牌與佈局 -->
 <link rel="stylesheet" href="prototype.css?v=a2-2">
-<link rel="stylesheet" href="prototype-a2.css?v=a2-11">
+<link rel="stylesheet" href="prototype-a2.css?v=a2-29">
 </head>
-<body data-layout-key="a2-layout">
+<body data-layout-key="a2-layout" data-fixed-theme="dark">
 <div id="app" data-mview="watch">
   <header class="topbar">
-    <div class="brand"><span class="mark2" aria-hidden="true"><i></i><i></i></span><b>arbitern</b></div>
+    <div class="brand"><span class="a2-logo" aria-hidden="true"></span><b>arbitern</b></div>
     <nav class="pages" id="pages" role="tablist" aria-label="頁面"></nav>
     <button class="cmd" data-act="palette" aria-label="打開命令面板"><span>搜尋</span><kbd>⌘K</kbd></button>
     <div class="tb-right">
       <span class="proto" data-tip="全部行情、倉位、訂單與交易所品種都是示意數據。&#10;原型不連接控制 API，不會下單。">原型 · 模擬數據</span>
+      <button class="a2-balbtn" id="a2-balbtn" data-act="a2-bal" aria-haspopup="dialog" aria-expanded="false" aria-controls="a2-bal"></button>
       <button class="btn ghost" id="demo-toggle" data-act="demo">空工作區</button>
-      <button class="btn ghost icon" data-act="theme" aria-label="切換深淺主題" data-tip="切換深淺主題">◐</button>
       <button class="btn primary" data-act="add-open">+ 添加價差 <kbd>N</kbd></button>
     </div>
   </header>
@@ -35,7 +36,7 @@
     <div class="splitter v" data-split="watch" aria-hidden="true"></div>
     <section class="pane center" id="center" aria-label="價差行情、圖表與規則"></section>
   </main>
-  <section class="opage" id="opage" aria-label="機會"></section>
+  <section class="spage" id="spage" aria-label="設置"></section>
   <div class="splitter h" data-split="term" aria-hidden="true"></div>
   <section class="terminal" id="terminal" aria-label="記錄"></section>
   <footer class="statusbar" id="statusbar"></footer>
@@ -50,7 +51,8 @@
 <div id="toasts" aria-live="polite"></div>
 <script src="prototype-a-data.js?v=20261014f"></script>
 <script src="prototype-a.js?v=20261014f"></script>
-<script src="prototype-a-ui.js?v=20261014f"></script>
-<script src="prototype-a2.js?v=a2-11"></script>
+<script src="prototype-a-ui.js?v=20261207a"></script>
+<script src="prototype-settings.js?v=20261207a"></script>
+<script src="prototype-a2.js?v=a2-22"></script>
 </body>
 </html>

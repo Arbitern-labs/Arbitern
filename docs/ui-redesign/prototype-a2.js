@@ -5,8 +5,8 @@
 'use strict';
 
 /* ---------- 繁體顯示：方案 A 的文案是簡體，這裡在寫入頁面前統一轉換（只轉顯示，不改數據） ---------- */
-const A2_S = '状态与层选价图两终栏规则编辑单键运暂处断没订阅执错误动复显对准离线于场卖买来盘后间触发标驾驶舱监资费续减时该结仓还话开确认满条关组进竖为记当给计势个钟点虚画区墙筛异币内产义额换汇约种独账数钱统们机会择侧码设过识别预现货适览阈余档细号轴签实边纵挡锁范围写询绝强净类销录级连迟权户维证风险页并万较亿顺详见变钮闭检这里笔启屉样随创参补齐据历从删张题损继称归响杠达项读调涨请输须递弃丢经将拟临让击弹缀着获阶视宽叠浅悬转应绘脚载纯挂稳扫节';
-const A2_T = '狀態與層選價圖兩終欄規則編輯單鍵運暫處斷沒訂閱執錯誤動復顯對準離線於場賣買來盤後間觸發標駕駛艙監資費續減時該結倉還話開確認滿條關組進豎為記當給計勢個鐘點虛畫區牆篩異幣內產義額換匯約種獨帳數錢統們機會擇側碼設過識別預現貨適覽閾餘檔細號軸籤實邊縱擋鎖範圍寫詢絕強淨類銷錄級連遲權戶維證風險頁並萬較億順詳見變鈕閉檢這裡筆啟屜樣隨創參補齊據歷從刪張題損繼稱歸響槓達項讀調漲請輸須遞棄丟經將擬臨讓擊彈綴著獲階視寬疊淺懸轉應繪腳載純掛穩掃節';
+const A2_S = '状态与层选价图两终栏规则编辑单键运暂处断没订阅执错误动复显对准离线于场卖买来盘后间触发标驾驶舱监资费续减时该结仓还话开确认满条关组进竖为记当给计势个钟点虚画区墙筛异币内产义额换汇约种独账数钱统们机会择侧码设过识别预现货适览阈余档细号轴签实边纵挡锁范围写询绝强净类销录级连迟权户维证风险页并万较亿顺详见变钮闭检这里笔启屉样随创参补齐据历从删张题损继称归响杠达项读调涨请输须递弃丢经将拟临让击弹缀着获阶视宽叠浅悬转应绘脚载纯挂稳扫节钥许迁务无验贴';
+const A2_T = '狀態與層選價圖兩終欄規則編輯單鍵運暫處斷沒訂閱執錯誤動復顯對準離線於場賣買來盤後間觸發標駕駛艙監資費續減時該結倉還話開確認滿條關組進豎為記當給計勢個鐘點虛畫區牆篩異幣內產義額換匯約種獨帳數錢統們機會擇側碼設過識別預現貨適覽閾餘檔細號軸籤實邊縱擋鎖範圍寫詢絕強淨類銷錄級連遲權戶維證風險頁並萬較億順詳見變鈕閉檢這裡筆啟屜樣隨創參補齊據歷從刪張題損繼稱歸響槓達項讀調漲請輸須遞棄丟經將擬臨讓擊彈綴著獲階視寬疊淺懸轉應繪腳載純掛穩掃節鑰許遷務無驗貼';
 const A2_PHRASES = [['周期', '週期'], ['分钟', '分鐘'], ['复制', '複製'], ['标注', '標註'], ['坐标', '座標'], ['松开', '鬆開'], ['日志', '日誌'], ['杠杆', '槓桿'], ['合并', '合併'], ['布局', '佈局'], ['搜索', '搜尋'], ['信息', '訊息']];
 const A2_MAP = new Map([...A2_S].map((c, i) => [c, [...A2_T][i]]));
 const A2_HAN = /[一-鿿]/;
@@ -58,9 +58,34 @@ function a2PairIcon(s, cls = '') {
 }
 
 const a2RenderStatusA = renderStatus;
+/* ---------- 狀態欄右下：部署這台機器的 CPU、內存、磁盤（原型用模擬值，正式版讀後端的主機指標） ---------- */
+const A2_HOST = { cores: 4, mem: 8, disk: 160, db: 11.4, cpu: 18, memUsed: 3.2, diskUsed: 61.5, at: 0 };
+function a2HostTick() {
+  const h = A2_HOST, now = Date.now();
+  if (now - h.at < 900) return;
+  h.at = now;
+  h.cpu = clamp(h.cpu + (Math.random() - 0.5) * 9 + (16 - h.cpu) * 0.12, 4, 97);
+  h.memUsed = clamp(h.memUsed + (Math.random() - 0.5) * 0.06, 2.6, h.mem);
+  h.diskUsed = Math.min(h.disk, h.diskUsed + 0.0004);
+}
+function a2HostItem(label, pct, text, tip) {
+  const lv = pct >= 90 ? 'err' : pct >= 75 ? 'warn' : '';
+  return `<span class="a2-host ${lv}"><span data-tip="${tip}">${label}</span><span class="a2-hbar" aria-hidden="true"><i style="width:${clamp(pct, 0, 100).toFixed(0)}%"></i></span><span class="num">${text}</span></span>`;
+}
+function a2HostHTML() {
+  a2HostTick();
+  const h = A2_HOST, mp = (h.memUsed / h.mem) * 100, dp = (h.diskUsed / h.disk) * 100;
+  return `<span class="a2-hosts" aria-label="部署機器資源">${a2HostItem('CPU', h.cpu, `${h.cpu.toFixed(0)}%`, `部署這台機器的 CPU 使用率\n${h.cores} 核 · 最近 1 秒平均\n超過 75% 標黃，超過 90% 標紅`)}${a2HostItem('內存', mp, `${h.memUsed.toFixed(1)}/${h.mem} GB`, `部署這台機器的內存\n已用 ${h.memUsed.toFixed(2)} GB / 共 ${h.mem} GB（${mp.toFixed(0)}%）`)}${a2HostItem('磁盤', dp, `${dp.toFixed(0)}%`, `部署這台機器的磁盤\n已用 ${h.diskUsed.toFixed(1)} GB / 共 ${h.disk} GB\n其中數據庫 ${h.db} GB；滿了以後行情與成交記錄無法寫入`)}</span><span class="sb-sep"></span>`;
+}
 renderStatus = function () {
   a2RenderStatusA();
-  $$('#statusbar .vs').forEach((item, i) => item.firstElementChild.insertAdjacentHTML('afterend', a2Vb(VENUE_ORDER[i], 'xs')));
+  $$('#statusbar .vs').forEach((item, i) => {
+    item.firstElementChild.insertAdjacentHTML('afterend', a2Vb(VENUE_ORDER[i], 'xs'));
+    // 交易所名稱包一層，窄屏只留圖示與延遲，給右下角的機器資源讓位
+    const name = [...item.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+    if (name) name.replaceWith(Object.assign(document.createElement('span'), { className: 'vn', textContent: name.textContent }));
+  });
+  $('#statusbar .sb-right')?.insertAdjacentHTML('afterbegin', a2HostHTML());
 };
 
 const a2RenderAddPartsA = renderAddParts;
@@ -147,7 +172,7 @@ function renderCenter() {
   if (!state.spreads.length) {
     el.innerHTML = `<div class="cempty"><div class="glyph" aria-hidden="true"></div><div class="big">還沒有價差</div>
       
-      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn primary" data-act="add-open">+ 添加價差</button><button class="btn" data-act="page" data-v="opps">看看當前機會</button></div>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn primary" data-act="add-open">+ 添加價差</button></div>
 </div>`;
     return;
   }
@@ -1282,7 +1307,8 @@ function a2LayoutOverlays() {
     }
   }
   a2ModalState();
-  if (a2Menu) a2Place(a2Menu.el, { anchor: a2Menu.trigger?.isConnected && a2Menu.el.id !== 'ctx' ? a2Menu.trigger.getBoundingClientRect() : a2Menu.anchor, avoid: A2_AVOID });
+  if (a2Menu?.place) a2Menu.place();
+  else if (a2Menu) a2Place(a2Menu.el, { anchor: a2Menu.trigger?.isConnected && a2Menu.el.id !== 'ctx' ? a2Menu.trigger.getBoundingClientRect() : a2Menu.anchor, avoid: A2_AVOID });
   a2PlaceToasts(area);
 }
 function a2PlaceToasts(area) {
@@ -1308,7 +1334,8 @@ document.addEventListener('click', (e) => {
     a2Select(select);
     return;
   }
-  if (a2Menu && !a2Menu.el.contains(e.target) && !e.target.closest('[data-act="ctx"]')) {
+  if (a2Menu && !a2Menu.el.contains(e.target) && !e.target.closest('[data-act="ctx"]')
+    && !(a2Menu.el.id === 'a2-bal' && e.target.closest('[data-act="a2-bal"]'))) {
     a2CloseMenu({ restore: !e.target.closest('button, input, [tabindex]') });
   }
   const dialog = a2Dialog();
@@ -1446,3 +1473,232 @@ document.addEventListener('scroll', (e) => {
     hideXtip();
   }
 }, true);
+
+/* ---------- 只做深色：不提供淺色主題，也不讀取方案 A 記住的主題 ---------- */
+delete ACTIONS.theme;
+const a2PaletteItemsA = paletteItems;
+paletteItems = () => {
+  const q = norm(state.pal.q);
+  const extra = [{ g: '页面', l: '打开设置', run: () => a2OpenSettings() }].filter((it) => !q || norm(it.l).includes(q));
+  return [...a2PaletteItemsA().filter((it) => it.run !== toggleTheme && it.l !== '打开机会').map((it) => (it.l === '打开自选' ? { ...it, l: '打开套利工作台' } : it)), ...extra];
+};
+
+/* ---------- 頂欄：總餘額與交易所賬戶 ---------- */
+/** 接入方式：中心化交易所用 API 密鑰；鏈上永續用 API 錢包（代理私鑰，只能交易、不能提幣）。 */
+const A2_AUTH = { hyperliquid: 'API 錢包' };
+const a2Usd = (n) => `$${fmt(n, 2)}`;
+const a2Connected = () => VENUE_ORDER.filter((v) => EQUITY[v]);
+function a2RenderBalance() {
+  const btn = $('#a2-balbtn');
+  if (!btn) return;
+  const on = a2Connected();
+  const total = on.reduce((n, v) => n + EQUITY[v][0], 0);
+  const shown = on.slice(0, 3);
+  btn.innerHTML = `<span class="a2-vstack" aria-hidden="true">${shown.map((v) => a2Vb(v)).join('')}${on.length > shown.length ? `<i class="num">+${on.length - shown.length}</i>` : ''}</span>
+    <svg class="a2-wal" viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5" width="15" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 5 13 2.8c.8-.2 1.5.4 1.5 1.2V5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="13.8" cy="10.5" r="1.2" fill="currentColor"/></svg>
+    <span class="a2-balv"><small>總餘額</small><b class="num">${a2Usd(total)}</b></span>
+    <svg class="a2-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  btn.setAttribute('aria-label', `總餘額 ${a2Usd(total)}，已連接 ${on.length} 個交易所，查看賬戶`);
+}
+function a2BalPanel() {
+  const on = a2Connected(), off = VENUE_ORDER.filter((v) => !EQUITY[v]);
+  const accounts = (v) => [...new Set(Object.entries(WALLETS).filter(([k]) => k.startsWith(`${v}:`)).map(([, w]) => w))];
+  const row = (v, connected) => {
+    const [eq, used] = EQUITY[v] || [];
+    const side = connected
+      ? `<span class="a2-bal-amt"><b class="num">${a2Usd(eq)}</b><small class="num">可用 ${a2Usd(eq - used)}</small></span>
+         <button class="btn sm" data-act="a2-bal-manage" data-v="${v}">管理</button>`
+      : `<span class="a2-bal-auth">${A2_AUTH[v] || 'API 密鑰'}</span>
+         <button class="btn sm" data-act="a2-bal-connect" data-v="${v}">連接</button>`;
+    return `<div class="a2-bal-row">${a2Vb(v, 'md')}<span class="a2-bal-name"><b>${esc(VENUES[v].name)}</b>${connected ? `<small>${accounts(v).map(esc).join(' · ') || '主賬戶'}</small>` : ''}</span>${side}</div>`;
+  };
+  const el = document.createElement('div');
+  el.id = 'a2-bal';
+  el.className = 'a2-bal';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', '交易所賬戶');
+  el.innerHTML = `<div class="a2-bal-scroll">
+      <div class="a2-bal-total"><small>總餘額</small><b class="num">${a2Usd(on.reduce((n, v) => n + EQUITY[v][0], 0))}</b></div>
+      <div class="a2-bal-h"><span>已連接 <span class="num">${on.length}</span></span><span>權益 · 可用</span></div>
+      ${on.map((v) => row(v, true)).join('')}
+      ${off.length ? `<div class="a2-bal-h"><span>未連接</span></div>${off.map((v) => row(v, false)).join('')}` : ''}
+    </div>
+    <div class="a2-bal-safe">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 3.5 4.6v4.7c0 4 2.8 7.4 6.5 8.7 3.7-1.3 6.5-4.7 6.5-8.7V4.6L10 2Z" fill="currentColor" opacity=".22"/><path d="m7 10 2.1 2.1L13.2 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span><b>密鑰加密保存在你自己的服務器上</b><button class="a2-link" data-act="a2-bal-why">為什麼安全</button></span>
+    </div>`;
+  return el;
+}
+function a2PlaceBal() {
+  const el = $('#a2-bal'), btn = $('#a2-balbtn');
+  if (!el || !btn) return;
+  const r = btn.getBoundingClientRect(), area = a2Bounds();
+  const w = Math.min(400, area.right - area.left);
+  el.style.width = `${w}px`;
+  el.style.left = `${clamp(r.right - w, area.left, area.right - w)}px`;
+  el.style.top = `${r.bottom + 6}px`;
+  el.style.maxHeight = `${area.bottom - r.bottom - 6}px`;
+}
+ACTIONS['a2-bal'] = (b) => {
+  if (a2Menu?.el.id === 'a2-bal') { a2CloseMenu(); return; }
+  a2CloseMenu({ restore: false });
+  hideTip();
+  const el = a2BalPanel();
+  document.body.append(el);
+  a2Menu = { el, trigger: b, place: a2PlaceBal };
+  b.setAttribute('aria-expanded', 'true');
+  a2PlaceBal();
+  el.querySelector('button')?.focus({ preventScroll: true });
+};
+ACTIONS['a2-bal-manage'] = (b) => { a2CloseMenu({ restore: false }); a2OpenSettings(b.dataset.v); };
+ACTIONS['a2-bal-connect'] = ACTIONS['a2-bal-manage'];
+ACTIONS['a2-bal-why'] = () => { a2CloseMenu(); toast('原型：密鑰只保存在本機並加密落盤，只需交易權限、不需提現權限；控制台默認只監聽 127.0.0.1'); };
+a2RenderBalance();
+
+/* ---------- 設置頁：沿用共用的 prototype-settings.js（內容與交互），這裡只換 A2 的外觀並接上入口 ---------- */
+/** 打開設置頁並切到某個交易所；有未保存的修改時沿用共用的確認框。 */
+function a2OpenSettings(v = 'overview') {
+  setPage('settings');
+  setSettingsTab(v);
+  $(`#s-nav [data-v="${v}"]`)?.focus({ preventScroll: true });
+}
+ACTIONS['goto-wallet'] = () => {
+  const s = current();
+  a2OpenSettings([s?.a, s?.b].find((m) => m && !wallet(m))?.venue || 'overview');
+};
+/* A2 自己排版設置頁：總覽是指標卡 + 交易所卡片；單個交易所是頭部 + 設置表單 / 狀態卡兩欄。
+   表單內容、驗證與保存沿用共用模組（SET_VIEWS、setDirty、s-* 操作），這裡只決定佈局與外觀。 */
+const A2_GRID_ICON = '<span class="a2-sico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg></span>';
+/** 連接狀態小標：綠點 + 延遲，或紅點 + 斷開秒數；未添加為灰點。 */
+function a2St(v) {
+  const [cls, txt] = venueState(v);
+  return `<span class="a2s-st ${cls || 'off'}"><i></i>${cls ? txt : '未連接'}</span>`;
+}
+const a2Use = (e, u) => (e ? u / e * 100 : 0);
+const a2Bar = (pct) => `<span class="a2s-bar ${pct >= 60 ? 'hi' : ''}"><i style="width:${clamp(pct, 0, 100).toFixed(1)}%"></i></span>`;
+const a2Tradable = (v) => venueProducts(v).filter((p) => WALLETS[`${v}:${p}`]);
+
+function a2SetNav(k) {
+  const tab = (id, inner, live = true) => `<button class="stab ${k === id ? 'on' : ''}" role="tab" aria-selected="${k === id}" data-act="s-tab" data-v="${id}">${inner}${live ? `<span class="n" data-live="nav:${id}"></span>` : ''}</button>`;
+  const on = VENUE_ORDER.filter(venueWallet), off = VENUE_ORDER.filter((x) => !venueWallet(x));
+  return `<nav class="snav" role="tablist" aria-label="交易所" id="s-nav">
+    ${tab('overview', `${A2_GRID_ICON}<span class="t">全部交易所</span>`, false)}
+    <h5>已連接</h5>${on.map((x) => tab(x, `${a2Vb(x, 'sm')}<span class="t">${VENUES[x].name}</span>`)).join('')}
+    <h5>未連接</h5>${off.map((x) => tab(x, `${a2Vb(x, 'sm')}<span class="t">${VENUES[x].name}</span><span class="n add">連接</span>`, false)).join('')}
+  </nav>`;
+}
+
+function a2SetOverview() {
+  const on = VENUE_ORDER.filter(venueWallet), off = VENUE_ORDER.filter((x) => !venueWallet(x));
+  const eq = on.reduce((n, v) => n + (EQUITY[v]?.[0] || 0), 0), used = on.reduce((n, v) => n + (EQUITY[v]?.[1] || 0), 0);
+  const legs = on.reduce((n, v) => n + venueLegs(v), 0);
+  const card = (v) => {
+    const [e, u] = EQUITY[v] || [0, 0], n = venueLegs(v), down = venueState(v)[0] === 'err';
+    return `<button class="a2s-card ${down ? 'down' : ''}" data-act="s-tab" data-v="${v}">
+      <span class="a2s-ctop">${a2Vb(v, 'lg')}<span class="a2s-cname"><b>${VENUES[v].name}</b><small>${esc(venueWallet(v))} · ${kindLabel(v)}</small></span><span data-live="st:${v}">${a2St(v)}</span></span>
+      <span class="a2s-ceq"><small>權益</small><b class="num">${a2Usd(e)}</b></span>
+      ${a2Bar(a2Use(e, u))}
+      <span class="a2s-cmeta num"><span>已用 ${fmt(a2Use(e, u), 1)}%</span><span>可用 ${fmt(e - u, 0)}</span></span>
+      <span class="a2s-cfoot"><span class="a2s-tags">${a2Tradable(v).map((p) => `<span>${PRODUCTS[p].name}</span>`).join('')}</span><span class="${n ? '' : 'mute'}">${n ? `${n} 條持倉腿` : '無持倉'}</span></span>
+    </button>`;
+  };
+  const addCard = (v) => `<button class="a2s-card add" data-act="s-tab" data-v="${v}">
+      <span class="a2s-ctop">${a2Vb(v, 'lg')}<span class="a2s-cname"><b>${VENUES[v].name}</b><small>${A2_AUTH[v] || 'API 密鑰'} · ${venueProducts(v).map((p) => PRODUCTS[p].name).join(' / ')}</small></span></span>
+      <span class="a2s-addtxt">現在只能看行情。連接帳戶後才能在這個交易所下單。</span>
+      <span class="btn sm a2s-cta">連接 ${VENUES[v].name}</span>
+    </button>`;
+  return `<div class="a2s-wrap">
+    <header class="a2s-head"><div><h2>交易所</h2><p>管理交易所帳戶。價差的入場、出場、規模和槓桿在價差的規則裡設置。</p></div>
+      ${off.length ? `<button class="btn primary" data-act="s-tab" data-v="${off[0]}">+ 連接交易所</button>` : ''}</header>
+    <section class="a2s-stats">
+      <div class="a2s-stat"><small>總權益</small><b class="num">${a2Usd(eq)}</b><span>${on.length} 個帳戶 · USDT 計</span></div>
+      <div class="a2s-stat"><small>可用保證金</small><b class="num">${fmt(eq - used, 2)}</b><span class="num">已用 ${fmt(used, 2)}</span></div>
+      <div class="a2s-stat"><small>保證金使用率</small><b class="num">${fmt(a2Use(eq, used), 1)}%</b>${a2Bar(a2Use(eq, used))}</div>
+      <div class="a2s-stat" data-live="conn">${a2SetConn()}</div>
+    </section>
+    <h3 class="a2s-sec">已連接 <span class="num">${on.length}</span><small>${legs} 條持倉腿 · ${state.spreads.filter((s) => s.pos).length} 組價差有持倉</small></h3>
+    <div class="a2s-grid">${on.map(card).join('')}</div>
+    ${off.length ? `<h3 class="a2s-sec">未連接 <span class="num">${off.length}</span></h3><div class="a2s-grid">${off.map(addCard).join('')}</div>` : ''}
+    <section class="a2s-danger"><div><b>全部平倉並重置</b><small>先停止所有自動下單，再逐個交易所只減倉清理掛單與倉位；完成後清空交易狀態並重啟。帳戶與配置保留，規則全部停用。</small></div>
+      <button class="btn danger sm" data-act="s-reset">全部平倉並重置…</button></section>
+  </div>`;
+}
+function a2SetConn() {
+  const on = VENUE_ORDER.filter(venueWallet), down = on.filter((v) => venueState(v)[0] === 'err');
+  return `<small>連接</small><b class="num">${on.length - down.length}<span> / ${on.length} 正常</span></b>
+    ${down.length ? `<span class="a2s-warn">${down.map((v) => `${VENUES[v].name} ${venueState(v)[1]}`).join('、')}</span>` : '<span>全部已同步</span>'}`;
+}
+
+/** 單個交易所右欄：從交易所讀到的狀態，只讀，每秒重建。 */
+function a2SetSide(v) {
+  const row = (k, val, cls = '') => `<div class="a2s-kv"><span>${k}</span><b class="${cls}">${val}</b></div>`;
+  const card = (title, body, side = '') => `<section class="a2s-box"><h4><span>${title}</span>${side}</h4>${body}</section>`;
+  const [cls, txt] = venueState(v), down = cls === 'err', lat = down ? '—' : txt.replace('ms', ' ms');
+  const feed = row('公共行情', down ? `斷開 ${state.gateDown} 秒` : '正常', down ? 'down' : 'up');
+  if (!venueWallet(v)) {
+    return card('連接', feed + row('私有帳戶流', '未連接') + row('延遲', lat))
+      + card('連接後會讀取', `<ul class="a2s-list">${['權益與保證金', '持倉', '持倉模式與保證金模式', '掛單 / 吃單費率'].map((t) => `<li>${t}</li>`).join('')}</ul>`);
+  }
+  const [e, u] = EQUITY[v] || [0, 0], legs = venueLegList(v);
+  return card('連接', feed + row('私有帳戶流', down ? '斷開' : '正常', down ? 'down' : 'up') + row('延遲', lat) + row('最後同步', down ? `${state.gateDown} 秒前` : `${hms(Date.now())} UTC`))
+    + card('資金', `<div class="a2s-big num">${fmt(e, 2)}<small> USDT</small></div>${a2Bar(a2Use(e, u))}`
+      + row('已用保證金', fmt(u, 0)) + row('可用保證金', fmt(e - u, 0)) + row('使用率', `${fmt(a2Use(e, u), 1)}%`), '<small>帳戶快照</small>')
+    + card('持倉', legs.length ? legs.map(({ s, k, leg }) => `<div class="a2s-leg"><span>${esc(labelOf(s))}</span><span class="legtag ${k}">${k.toUpperCase()}</span><span class="side ${leg.side}">${leg.side === 'long' ? '多' : '空'}</span><b class="num">${fmt(leg.qty, qtyDec(leg.qty))} ${esc(s[k].base)}</b></div>`).join('')
+      : '<p class="a2s-empty">沒有持倉</p>', `<small>${legs.length} 條腿</small>`)
+    + card('交易所側設置', row('帳戶類型', kindLabel(v)) + row('API 權限', '交易（不含提現）') + row('持倉模式', '單向持倉') + row('保證金模式', '全倉'))
+    + card('費率', venueProducts(v).map((p) => row(PRODUCTS[p].name, feeCell(v, p))).join(''), '<small>掛單 / 吃單</small>');
+}
+
+function a2SetVenue(v) {
+  const view = SET_VIEWS.venue(v), w = venueWallet(v), name = VENUES[v].name;
+  const [e, u] = EQUITY[v] || [];
+  const hero = w
+    ? `<header class="a2s-hero">${a2Vb(v, 'xl')}<div class="a2s-htxt"><h2>${name}</h2><p>${esc(w)} · ${kindLabel(v)}</p></div><span data-live="st:${v}">${a2St(v)}</span>
+        <div class="a2s-heq"><small>權益</small><b class="num">${a2Usd(e)}</b><span class="num">可用 ${fmt(e - u, 0)} · 已用 ${fmt(a2Use(e, u), 1)}%</span></div></header>`
+    : `<header class="a2s-hero">${a2Vb(v, 'xl')}<div class="a2s-htxt"><h2>連接 ${name}</h2><p>現在只能看 ${name} 的行情，連接帳戶後才能在這裡下單。</p></div></header>
+       <ol class="a2s-steps"><li><b>${SET_UNIFIED[v] ? `在 ${name} 開通${SET_UNIFIED[v]}並創建 API 密鑰` : `在 ${name} 創建 API 密鑰`}</b><span>只開交易權限，不開提現權限</span></li><li><b>設置 IP 白名單</b><span>填這台服務器的出口 IP</span></li><li><b>粘貼到下面並驗證</b><span>先用只讀接口驗證，通過後才保存</span></li></ol>`;
+  return `<div class="a2s-wrap venue">${hero}
+    <div class="a2s-cols">
+      <div class="a2s-form">${view.body}
+        <div class="sfoot ${w ? '' : 'always'}"><span class="rstate" id="s-state">沒有未保存的修改</span><button class="btn ghost sm" id="s-revert" data-act="s-revert" disabled>撤銷</button><button class="btn primary sm" id="s-save" data-act="s-save" ${w ? 'disabled' : ''}>${view.saveLabel || '保存'}</button></div>
+      </div>
+      <aside class="a2s-side" id="s-side" aria-label="帳戶狀態">${a2SetSide(v)}</aside>
+    </div>
+  </div>`;
+}
+
+renderSettings = function () {
+  const el = $('#spage');
+  if (!el) return;
+  const k = state.setTab;
+  el.dataset.tab = k;
+  state.setDirty = false;
+  el.innerHTML = `${a2SetNav(k)}<div class="sbody a2s-body" role="tabpanel">${k === 'overview' ? a2SetOverview() : a2SetVenue(k)}</div>`;
+  updateSettingsLive();
+};
+/** 每秒只改延遲、連接狀態與右欄，不動表單。 */
+updateSettingsLive = function () {
+  if (state.page !== 'settings' || !$('#s-nav')) return;
+  for (const n of $$('#spage [data-live]')) {
+    const [kind, v] = n.dataset.live.split(':');
+    if (kind === 'nav') { const [cls, txt] = venueState(v); n.className = `n ${cls}`; n.textContent = txt; }
+    else if (kind === 'st') n.innerHTML = a2St(v);
+    else if (kind === 'conn') n.innerHTML = a2SetConn();
+  }
+  const side = $('#s-side');
+  if (side) side.innerHTML = a2SetSide(state.setTab);
+};
+/* ---------- 機會頁暫時移出 A2：以後由插件提供，頂部只留套利工作台與設置 ---------- */
+renderPages = function () {
+  const pages = [['watch', '套利工作台', state.spreads.length], ['settings', '設置', null]];
+  $('#pages').innerHTML = pages.map(([k, l, n]) =>
+    `<button class="page ${state.page === k ? 'on' : ''}" role="tab" aria-selected="${state.page === k}" data-act="page" data-v="${k}">${l}${n == null ? '' : `<span class="n">${fmt(n, 0)}</span>`}</button>`).join('');
+  $('#app').dataset.page = state.page;
+};
+const a2SetPageA = setPage;
+setPage = function (v) {
+  if (v === 'opps') return;
+  const was = state.page;
+  a2SetPageA(v);
+  if (v === 'settings' && was !== 'settings') renderSettings();
+};

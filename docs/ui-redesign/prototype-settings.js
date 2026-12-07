@@ -4,13 +4,9 @@
    交易所侧模式与费率），只读。全部为示意数据，不连接控制 API；修改后点“保存”只提示原型不保存。 */
 'use strict';
 
-/** 交易所支持的账户类型（与现有控制台的钱包类型一致）；不在表里的交易所只有标准账户。 */
-const SET_KINDS = {
-  binance: [['classic', '经典账户'], ['portfolio', '统一账户']],
-  bitget: [['classic', '经典账户'], ['unified', '统一交易账户']],
-  gate: [['classic', '经典账户'], ['unified', '统一账户']],
-};
-const SET_KIND_NOW = { binance: 'classic', bitget: 'classic', gate: 'unified' };
+/** 账户类型：有统一账户的交易所一律要求开通统一账户，不支持只用经典账户，所以不提供选择；
+    不在表里的交易所只有一种账户（标准账户）。 */
+const SET_UNIFIED = { binance: '统一账户', okx: '统一账户', bybit: '统一交易账户', bitget: '统一交易账户', gate: '统一账户' };
 Object.assign(state, { setTab: 'overview', setDirty: false });
 
 /* ---------- 由共用模拟数据推出每个交易所的产品、账户、持仓与连接状态 ---------- */
@@ -23,7 +19,7 @@ function venueLegList(v) {
   return out;
 }
 const venueLegs = (v) => venueLegList(v).length;
-const kindLabel = (v) => SET_KINDS[v]?.find(([k]) => k === SET_KIND_NOW[v])?.[1] || '标准账户';
+const kindLabel = (v) => SET_UNIFIED[v] || '标准账户';
 function venueState(v) {
   if (!venueWallet(v)) return ['', '未添加'];
   return VENUES[v].lat == null ? ['err', `断开 ${state.gateDown}s`] : ['ok', `${VENUES[v].latNow ?? VENUES[v].lat}ms`];
@@ -37,8 +33,10 @@ const sInp = (val, unit = '', ph = '', type = 'text') => `<div class="inp"><inpu
 const sSeg = (items, cur) => `<div class="seg">${items.map(([k, l]) => `<button class="${cur === k ? 'on' : ''}" data-act="s-seg" data-v="${k}">${l}</button>`).join('')}</div>`;
 const sTgl = (on, on1 = '开启', off1 = '关闭') => `<button class="tgl ${on ? 'on' : ''}" data-act="s-tgl" data-on="${on1}" data-off="${off1}" aria-pressed="${on}"><i></i>${on ? on1 : off1}</button>`;
 const sRo = (v) => `<span class="ro-v">${v}</span>`;
-const kindDesc = (v, extra = '') => `需与交易所里的设置一致${v === 'binance' ? '（统一账户即 Portfolio Margin）' : ''}${extra}`;
-const kindCtrl = (v, cur) => (SET_KINDS[v] ? sSeg(SET_KINDS[v], cur) : sRo('标准账户'));
+const kindDesc = (v) => (SET_UNIFIED[v]
+  ? `须先在交易所开通${SET_UNIFIED[v]}${v === 'binance' ? '（Portfolio Margin）' : ''}；验证时检查，不是${SET_UNIFIED[v]}不能保存`
+  : '这个交易所只有一种账户');
+const kindCtrl = (v) => sRo(kindLabel(v));
 const feeCell = (v, p) => (FEES[v]?.[p] ? `${fmt(FEES[v][p][0], 3)}% / ${fmt(FEES[v][p][1], 3)}%` : '—');
 const isPerpLike = (p) => p === 'perp' || p === 'delivery';
 
@@ -104,7 +102,7 @@ const SET_VIEWS = {
         title: `添加 ${name} 账户`, desc: '还没有添加账户：可以看这个交易所的行情，但不能在这里下单。', saveLabel: '验证并保存',
         body: sGrp('账户',
           sItem('账户名称', '在价差的两腿上显示，用来区分同一交易所的多个账户', sInp('', '', '例如 主账户'))
-          + sItem('账户类型', kindDesc(v), kindCtrl(v, SET_KINDS[v]?.[0][0]))
+          + sItem('账户类型', kindDesc(v), kindCtrl(v))
           + sItem('API Key', '', sInp('', '', '粘贴 API Key'))
           + sItem('API Secret', '只在添加时输入一次，由服务端加密保存，之后页面不再显示', sInp('', '', '粘贴 API Secret', 'password'))
           + sItem('权限要求', '只开交易权限，不开提现权限；保存前先用只读接口验证', sRo('交易（不含提现）')))
@@ -116,7 +114,7 @@ const SET_VIEWS = {
       title: name, desc: `${esc(w)} · ${kindLabel(v)}`,
       body: sGrp('账户',
         sItem('账户名称', '在价差的两腿上显示', sInp(w))
-        + sItem('账户类型', kindDesc(v, '；切换前先在交易所完成迁移'), kindCtrl(v, SET_KIND_NOW[v]))
+        + sItem('账户类型', kindDesc(v), kindCtrl(v))
         + sItem('API 密钥', '只在添加时输入一次，由服务端加密保存，页面不再显示', '<span class="pill ok" style="margin:0">已保存</span><button class="btn sm" data-act="s-proto">更换</button>'))
         + sGrp('产品', prods.map((p) => sItem(PRODUCTS[p].name, `${count(p)} 个品种${WALLETS[`${v}:${p}`] ? '' : ' · 账户未开通这个产品'}`,
           WALLETS[`${v}:${p}`] ? sTgl(true, '允许交易', '只看行情') : sRo('只看行情'))).join(''), '', '<small>只看行情的产品不会出现在添加价差的可交易腿里</small>')
