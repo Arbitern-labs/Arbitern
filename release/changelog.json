@@ -6,18 +6,8 @@
       "changes": [
         {
           "level": "major",
-          "zh": "全新控制台界面：套利工作台改为自选、详情、策略规则三栏，设置页重新设计，右下角显示部署机器的 CPU、内存与磁盘",
-          "en": "Redesigned console: a three-column workbench (watchlist, detail, strategy rule), a new settings page, and host CPU, memory and disk in the status bar"
-        },
-        {
-          "level": "feature",
-          "zh": "点击右下角的 CPU、内存、磁盘可查看最近 1 小时、24 小时、7 天的占用曲线（每分钟记录，保留 7 天）",
-          "en": "Click the CPU, memory and disk readings in the status bar to see usage over the last hour, day or week (sampled every minute, kept for 7 days)"
-        },
-        {
-          "level": "feature",
-          "zh": "还没有连接交易所时，顶栏余额按钮也显示可接入的交易所图标",
-          "en": "The top-bar balance button shows the supported exchanges even before any is connected"
+          "zh": "全新控制台界面：套利工作台改为自选、详情、策略规则三栏，设置页重新设计；右下角显示部署机器的 CPU、内存与磁盘，点开可查看最近 7 天的占用曲线",
+          "en": "Redesigned console: a three-column workbench (watchlist, detail, strategy rule) and a new settings page; the status bar shows host CPU, memory and disk, with usage charts for the last 7 days"
         },
         {
           "level": "feature",
