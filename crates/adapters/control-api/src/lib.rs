@@ -323,6 +323,7 @@ struct ControlApiState {
     hedging_runtime: Arc<HedgingRuntime>,
     exchange_events: Arc<ExchangeEventHub>,
     spread_history: Arc<dyn SpreadHistoryPort>,
+    host_metrics: Arc<host_metrics_api::HostMetrics>,
     ui_preferences: Arc<UiPreferences>,
 }
 
@@ -359,6 +360,8 @@ pub struct ControlApiDependencies {
     pub episode_state: Arc<dyn EpisodeStatePort>,
     pub operator_logs: Arc<dyn OperatorLogStatePort>,
     pub spread_history: Arc<dyn SpreadHistoryPort>,
+    /// 部署机器资源采样的历史存储（每分钟一条，保留 7 天）。
+    pub host_metrics: Arc<dyn arb_ports::host_metrics::HostMetricsStatePort>,
     pub access_tokens: Arc<AccessTokenService>,
     pub event_stream: arb_engine_core::core_events::EventStream,
     pub self_check: Option<Arc<dyn arb_ports::self_check::SelfCheckPort>>,
@@ -518,6 +521,7 @@ pub async fn start_control_api(
         episode_state,
         operator_logs,
         spread_history,
+        host_metrics,
         access_tokens,
         event_stream,
         self_check,
@@ -534,6 +538,12 @@ pub async fn start_control_api(
         &control_directory,
         accounts.account_count().await > 0,
     )?);
+    // 部署机器资源：磁盘取控制目录所在的盘；后台每分钟采样一次存入持久层。
+    let host_metrics = Arc::new(host_metrics_api::HostMetrics::new(
+        host_metrics,
+        control_directory.clone(),
+    ));
+    Arc::clone(&host_metrics).spawn_sampler(shutdown.clone());
     let state = ControlApiState {
         reset_cleanup,
         auth,
@@ -564,6 +574,7 @@ pub async fn start_control_api(
         hedging_runtime,
         exchange_events,
         spread_history,
+        host_metrics: Arc::clone(&host_metrics),
         ui_preferences,
     };
     // 部署启动即探测公网出口 IP，供添加账户页提示用户填写交易所 API Key 白名单。
@@ -671,6 +682,10 @@ fn build_router(
         .route("/api/v1/account-routes", get(list_account_routes))
         .route("/api/v1/egress-ip", get(get_egress_ip))
         .route("/api/v1/host-metrics", get(host_metrics_api::host_metrics))
+        .route(
+            "/api/v1/host-metrics/history",
+            get(host_metrics_api::host_metrics_history),
+        )
         .route(
             "/api/v1/accounts",
             get(list_accounts).post(create_arbitern_account),

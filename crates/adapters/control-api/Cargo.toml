@@ -28,7 +28,8 @@ serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 time.workspace = true
-tokio = { workspace = true, features = ["fs", "process"] }
+sysinfo.workspace = true
+tokio.workspace = true
 tokio-util = { workspace = true, features = ["io", "rt"] }
 tower-http.workspace = true
 tracing.workspace = true

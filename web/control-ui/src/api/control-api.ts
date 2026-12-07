@@ -301,6 +301,28 @@ export async function getHostMetrics(signal?: AbortSignal): Promise<HostMetrics>
   return (await response.json()) as HostMetrics;
 }
 
+export type HostHistoryRange = "1h" | "24h" | "7d";
+
+/** 部署机器资源的一个历史采样点（后端每分钟一条、保留 7 天；7 天范围按 10 分钟降采样）。 */
+export interface HostSample extends HostMetrics {
+  at_ms: number;
+}
+
+export interface HostHistory {
+  range: HostHistoryRange;
+  step_ms: number;
+  points: HostSample[];
+}
+
+export async function getHostMetricsHistory(range: HostHistoryRange, signal?: AbortSignal): Promise<HostHistory> {
+  const response = await apiFetch(`${API_BASE}/host-metrics/history?range=${range}`, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) throw await responseError(response);
+  return (await response.json()) as HostHistory;
+}
+
 export async function listAccountRoutes(signal?: AbortSignal): Promise<AccountRouteView[]> {
   const response = await apiFetch(`${API_BASE}/account-routes`, {
     headers: { Accept: "application/json" },

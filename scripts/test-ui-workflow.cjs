@@ -506,6 +506,13 @@ async function handleApi(route, state) {
     state.uiLanguage = body.language ?? "zh-CN";
     return responseJson(route, { language: state.uiLanguage });
   }
+  if (pathname === "/api/v1/host-metrics/history" && method === "GET") {
+    const range = new URL(request.url()).searchParams.get("range");
+    const now = Date.now(), step = range === "7d" ? 600_000 : 60_000;
+    const points = [0, 1, 2, 3, 4].map((i) => ({ at_ms: now - (5 - i) * step, cpu_percent: 10 + i * 20, memory: { used_bytes: 6 * 2 ** 30, total_bytes: 16 * 2 ** 30 }, disk: { used_bytes: 70 * 2 ** 30, total_bytes: 200 * 2 ** 30 } }));
+    state.hostHistoryRanges = [...(state.hostHistoryRanges ?? []), range];
+    return responseJson(route, { range, step_ms: step, points });
+  }
   if (pathname === "/api/v1/host-metrics" && method === "GET") {
     return responseJson(route, { cpu_percent: 12.5, memory: { used_bytes: 6 * 2 ** 30, total_bytes: 16 * 2 ** 30 }, disk: { used_bytes: 70 * 2 ** 30, total_bytes: 200 * 2 ** 30 } });
   }
@@ -1230,6 +1237,26 @@ async function assertExecutionApiLatency(page, state) {
   }
 }
 
+async function assertHostMetricsHistory(page, state) {
+  const writes = state.mutations.length;
+  const button = page.locator("footer.statusbar").getByRole("button", { name: /部署机器资源/ });
+  await assertVisible(button, "host metrics button");
+  await assertVisible(button.getByText("13%", { exact: true }), "live CPU reading");
+  await button.click();
+  const panel = page.getByRole("dialog", { name: "部署机器资源历史" });
+  await assertVisible(panel, "host history panel");
+  await waitForCount(() => (state.hostHistoryRanges ?? []).filter((r) => r === "24h").length, 1, "default 24h history read");
+  await panel.locator("svg.a2-hh-svg").nth(2).locator("path.ln").first().waitFor({ state: "attached" });
+  assert.equal(await panel.locator("svg.a2-hh-svg").count(), 3, "CPU, memory and disk lines");
+  await assertVisible(panel.getByRole("img", { name: /CPU 占用：现在 90%，平均 50%，峰值 90%/ }), "CPU summary");
+  await panel.getByRole("tab", { name: "7 天" }).click();
+  await waitForCount(() => (state.hostHistoryRanges ?? []).filter((r) => r === "7d").length, 1, "7d history read");
+  assert.equal(await panel.getByRole("tab", { name: "7 天" }).getAttribute("aria-selected"), "true");
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  assert.equal(state.mutations.length, writes);
+}
+
 async function waitForCount(count, expected, description) {
   const deadline = Date.now() + DEFAULT_TIMEOUT;
   while (count() < expected && Date.now() < deadline) {
@@ -1934,6 +1961,7 @@ async function assertCoreHistoryCharts(page, state) {
 async function run() {
   const flows = [
     ["latency", "status bar latency and polling", assertExecutionApiLatency],
+    ["host", "host metrics history panel", assertHostMetricsHistory],
     ["navigation", "top-level navigation and keyboard palette", assertWorkbenchNavigation],
     ["tokens", "access token scopes and grants", assertWorkbenchTokens],
     ["accounts", "account verification, retry, and deletion", assertWorkbenchAccount],
@@ -1958,6 +1986,7 @@ async function run() {
     ["--pair-identity-only", ["spot", "risk"]],
     ["--risk-only", ["risk"]],
     ["--history-only", ["history"]],
+    ["--host-only", ["host"]],
   ]);
   const args = process.argv.slice(2);
   for (const arg of args) assert(focused.has(arg), `unknown workflow mode ${arg}`);
