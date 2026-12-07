@@ -20,6 +20,7 @@ import { hedgingUpdateRequest, setHedgingStatus } from "./actions";
 import { AddSpread, defaultBasis, marketId, useCoinNameMappings, type AddCommit } from "./AddSpread";
 import { canRemove, cardView, isManualClose, removeHint, symbolOf, type CardView } from "./cardModel";
 import { CardWall } from "./CardWall";
+import type { SettingsTarget } from "./BalanceMenu";
 import { CardMenu, ConfirmDialog, Palette, StatusBar, TopBar, type CardMenuItem, type ConfirmRequest, type Page, type PaletteItem } from "./Chrome";
 import { DetailCenter, DetailSide, WatchCenter, WatchSide, type Draft } from "./Detail";
 import { DEFAULT_RANGE, type ChartRange } from "./SpreadChart";
@@ -34,6 +35,7 @@ import { StrategyWindow } from "./StrategyWindow";
 import { Terminal } from "./Terminal";
 import { useHedgingWall } from "./useHedgingWall";
 import { baseGuess, coveredBy, haltedKey, isWatchId, watchId, watchView as watchViewOf, type HaltedMarkets } from "./watchModel";
+import "@fontsource-variable/geist";
 import "./workbench.css";
 import "./proto.css";
 import { t } from "../i18n";
@@ -161,7 +163,10 @@ export function Workbench() {
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [toasts, setToasts] = useState<Array<{ id: number; text: string; kind: "ok" | "err" | "info" }>>([]);
   const [termMin, setTermMin] = useState(() => localStorage.getItem("arbitern.wb.term-min") === "1");
-  const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("arbitern.wb.theme") === "light" ? "light" : "dark"));
+  // 方案 A2 只做深色；各组件仍接收 theme，固定传 dark。
+  const theme = "dark" as const;
+  // 顶栏总余额点「管理 / 连接」时让设置页打开对应标签；n 递增保证同一目标再次点击也生效。
+  const [settingsTarget, setSettingsTarget] = useState<{ target: SettingsTarget; n: number } | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [adding, setAdding] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -445,7 +450,6 @@ export function Workbench() {
     void run(record.hedging.id, async () => { await updateHedging(record.hedging.id, hedgingUpdateRequest(record, { params })); setDraft(null); }, t("阈值已保存"));
   };
   const toggleTerm = (v: boolean) => { setTermMin(v); localStorage.setItem("arbitern.wb.term-min", v ? "1" : "0"); };
-  const toggleTheme = () => { const t = theme === "dark" ? "light" : "dark"; setTheme(t); localStorage.setItem("arbitern.wb.theme", t); };
   const pageFull = page !== "watch";
   const closeAll = (r: HedgingRecord, name: string) => {
     const v = views.get(r.hedging.id);
@@ -489,11 +493,10 @@ export function Workbench() {
     ...items.map((r) => { const v = views.get(r.hedging.id)!; return { group: t("价差"), label: v.name, sub: `${v.legs[0].short} ⇄ ${v.legs[1].short} · ${v.legs[0].pair} ⇄ ${v.legs[1].pair}`, run: () => { setPage("watch"); openDetail(r.hedging.id); } }; }),
     ...watchViews.map((v) => ({ group: t("价差"), label: v.name, sub: t("{0} ⇄ {1} · 只看行情", [v.legs[0].short, v.legs[1].short]), run: () => { setPage("watch"); openDetail(v.id); } })),
     { group: t("操作"), label: t("添加价差"), key: "N", run: () => setAdding(true) },
-    { group: t("页面"), label: t("打开自选"), run: () => setPage("watch") },
+    { group: t("页面"), label: t("打开套利工作台"), run: () => setPage("watch") },
     { group: t("页面"), label: t("打开利润"), run: () => setPage("profit") },
     { group: t("页面"), label: t("打开设置"), run: () => setPage("settings") },
     ...plugins.map(({ id, title }) => ({ group: t("页面"), label: title, run: () => setPage(`plugin:${id}`) })),
-    { group: t("操作"), label: t("切换深浅主题"), run: toggleTheme },
   ];
 
   /* 新建规则窗口跟随该组合的实时行情；行情到达前用打开时的视图 */
@@ -504,7 +507,8 @@ export function Workbench() {
   return (
     <div className={`wb ${termMin ? "term-min" : ""} ${pageFull ? "page-full" : ""}`} data-theme={theme}>
       <TopBar theme={theme} page={page} plugins={plugins} counts={{ watch: items.length + watchViews.length }}
-        onPage={setPage} onPalette={() => setPalette(true)} onTheme={toggleTheme} onAdd={() => setAdding(true)} />
+        accounts={accounts} onPage={setPage} onPalette={() => setPalette(true)} onAdd={() => setAdding(true)}
+        onManage={(target) => { setPage("settings"); setSettingsTarget((cur) => ({ target, n: (cur?.n ?? 0) + 1 })); }} />
 
       {page === "watch" ? (
         <main ref={mainRef} className={`wb-main ${hasDetail ? "has-detail" : ""}`}>
@@ -545,7 +549,7 @@ export function Workbench() {
         <PluginHost key={plugin.id} plugin={plugin} theme={theme} prepareWatch={preparePluginWatch}
           lookupWatch={pluginWatchLookup} openWatch={openExisting} />
       ) : (
-        <SettingsPage theme={theme} snapshot={snapshot} latency={latency.snapshot} records={items} views={views} />
+        <SettingsPage theme={theme} snapshot={snapshot} latency={latency.snapshot} records={items} views={views} target={settingsTarget} />
       )}
 
       <div className="wb-split-h" aria-hidden="true" />

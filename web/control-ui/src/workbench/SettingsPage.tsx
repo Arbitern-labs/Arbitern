@@ -20,6 +20,7 @@ import { moneyText, qtyText, type CardView } from "./cardModel";
 import { copyText } from "./clipboard";
 import { accountWalletEquity, useAccountEquity } from "./equityStore";
 import { SGrp, SItem, Tgl } from "./settingsKit";
+import type { SettingsTarget } from "./BalanceMenu";
 import { SYSTEM_PAGES, SystemSettings, type SystemPage } from "./SystemSettings";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
@@ -71,12 +72,14 @@ function legsOf(account: AccountView, records: HedgingRecord[], views: Map<strin
   return out;
 }
 
-export function SettingsPage({ theme, snapshot, latency, records, views }: {
+export function SettingsPage({ theme, snapshot, latency, records, views, target }: {
   theme: "dark" | "light";
   snapshot: ControlBootstrap;
   latency: ExecutionApiLatencyResponse | null;
   records: HedgingRecord[];
   views: Map<string, CardView>;
+  /** 从顶栏总余额进入时要打开的标签；n 每次点击递增。 */
+  target?: { target: SettingsTarget; n: number } | null;
 }) {
   const { accounts, routes, equity, error, setAccounts, reload } = useAccounts();
   const [tab, setTabState] = useState<Tab>({ kind: "overview" });
@@ -102,6 +105,11 @@ export function SettingsPage({ theme, snapshot, latency, records, views }: {
     setDirty(false);
     setTabState(next);
   };
+  // 顶栏总余额的「管理 / 连接」：每次点击（n 变化）切到对应标签，有未保存修改时照常确认。
+  useEffect(() => {
+    if (target) setTab(target.target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target?.n]);
   const legCount = (a: AccountView) => legsOf(a, records, views).length;
   const totalEquity = Object.values(equity).filter((v): v is number => v != null).reduce((s, v) => s + v, 0);
   const totalLegs = (accounts ?? []).reduce((n, a) => n + legCount(a), 0);

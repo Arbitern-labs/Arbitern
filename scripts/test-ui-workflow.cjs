@@ -1277,11 +1277,11 @@ function button(scope, name) {
 async function assertWorkbenchNavigation(page, state) {
   const writes = state.mutations.length;
   const pages = [
-    ["自选", page.getByRole("region", { name: "自选价差卡片" })],
+    ["套利工作台", page.getByRole("region", { name: "自选价差卡片" })],
     ["利润", page.getByRole("main", { name: "利润" })],
     ["设置", page.getByRole("tablist", { name: "交易所" })],
   ];
-  assert.equal(await workbenchTab(page, "自选").getAttribute("aria-selected"), "true");
+  assert.equal(await workbenchTab(page, "套利工作台").getAttribute("aria-selected"), "true");
   for (const [label, marker] of pages) {
     await workbenchTab(page, label).click();
     assert.equal(await workbenchTab(page, label).getAttribute("aria-selected"), "true");
@@ -1289,7 +1289,7 @@ async function assertWorkbenchNavigation(page, state) {
   }
   await page.keyboard.press("/");
   const palette = page.getByRole("dialog", { name: "命令面板" });
-  await palette.getByRole("textbox").fill("打开自选");
+  await palette.getByRole("textbox").fill("打开套利工作台");
   await palette.getByRole("textbox").press("Enter");
   await assertVisible(pages[0][1], "keyboard navigation to watchlist");
   assert.equal(state.mutations.length, writes, "navigation is read-only");
@@ -1322,7 +1322,7 @@ async function assertWorkbenchReset(page, state) {
 }
 
 async function assertWorkbenchStrategy(page, state) {
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   const writes = state.mutations.length;
   const add = page.getByRole("dialog", { name: "添加价差" });
   const editor = page.getByRole("dialog", { name: "策略设置" });
@@ -1563,7 +1563,7 @@ async function assertWorkbenchTokens(page, state) {
   await assertVisible(settings.getByRole("row").filter({ hasText: "Events fixture" }).getByText("card-b"), "issued grant");
   await button(settings, "我已保存").click();
   // Remount Settings on the next visit so it reads the account flow's fixtures.
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   await settings.waitFor({ state: "detached" });
 }
 
@@ -1613,7 +1613,7 @@ async function assertWorkbenchAccount(page, state) {
     assert.deepEqual(state.accounts.filter((a) => a.alias === retry.alias).map((a) => [a.id, a.exchange_account_id]), [["account-okx-verified", "okx-real-account"]]);
   } finally {
     state.accounts = accounts;
-    await workbenchTab(page, "自选").click();
+    await workbenchTab(page, "套利工作台").click();
   }
 }
 
@@ -1661,7 +1661,7 @@ async function assertWorkbenchProfit(page, state) {
   } finally {
     state.episodeListFailure = false;
     await page.setViewportSize({ width: 1440, height: 900 });
-    await workbenchTab(page, "自选").click();
+    await workbenchTab(page, "套利工作台").click();
     state.episodes = [];
   }
 }
@@ -1678,7 +1678,7 @@ async function assertWorkbenchRatio(page, state) {
   fixture.long.position = null;
   fixture.short.position = null;
   state.hedgings.push(fixture);
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   const card = strategyCard(page, fixture.hedging.id, state);
   await assertVisible(card.getByText("比值", { exact: true }), "ratio card basis");
   await card.focus();
@@ -1734,7 +1734,7 @@ async function assertWorkbenchMapping(page, state) {
   await panel.getByRole("row").filter({ has: page.getByPlaceholder("统一币名，如 PEPE") }).getByRole("button", { name: "保存", exact: true }).click();
   const create = await waitForMutation(state, (r) => r.method === "POST" && r.url === "/api/v1/coin-name-mappings", "create coin name mapping");
   assert.deepEqual(create.body, { venue: "binance", kind: "contract", original_name: "1000PEPEUSDT", unified_name: "PEPE" });
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   await workbenchTab(page, "设置").click();
   await page.getByRole("tablist", { name: "交易所" }).getByRole("tab", { name: /^Binance · Mock Binance(?! Secondary)/ }).click();
   const row = panel.getByRole("row").filter({ hasText: "1000PEPEUSDT" });
@@ -1768,7 +1768,7 @@ async function assertWorkbenchRisk(page, state) {
   };
   fixture.execution_diagnostic = { code: "card-book-freshness", message: "one leg has stale BBO" };
   state.hedgings.push(fixture);
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   const filter = page.getByRole("textbox", { name: "筛选自选" });
   await filter.fill("no fixture matches this");
   const grid = page.locator(".wb-grid");
@@ -1810,7 +1810,7 @@ async function selectSpreadLeg(page, dialog, venue, instrument) {
 }
 
 async function assertWorkbenchSpotRule(page, state) {
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   const start = state.mutations.length;
   const reads = state.leverageRequests.length;
   const composer = page.getByRole("dialog", { name: "添加价差" });
@@ -1874,7 +1874,7 @@ async function assertCoreHistoryCharts(page, state) {
   await button(page, "稍后设置").click();
 
   state.emptySpreadHistory = true;
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   await page.locator(`[data-card="w:${watch.id}"] article`).click();
   const detail = page.getByRole("region", { name: "价差详情" });
   await assertVisible(detail.locator(".wb-chart canvas").first(), "detail chart with Core minute candles");
@@ -1915,7 +1915,7 @@ async function assertCoreHistoryCharts(page, state) {
     };
   });
   const minuteReadsBeforeOutage = state.minuteRequests.length;
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   await page.locator(`[data-card="w:${watch.id}"] article`).click();
   await waitForCount(() => state.minuteRequests.length, minuteReadsBeforeOutage + 1, "unavailable Core minute history");
   await assertVisible(detail.locator(".wb-chart canvas").first(), "live chart without historical points");

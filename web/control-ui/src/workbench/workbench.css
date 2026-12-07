@@ -1,47 +1,41 @@
 /* 新工作台样式（方案 I）：只作用于 .wb 根节点，不影响旧控制台与 antd 组件。
    文字不分主次，统一主文字色；层次靠字号、字重与留白。 */
 .wb,.wb-vars{
-  --font-ui:"IBM Plex Sans","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
-  --font-num:"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
-  --bg:#0a0c0f;--panel:#111418;--panel-2:#171b20;--raise:#1c2128;
-  --line:#21262d;--line-2:#2e353e;
-  --text:#d9dfe7;
-  --accent:#4fd1e8;--accent-weak:rgba(79,209,232,.12);--on-accent:#04232b;
-  --exit:#ad97ff;--exit-weak:rgba(173,151,255,.14);
-  --up:#2fcf8b;--up-weak:rgba(47,207,139,.13);
-  --down:#ff5d64;--down-weak:rgba(255,93,100,.13);
-  --warn:#f0b43c;--warn-weak:rgba(240,180,60,.13);
-  --zone-entry:rgba(79,209,232,.055);--zone-exit:rgba(173,151,255,.06);
-  --shadow:0 18px 50px rgba(0,0,0,.45);
+  /* 方案 A2：中性石墨底、圆角面板、纯色；只做深色。与 proto.css 里 A2 的令牌保持一致 */
+  --font-ui:"Geist Variable","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+  --font-num:"Geist Variable","PingFang SC",system-ui,sans-serif;
+  --bg:#0f0f11;--panel:#18181b;--panel-2:#212124;--raise:#2a2a2e;
+  --line:rgba(255,255,255,.07);--line-2:rgba(255,255,255,.12);
+  --text:#ededf0;--text-2:#b4b4bc;--text-3:#8e8e98;
+  --accent:#f0b35b;--accent-weak:rgba(240,179,91,.12);--on-accent:#1c1305;
+  --exit:#b59cfa;--exit-weak:rgba(181,156,250,.14);
+  --up:#46c98d;--up-weak:rgba(70,201,141,.13);
+  --down:#f0676b;--down-weak:rgba(240,103,107,.13);
+  --warn:#ff9152;--warn-weak:rgba(255,145,82,.13);
+  --zone-entry:rgba(127,176,255,.05);--zone-exit:rgba(181,156,250,.055);
+  --shadow:0 24px 60px rgba(0,0,0,.5);
   color-scheme:dark;
 }
 .wb{
   --term-h:250px;
-  position:fixed;inset:0;display:grid;grid-template-rows:40px minmax(0,1fr) 4px var(--term-h) 24px;
-  background:var(--bg);color:var(--text);font:13px/1.45 var(--font-ui);-webkit-font-smoothing:antialiased;overflow:hidden;
-}
-.wb[data-theme=light],.wb-vars[data-theme=light]{
-  --bg:#e9ecf0;--panel:#fff;--panel-2:#f5f6f8;--raise:#fff;--line:#e3e6eb;--line-2:#d2d7de;--text:#13171c;
-  --accent:#0a8fb0;--accent-weak:rgba(10,143,176,.10);--on-accent:#fff;--exit:#6a4fd6;--exit-weak:rgba(106,79,214,.10);
-  --up:#0d9a60;--up-weak:rgba(13,154,96,.10);--down:#d3333b;--down-weak:rgba(211,51,59,.09);--warn:#b07400;--warn-weak:rgba(176,116,0,.10);
-  --zone-entry:rgba(10,143,176,.05);--zone-exit:rgba(106,79,214,.05);--shadow:0 18px 50px rgba(20,24,29,.18);
-  color-scheme:light;
+  position:fixed;inset:0;display:grid;grid-template-rows:58px minmax(0,1fr) 4px var(--term-h) 30px;
+  background:var(--bg);color:var(--text);font:13px/1.5 var(--font-ui);-webkit-font-smoothing:antialiased;overflow:hidden;
 }
 .wb *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
 .wb button,.wb input,.wb select{font:inherit;color:inherit}
 .wb .num{font-family:var(--font-num);font-variant-numeric:tabular-nums}
 .wb .up{color:var(--up)}.wb .down{color:var(--down)}.wb .warn{color:var(--warn)}.wb .acc{color:var(--accent)}.wb .exi{color:var(--exit)}
-.wb.term-min{grid-template-rows:40px minmax(0,1fr) 4px 31px 24px}
-.wb.page-full{grid-template-rows:40px minmax(0,1fr) 24px}
+.wb.term-min{grid-template-rows:58px minmax(0,1fr) 4px 46px 30px}
+.wb.page-full{grid-template-rows:58px minmax(0,1fr) 30px}
 /* 设置、机会页不显示底部面板；面板在 .wbp（display:contents）里，所以不用子选择器 */
 .wb.page-full>.wb-split-h,.wb.page-full .terminal{display:none}
 
 /* 按钮与输入 */
-.wb .btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border:1px solid var(--line-2);border-radius:4px;background:var(--panel-2);cursor:pointer;font-size:12.5px;white-space:nowrap}
+.wb .btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border:1px solid var(--line-2);border-radius:10px;background:var(--panel-2);cursor:pointer;font-size:12.5px;white-space:nowrap}
 .wb .btn:hover{border-color:color-mix(in srgb,var(--text) 40%,transparent)}
 .wb .btn:disabled{opacity:.42;cursor:not-allowed}
-.wb .btn.sm{height:24px;padding:0 8px;font-size:12px}
-.wb .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:500}
+.wb .btn.sm{height:28px;padding:0 11px;border-radius:9px;font-size:12px}
+.wb .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
 .wb .btn.ghost{background:transparent;border-color:transparent}
 .wb .btn.ghost:hover{background:var(--panel-2)}
 .wb .btn.danger{color:var(--down);border-color:var(--down-weak);background:transparent}
@@ -602,3 +596,10 @@
 .wbp .xpicked{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;font-size:12px}
 .wbp .xpill{display:inline-flex;align-items:center;gap:6px;padding:3px 4px 3px 8px}
 .wbp .xpill .clr{position:static;border:0;background:none;color:var(--text-3);cursor:pointer;font-size:14px;line-height:1}
+
+/* 有悬停说明（title）的文字下面画细虚线（方案 A2 规则）：只对文字元素；按钮、图标、包着按钮或图标的外层不画；
+   状态栏交易所只给名称与延迟画线。 */
+.wb :is(span,small,b,th,td,label,dt)[title]:not(.btn):not(.dot):not(.vs):not(:has(button,svg,img,input)),
+.wb .statusbar .vs[title] :is(.vn,.num){
+  text-decoration-line:underline;text-decoration-style:dotted;text-decoration-thickness:1px;
+  text-decoration-color:color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:3px;text-decoration-skip-ink:none}
