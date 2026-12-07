@@ -11,6 +11,16 @@
         },
         {
           "level": "feature",
+          "zh": "点击右下角的 CPU、内存、磁盘可查看最近 1 小时、24 小时、7 天的占用曲线（每分钟记录，保留 7 天）",
+          "en": "Click the CPU, memory and disk readings in the status bar to see usage over the last hour, day or week (sampled every minute, kept for 7 days)"
+        },
+        {
+          "level": "feature",
+          "zh": "还没有连接交易所时，顶栏余额按钮也显示可接入的交易所图标",
+          "en": "The top-bar balance button shows the supported exchanges even before any is connected"
+        },
+        {
+          "level": "feature",
           "zh": "交易所返回异常数据时停止开仓并提示，不再按默认值继续交易",
           "en": "Opening stops with a warning when an exchange returns invalid data, instead of trading on default values"
         },
