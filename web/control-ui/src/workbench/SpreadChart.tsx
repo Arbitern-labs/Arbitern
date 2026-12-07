@@ -149,7 +149,8 @@ function hoverRow(label: string, parts: Array<string | [0 | 1, string]>) {
 
 function themeOf(el: HTMLElement) {
   const css = getComputedStyle(el), c = (n: string) => css.getPropertyValue(n).trim();
-  return { up: c("--up"), text: c("--text"), line: c("--line"), line2: c("--line-2"), accent: c("--accent"), exit: c("--exit"), down: c("--down"), zIn: c("--zone-entry"), zOut: c("--zone-exit"), bg: c("--panel"), font: c("--font-num") };
+  // 方案 A2：主线用琥珀色（当前价差），入场线蓝、出场线紫；坐标轴文字用次要灰。旧令牌缺这些变量时回退。
+  return { up: c("--up"), text: c("--text"), axis: c("--text-3") || c("--text"), series: c("--series") || c("--text"), entry: c("--entry") || c("--accent"), line: c("--line"), line2: c("--line-2"), accent: c("--accent"), exit: c("--exit"), down: c("--down"), zIn: c("--zone-entry"), zOut: c("--zone-exit"), bg: c("--panel"), font: c("--font-num") };
 }
 
 type Indicator = "premium" | "funding";
@@ -309,12 +310,12 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
     const paint = () => {
       const C = themeOf(wrap);
       chart.applyOptions({
-        layout: { textColor: C.text, fontFamily: C.font },
+        layout: { textColor: C.axis, fontFamily: C.font },
         grid: { horzLines: { color: C.line } },
         crosshair: { vertLine: { color: C.line2, labelBackgroundColor: C.line2 }, horzLine: { color: C.line2, labelBackgroundColor: C.line2 } },
       });
-      main.applyOptions({ color: C.text });
-      est.applyOptions({ color: C.text + "8c" });
+      main.applyOptions({ color: C.series });
+      est.applyOptions({ color: C.series + "8c" });
       zones.colors = { entry: C.zIn, exit: C.zOut };
     };
     paint();
@@ -414,10 +415,10 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
     const add = (price: number, color: string, title: string, style: LineStyle, label: boolean) =>
       c.priceLines.push(c.main.createPriceLine({ price, color, title, lineStyle: style, lineWidth: 1, axisLabelVisible: label, axisLabelColor: C.bg, axisLabelTextColor: color }));
     const style = lines.preview ? LineStyle.SparseDotted : LineStyle.Dashed;
-    if (lines.entry != null) add(lines.entry, C.accent, t("入"), style, true);
+    if (lines.entry != null) add(lines.entry, C.entry, t("入"), style, true);
     if (lines.exit != null) add(lines.exit, C.exit, t("出"), style, true);
     if (lines.stop != null) add(lines.stop, C.down, t("损"), LineStyle.Dashed, true);
-    lines.steps?.open.forEach((v, i) => add(v, C.accent, t("开{0}", [i + 2]), LineStyle.Dotted, false));
+    lines.steps?.open.forEach((v, i) => add(v, C.entry, t("开{0}", [i + 2]), LineStyle.Dotted, false));
     lines.steps?.close.forEach((v, i) => add(v, C.exit, t("清{0}", [i + 2]), LineStyle.Dotted, false));
     c.zones.colors = { entry: C.zIn, exit: C.zOut };
     c.zones.set(lines.entry, lines.exit, [...(lines.steps?.open ?? []), ...(lines.steps?.close ?? [])], rawRatio);
@@ -433,7 +434,7 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
       const at = Math.floor(m.t / stepMs) * stepMs, key = `${at}:${m.stop ? "stop" : m.open}`;
       if (!have.has(at) || seen.has(key)) continue;
       seen.add(key);
-      list.push(m.stop ? { time: toTime(at), position: "aboveBar", shape: "square", color: C.down, text: t("止损") } : m.open ? { time: toTime(at), position: "belowBar", shape: "arrowUp", color: C.accent, text: t("建") } : { time: toTime(at), position: "aboveBar", shape: "arrowDown", color: C.exit, text: t("平") });
+      list.push(m.stop ? { time: toTime(at), position: "aboveBar", shape: "square", color: C.down, text: t("止损") } : m.open ? { time: toTime(at), position: "belowBar", shape: "arrowUp", color: C.entry, text: t("建") } : { time: toTime(at), position: "aboveBar", shape: "arrowDown", color: C.exit, text: t("平") });
     }
     c.markers.setMarkers(list.sort((a, b) => (a.time as number) - (b.time as number)));
   }, [marks, points, base, isRatio, themeTick]);

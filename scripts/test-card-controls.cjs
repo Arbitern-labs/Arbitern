@@ -17,6 +17,7 @@ const {
   snapshotEvent,
   startStaticServer,
   strategyCard,
+  rulePanel,
 } = require(path.join(__dirname, "test-ui-workflow.cjs"));
 
 const TEST_BROWSER_PATH = process.env.ARBITERN_TEST_BROWSER_PATH || "";
@@ -236,22 +237,22 @@ async function run() {
     assert.doesNotMatch(await card.textContent(), /Worker|运行状态/);
 
     const closeCard = strategyCard(page, CLOSE_CARD_ID, state);
-    await assertVisible(closeCard, "card with a position and missing opening amount settings");
-    assert.match(
-      await closeCard.textContent(),
-      /Binance BTCUSDT：Margin is insufficient（code -2019）/,
-      "the card should display the exchange's native rejection code and message",
+    await assertVisible(closeCard, "row with a position and missing opening amount settings");
+    await closeCard.click();
+    const detail = page.getByRole("region", { name: "价差详情" });
+    await assertVisible(
+      detail.getByText(/Binance BTCUSDT：Margin is insufficient（code -2019）/),
+      "the detail should display the exchange's native rejection code and message",
     );
-    const closeButton = closeCard.getByRole("button", { name: /^清仓/ });
+    const panel = rulePanel(page);
+    const closeButton = panel.getByRole("button", { name: /^平仓/ });
     assert.equal(await closeButton.isEnabled(), true);
     const beforeClose = state.mutations.length;
     await closeButton.click();
-    const confirmation = closeCard.getByRole("alertdialog", { name: "确认清仓" });
-    await assertVisible(confirmation, "inline close confirmation");
+    const confirmation = page.getByRole("alertdialog", { name: "平掉全部仓位？" });
+    await assertVisible(confirmation, "close confirmation");
     assert.equal(state.mutations.length, beforeClose);
-    // The inline confirmation ignores a second click for its first 400 ms.
-    await page.waitForTimeout(410);
-    await confirmation.getByRole("button", { name: "确认清仓" }).click();
+    await confirmation.getByRole("button", { name: "平掉全部仓位", exact: true }).click();
     const closeMutation = await waitForMutation(
       state,
       (item) => item.url === `/api/v1/hedgings/${CLOSE_CARD_ID}/close`,
@@ -262,9 +263,8 @@ async function run() {
     assert.equal(closeRecord.hedging.status, "reduce-only");
     assert.equal(closeRecord.hedging.quantity, 0);
 
-    await card.locator(".cname").click();
-    const detail = page.getByRole("region", { name: "价差详情" });
-    const summary = page.getByRole("complementary", { name: "策略摘要与最近记录" });
+    await card.click();
+    const summary = panel;
     await assertVisible(detail, "strategy card detail");
     assert.doesNotMatch(await detail.textContent(), /Worker|运行状态/);
     await detail.getByRole("button", { name: /^补齐欠腿/ }).click();
@@ -272,7 +272,7 @@ async function run() {
     await detail.getByRole("button", { name: /^减掉多出/ }).click();
     await waitForMutation(state, (item) => item.method === "POST" && item.url === `/api/v1/hedgings/${CARD_ID}/rebalance` && item.body.mode === "reduce", "reduce rebalance request");
 
-    await summary.getByRole("button", { name: "编辑策略" }).click();
+    await summary.getByRole("button", { name: "编辑规则" }).click();
     const editor = page.getByRole("dialog", { name: "策略设置" });
     await assertVisible(editor, "strategy card editor");
     await editor.getByRole("button", { name: "执行", exact: true }).click();
@@ -314,8 +314,8 @@ async function run() {
 
     const ratioCard = strategyCard(page, RATIO_CARD_ID, state);
     const ratioLeverageReads = state.leverageRequests.length;
-    await ratioCard.locator(".cname").click();
-    await summary.getByRole("button", { name: "编辑策略" }).click();
+    await ratioCard.click();
+    await summary.getByRole("button", { name: "编辑规则" }).click();
     await assertVisible(editor, "ratio strategy card editor");
     await waitFor(() => state.leverageRequests.length >= ratioLeverageReads + 2, "ratio card leverage reads");
     await editor.getByRole("button", { name: "调仓与提醒" }).click();

@@ -272,6 +272,15 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const body = await readBody(req), venue = String(body.venue ?? "");
     return send(res, 200, { items: [{ name: "统一账户", markets: ["spot", "futures"], equity: EQUITY[venue] ?? null }] });
   }
+  if (path === "/host-metrics") {
+    // 模拟一台 4 核 16 GB、200 GB 磁盘的机器：CPU 在 8–40% 之间缓慢起伏，内存与磁盘基本不变。
+    const s = Date.now() / 1000, gb = 1024 ** 3;
+    return send(res, 200, {
+      cpu_percent: Math.round((24 + 16 * Math.sin(s / 9)) * 10) / 10,
+      memory: { used_bytes: Math.round((6.2 + 0.3 * Math.sin(s / 30)) * gb), total_bytes: 16 * gb },
+      disk: { used_bytes: Math.round(71.4 * gb), total_bytes: 200 * gb },
+    });
+  }
   if (path === "/account-routes" || path === "/market-routes" || path === "/coin-name-mappings" || path === "/log-levels") return send(res, 200, []);
   if (path === "/logs" || path === "/episodes") return send(res, 200, { items: [], cursor: null });
   if (path === "/catalog") {

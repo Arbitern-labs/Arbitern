@@ -4,7 +4,7 @@
 //! 插件清单独立读取，选中已配置的插件后才挂载沙箱面板。面板卸载或重载时关闭消息通道。
 //! 顶栏有命令面板（⌘K 或 /）与添加价差（N）；底部面板为持仓 / 订单 / 成交 / 资金费 / 回合 / 日志，可最小化；状态栏显示下单延迟、权益、今日净收益与最高风险。
 //! 添加价差先加入自选（创建监控组合），设置规则与编辑策略都在策略窗口里进行；策略卡片可创建 A/B 两腿对调的反向卡片（同样经设置规则窗口）。卸载时各数据源各自取消请求。
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountView, HedgingLeg, HedgingRecord, OpportunityView, RegisteredMarketView, SpreadHistoryPeriod, SpreadHistorySource } from "../api/contracts";
 import { closeHedging, createOpportunity, deleteHedging, deleteOpportunity, listAccounts, listHaltedMarkets, listOpportunityMetrics, rebalanceHedging, searchMarkets, updateHedging, updateOpportunity } from "../api/control-api";
 import { useControlPlane } from "../useControlPlane";
@@ -19,7 +19,7 @@ import { strategyCoinLabel } from "../strategyMarkets";
 import { hedgingUpdateRequest, setHedgingStatus } from "./actions";
 import { AddSpread, defaultBasis, marketId, useCoinNameMappings, type AddCommit } from "./AddSpread";
 import { canRemove, cardView, isManualClose, removeHint, symbolOf, type CardView } from "./cardModel";
-import { CardWall } from "./CardWall";
+import { WatchList, orderItems, type WatchItem } from "./WatchList";
 import type { SettingsTarget } from "./BalanceMenu";
 import { CardMenu, ConfirmDialog, Palette, StatusBar, TopBar, type CardMenuItem, type ConfirmRequest, type Page, type PaletteItem } from "./Chrome";
 import { DetailCenter, DetailSide, WatchCenter, WatchSide, type Draft } from "./Detail";
@@ -40,7 +40,6 @@ import "./workbench.css";
 import "./proto.css";
 import { t } from "../i18n";
 
-const SIDE_W = 300, AUTO_DETAIL = 640;
 
 type Editor =
   | { mode: "edit"; id: string }
@@ -162,7 +161,10 @@ export function Workbench() {
   const pending = useRef(new Set<string>());
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [toasts, setToasts] = useState<Array<{ id: number; text: string; kind: "ok" | "err" | "info" }>>([]);
-  const [termMin, setTermMin] = useState(() => localStorage.getItem("arbitern.wb.term-min") === "1");
+  // 底部面板：用户手动收起 / 展开过就按记住的；没动过时屏幕不高（< 900px）默认收起，图表优先。
+  const [termMin, setTermMin] = useState(() => { const v = localStorage.getItem("arbitern.wb.term-min"); return v == null ? window.innerHeight < 900 : v === "1"; });
+  /** 窄屏（≤ 860px）一次只显示一块：自选列表、行情与规则、记录；底部导航切换。 */
+  const [mview, setMview] = useState<"watch" | "chart" | "term">("watch");
   // 方案 A2 只做深色；各组件仍接收 theme，固定传 dark。
   const theme = "dark" as const;
   // 顶栏总余额点「管理 / 连接」时让设置页打开对应标签；n 递增保证同一目标再次点击也生效。
@@ -192,9 +194,6 @@ export function Workbench() {
   /** 已提交全平、等待账户确认的策略；持仓归零后提示自然消失。 */
   const [closing, setClosing] = useState<Set<string>>(new Set());
   const copy = (text: string) => void copyText(text).then((ok) => notice(ok ? t("已复制 {0}", [text]) : t("复制失败，请手动复制：{0}", [text]), ok ? "ok" : "err"));
-  const mainRef = useRef<HTMLElement>(null);
-  const [cardCols, setCardColsState] = useState(() => Number(localStorage.getItem("arbitern.wb.cols")) || 0);
-  const setCardCols = (n: number) => { setCardColsState(n); localStorage.setItem("arbitern.wb.cols", String(n)); };
 
   const cardCache = useRef(new WeakMap<HedgingRecord, CardView>());
   const views = useMemo(() => new Map(items.map((r) => {
@@ -240,7 +239,12 @@ export function Workbench() {
   const view = record ? views.get(record.hedging.id) ?? null : null;
   const watch = selectedId && isWatchId(selectedId) ? opportunities.find((o) => watchId(o) === selectedId) ?? null : null;
   const watchSel = watch ? watchView(watch) : null;
-  const hasDetail = Boolean((record && view) || watchSel);
+  /* 左栏列表：有规则的价差与只看行情的价差同一顺序；工作台默认选中第一行，三栏常驻。 */
+  const listItems = useMemo<WatchItem[]>(() => [
+    ...items.flatMap((r) => { const v = views.get(r.hedging.id); return v ? [{ id: r.hedging.id, view: v, record: r }] : []; }),
+    ...watchViews.map((v) => ({ id: v.id, view: v, record: null })),
+  ], [items, views, watchViews]);
+  const walletOf = (id: string) => accounts.find((x) => x.exchange_account_id === id)?.alias ?? null;
 
   const notice = useCallback((text: string, kind: "ok" | "err" | "info" = "info") => {
     const id = Date.now() + Math.random();
@@ -266,20 +270,13 @@ export function Workbench() {
     finally { finish(); }
   }, [beginMutation, notice, refresh]);
 
-  /* 打开详情前先记下当前卡片宽度：三栏布局只减少列数，卡片保持原尺寸（与原型一致，不出现左右缩放） */
-  const lockCardWidth = useCallback(() => {
-    const grid = mainRef.current?.querySelector<HTMLElement>(".wb-grid");
-    const card = grid?.querySelector<HTMLElement>(".wb-card");
-    if (grid && card && !grid.style.getPropertyValue("--card-w")) grid.style.setProperty("--card-w", `${card.getBoundingClientRect().width}px`);
-  }, []);
   const select = useCallback((id: string | null) => {
-    lockCardWidth();
-    setSelectedId((cur) => (cur === id ? null : id));
+    setSelectedId(id);
     setDraft(null);
-  }, [lockCardWidth]);
-  const openDetail = (id: string) => { lockCardWidth(); setSelectedId(id); };
+  }, []);
+  const openDetail = (id: string) => setSelectedId(id);
   const actions = useMemo(() => ({
-    onSelect: (id: string) => select(id),
+    onSelect: (id: string) => { select(id); if (window.matchMedia("(max-width: 860px)").matches) setMview("chart"); },
     onMenu: (id: string, x: number, y: number) => setMenu({ id, x, y }),
     onToggle: (r: HedgingRecord) => isManualClose(r) ? undefined : void run(r.hedging.id, () => setHedgingStatus(r, r.hedging.status === "disabled" ? "running" : "disabled"), r.hedging.status === "disabled" ? t("策略已启用") : t("策略已暂停")),
     onOneClick: (r: HedgingRecord, kind: "open" | "close") => void run(r.hedging.id, () => (kind === "open" ? oneClickOpen(r) : oneClickClose(r)), kind === "open" ? t("已一键开仓，将分批开到规模上限") : t("清仓已提交，两腿按已确认仓位只减仓")),
@@ -383,39 +380,16 @@ export function Workbench() {
     setEditor(null); setSelectedId(null); notice(t("已从自选移除"), "ok"); await refresh();
   };
 
-  /* 打开详情时锁定卡片宽度：左栏只减少列数，卡片不变大；默认优先保证详情至少 640px */
-  useLayoutEffect(() => {
-    const main = mainRef.current;
-    if (!main || page !== "watch") return;
-    const grid = main.querySelector<HTMLElement>(".wb-grid");
-    if (!selectedId || !grid) { main.style.removeProperty("--cards-w"); grid?.style.removeProperty("--card-w"); return; }
-    if (!grid.style.getPropertyValue("--card-w")) grid.style.setProperty("--card-w", "268px");
-    const cw = parseFloat(grid.style.getPropertyValue("--card-w")) || 268, gap = 8, chrome = 34;
-    const auto = Math.max(1, Math.min(3, Math.floor((main.clientWidth - SIDE_W - 4 - AUTO_DETAIL - chrome + gap) / (cw + gap))));
-    const max = Math.max(1, Math.min(4, Math.floor((main.clientWidth - SIDE_W - 4 - 480 - chrome + gap) / (cw + gap))));
-    const cols = Math.min(max, cardCols || auto);
-    main.style.setProperty("--cards-w", `${cols * cw + (cols - 1) * gap + chrome}px`);
-  }, [selectedId, page, cardCols]);
+  /* 选中的价差不在列表里（刚删除、尚未读到或首次打开）时，默认选中列表第一行 */
+  useEffect(() => {
+    if (page !== "watch" || !listItems.length) return;
+    if (selectedId && listItems.some((x) => x.id === selectedId)) return;
+    if (selectedId && isWatchId(selectedId) && opportunities.some((o) => watchId(o) === selectedId)) return;
+    setSelectedId(orderItems(listItems)[0].id);
+    setDraft(null);
+  }, [page, listItems, selectedId, opportunities]);
 
-  /* 拖动卡片区与详情之间的分隔条：按整列卡片吸附，卡片大小不变；列数记在本浏览器 */
-  const dragSplit = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const main = mainRef.current, grid = main?.querySelector<HTMLElement>(".wb-grid");
-    if (!main || !grid) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const cw = parseFloat(grid.style.getPropertyValue("--card-w")) || 268, left = main.getBoundingClientRect().left;
-    const max = Math.max(1, Math.min(4, Math.floor((main.clientWidth - SIDE_W - 4 - 480 - 34 + 8) / (cw + 8))));
-    const move = (ev: PointerEvent) => {
-      const cols = Math.max(1, Math.min(max, Math.round((ev.clientX - left - 34 + 8) / (cw + 8))));
-      setCardCols(cols);
-    };
-    const target = e.currentTarget;
-    const up = () => { target.removeEventListener("pointermove", move); target.removeEventListener("pointerup", up); };
-    target.addEventListener("pointermove", move);
-    target.addEventListener("pointerup", up);
-  };
-
-  /* 键盘：⌘K 或 / 打开命令面板，N 添加价差，Esc 收起详情（光标在输入框里时先离开输入框） */
+  /* 键盘：⌘K 或 / 打开命令面板，N 添加价差，↑ ↓ 切换自选，Esc 撤销图上拖动的草稿（光标在输入框里时先离开输入框） */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((v) => !v); return; }
@@ -423,18 +397,18 @@ export function Workbench() {
       const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
       if (e.key === "Escape") {
         if (typing) { (e.target as HTMLElement).blur(); return; }
-        if (selectedId) { setSelectedId(null); setDraft(null); }
+        setDraft(null);
         return;
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "/") { e.preventDefault(); setPalette(true); }
       else if (e.key.toLowerCase() === "n") { e.preventDefault(); setAdding(true); }
-      else if (page === "watch" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
-        // 与原型一致：方向键按卡片墙当前顺序切换到相邻卡片
+      else if (page === "watch" && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        // 方向键按自选列表当前顺序（含筛选）切换到相邻一行
         const ids = [...document.querySelectorAll<HTMLElement>("[data-card]")].map((el) => el.dataset.card!).filter(Boolean);
         if (!ids.length) return;
         e.preventDefault();
-        const at = selectedId ? ids.indexOf(selectedId) : -1, step = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+        const at = selectedId ? ids.indexOf(selectedId) : -1, step = e.key === "ArrowUp" ? -1 : 1;
         const next = ids[Math.max(0, Math.min(ids.length - 1, at < 0 ? 0 : at + step))];
         if (next) { openDetail(next); setDraft(null); document.querySelector(`[data-card="${next}"]`)?.scrollIntoView({ block: "nearest" }); }
       }
@@ -505,43 +479,41 @@ export function Workbench() {
   const editRecord = editor?.mode === "edit" ? items.find((x) => x.hedging.id === editor.id) ?? null : null;
 
   return (
-    <div className={`wb ${termMin ? "term-min" : ""} ${pageFull ? "page-full" : ""}`} data-theme={theme}>
+    <div className={`wb ${termMin ? "term-min" : ""} ${pageFull ? "page-full" : ""}`} data-theme={theme} data-mview={mview}>
       <TopBar theme={theme} page={page} plugins={plugins} counts={{ watch: items.length + watchViews.length }}
         accounts={accounts} onPage={setPage} onPalette={() => setPalette(true)} onAdd={() => setAdding(true)}
         onManage={(target) => { setPage("settings"); setSettingsTarget((cur) => ({ target, n: (cur?.n ?? 0) + 1 })); }} />
 
       {page === "watch" ? (
-        <main ref={mainRef} className={`wb-main ${hasDetail ? "has-detail" : ""}`}>
+        <main className="wbp wb-main a2w" data-theme={theme}>
           {loading && !items.length ? <div className="wb-empty">{t("正在读取策略…")}</div>
             : error && !items.length ? <div className="wb-empty"><b>{t("策略读取失败")}</b><span>{error}</span></div>
-            : <CardWall records={items} views={views} watches={watchViews} selectedId={selectedId} busyIds={busy} actions={actions} onAdd={() => setAdding(true)} onNotice={notice} />}
-          {record && view ? <>
-            <div className="wb-split-v" aria-hidden="true" onPointerDown={dragSplit} />
-            <DetailCenter record={record} view={view} draft={draft} period={period} onPeriod={setPeriod} range={range} onRange={setRange}
-              walletOf={(id) => accounts.find((x) => x.exchange_account_id === id)?.alias ?? null}
-              closing={closing.has(record.hedging.id)} onCopy={copy}
-              onRebalance={(mode) => void run(record.hedging.id, () => rebalanceHedging(record.hedging.id, mode), mode === "fill" ? t("已请求补齐欠腿") : t("已请求减掉多出的仓位"))}
-              onDrag={(field, percent) => setDraft((d) => {
-                const base = d ?? { id: record.hedging.id, entryBps: view.entryBps ?? 0, exitBps: view.exitBps ?? 0 };
-                return { ...base, [field === "entry" ? "entryBps" : "exitBps"]: Math.round(percent * 100 * 10) / 10 };
-              })} />
-            <DetailSide record={record} view={view} draft={draft} busy={busy.has(record.hedging.id)}
-              onClose={() => { setSelectedId(null); setDraft(null); }}
-              onEdit={() => setEditor({ mode: "edit", id: record.hedging.id })}
-              onToggle={() => actions.onToggle(record)}
-              onSaveDraft={saveDraft} onRevertDraft={() => setDraft(null)}
-              onCloseAll={() => closeAll(record, view.name)}
-              onRestore={() => void run(record.hedging.id, () => oneClickRestore(record), t("已恢复原来的设置"))}
-              onRecordsTab={() => toggleTerm(false)} />
-          </> : watch && watchSel ? <>
-            <div className="wb-split-v" aria-hidden="true" onPointerDown={dragSplit} />
-            <WatchCenter watch={watch} view={watchSel} period={period} onPeriod={setPeriod} range={range} onRange={setRange}
-              missing={missingWallets(watch)} onCopy={copy} onWallets={() => setPage("settings")} />
-            <WatchSide watch={watch} view={watchSel} missing={missingWallets(watch)} busy={busy.has(watchSel.id)}
-              onClose={() => setSelectedId(null)}
-              onSetRule={() => openRuleForWatch(watch)}
-              onRemove={() => askRemove(watchSel.id)} />
-          </> : null}
+            : <>
+              <WatchList items={listItems} selectedId={selectedId} onSelect={actions.onSelect} onMenu={actions.onMenu} onAdd={() => setAdding(true)} />
+              {record && view ? <>
+                <DetailCenter record={record} view={view} draft={draft} period={period} onPeriod={setPeriod} range={range} onRange={setRange}
+                  walletOf={walletOf} closing={closing.has(record.hedging.id)} onCopy={copy} onPalette={() => setPalette(true)}
+                  onRebalance={(mode) => void run(record.hedging.id, () => rebalanceHedging(record.hedging.id, mode), mode === "fill" ? t("已请求补齐欠腿") : t("已请求减掉多出的仓位"))}
+                  onDrag={(field, percent) => setDraft((d) => {
+                    const base = d ?? { id: record.hedging.id, entryBps: view.entryBps ?? 0, exitBps: view.exitBps ?? 0 };
+                    return { ...base, [field === "entry" ? "entryBps" : "exitBps"]: Math.round(percent * 100 * 10) / 10 };
+                  })} />
+                <DetailSide record={record} view={view} draft={draft} busy={busy.has(record.hedging.id)} walletOf={walletOf}
+                  onEdit={() => setEditor({ mode: "edit", id: record.hedging.id })}
+                  onToggle={() => actions.onToggle(record)}
+                  onSaveDraft={saveDraft} onRevertDraft={() => setDraft(null)}
+                  onCloseAll={() => closeAll(record, view.name)}
+                  onOneClickOpen={() => actions.onOneClick(record, "open")}
+                  onRestore={() => void run(record.hedging.id, () => oneClickRestore(record), t("已恢复原来的设置"))} />
+              </> : watch && watchSel ? <>
+                <WatchCenter watch={watch} view={watchSel} period={period} onPeriod={setPeriod} range={range} onRange={setRange}
+                  missing={missingWallets(watch)} onCopy={copy} onWallets={() => setPage("settings")} onPalette={() => setPalette(true)} />
+                <WatchSide view={watchSel} missing={missingWallets(watch)} busy={busy.has(watchSel.id)}
+                  onSetRule={() => openRuleForWatch(watch)}
+                  onRemove={() => askRemove(watchSel.id)} onWallets={() => setPage("settings")} />
+              </> : <div className="a2c a2-none"><div className="cempty"><div className="big">{listItems.length ? t("选择一个价差") : t("还没有价差")}</div>
+                {listItems.length ? null : <button type="button" className="btn primary" onClick={() => setAdding(true)}>{t("+ 添加价差")}</button>}</div></div>}
+            </>}
         </main>
       ) : page === "profit" ? (
         <ProfitPage theme={theme} records={items} views={views} onOpen={(id) => { setPage("watch"); openDetail(id); }} />
@@ -556,6 +528,12 @@ export function Workbench() {
       <Terminal theme={theme} records={items} views={views} selectedId={selectedId} min={termMin} onMin={toggleTerm}
         onSelect={(id) => { setPage("watch"); openDetail(id); }} />
       <StatusBar theme={theme} latency={latency.snapshot} records={items} views={views} accounts={accounts} />
+      {page === "watch" ? <div className="wbp" data-theme={theme} style={{ display: "contents" }}>
+        <nav className="mnav" aria-label={t("视图切换")}>
+          {([["watch", t("自选")], ["chart", t("行情")], ["term", t("记录")]] as const).map(([k, l]) => (
+            <button key={k} type="button" className={mview === k ? "on" : ""} aria-pressed={mview === k} onClick={() => setMview(k)}><i />{l}</button>))}
+        </nav>
+      </div> : null}
 
       {editor?.mode === "edit" && editRecord ? (
         <StrategyWindow key={editRecord.hedging.id} theme={theme} record={editRecord} view={views.get(editRecord.hedging.id) ?? cardView(editRecord)} period={period} range={range} onPeriod={setPeriod} onRange={setRange}
