@@ -25,6 +25,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [justEnrolled, setJustEnrolled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 验证码被拒的次数：变化时输入框摇一下（motion.css 的 .t-shake）。 */
+  const [rejected, setRejected] = useState(0);
   const [totpCode, setTotpCode] = useState("");
   const [enrollment, setEnrollment] = useState<TotpEnrollment | null>(null);
 
@@ -106,7 +108,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         lead={standalone ? t("输入验证器中 Arbitern 的 6 位动态验证码。") : t("账户身份已由 Cloudflare Access 验证。请输入验证器中的 6 位动态验证码。")}>
         {justEnrolled ? <p className="ag-note" role="status">{t("绑定成功。刚才的验证码已用过，请等验证器显示下一组再登录。")}</p> : null}
         <form className="ag-form" onSubmit={(event) => { event.preventDefault(); void handleLogin(totpCode); }}>
-          <CodeField value={totpCode} onChange={setTotpCode} onComplete={(code) => void handleLogin(code)} />
+          <CodeField value={totpCode} shake={rejected} onChange={setTotpCode} onComplete={(code) => void handleLogin(code)} />
           <PrimaryButton busy={busy} disabled={totpCode.length < 6}>{t("验证并进入")}</PrimaryButton>
         </form>
       </AuthShell>
@@ -141,7 +143,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
                 <h2>{t("输入验证码")}</h2>
                 <p>{t("填入验证器中 Arbitern 当前显示的 6 位数字。")}</p>
                 <form className="ag-form" onSubmit={(event) => { event.preventDefault(); void handleConfirm(totpCode); }}>
-                  <CodeField value={totpCode} onChange={setTotpCode} onComplete={(code) => void handleConfirm(code)} />
+                  <CodeField value={totpCode} shake={rejected} onChange={setTotpCode} onComplete={(code) => void handleConfirm(code)} />
                   <PrimaryButton busy={busy} disabled={totpCode.length < 6}>{standalone ? t("确认绑定") : t("确认绑定并进入")}</PrimaryButton>
                 </form>
               </div>
@@ -179,6 +181,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setMode(standalone ? "login" : "ready");
     } catch (cause) {
       setTotpCode("");
+      setRejected((n) => n + 1);
       setError(errorMessage(cause));
     } finally {
       setBusy(false);
@@ -194,6 +197,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setMode("ready");
     } catch (cause) {
       setTotpCode("");
+      setRejected((n) => n + 1);
       setError(errorMessage(cause));
     } finally {
       setBusy(false);
@@ -202,17 +206,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
 }
 
 /** 6 格动态验证码：只收数字，填满即提交；提交失败后清空以便重输。 */
-function CodeField({ value, onChange, onComplete }: {
-  value: string; onChange: (value: string) => void; onComplete: (code: string) => void;
+function CodeField({ value, shake, onChange, onComplete }: {
+  value: string; shake: number; onChange: (value: string) => void; onComplete: (code: string) => void;
 }) {
   return (
     <div className="ag-field">
       <span className="ag-label" id="ag-code-label">{t("动态验证码")}</span>
-      <Input.OTP className="ag-otp" length={6} value={value} autoFocus aria-labelledby="ag-code-label"
+      <div key={shake} className={shake ? "t-shake" : undefined}><Input.OTP className="ag-otp" length={6} value={value} autoFocus aria-labelledby="ag-code-label"
         inputMode="numeric" autoComplete="one-time-code"
         formatter={(raw) => raw.replace(/\D/g, "")}
         onInput={(cells) => onChange(cells.join(""))}
-        onChange={(code) => { onChange(code); if (/^\d{6}$/.test(code)) onComplete(code); }} />
+        onChange={(code) => { onChange(code); if (/^\d{6}$/.test(code)) onComplete(code); }} /></div>
     </div>
   );
 }

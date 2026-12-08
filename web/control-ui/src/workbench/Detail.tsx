@@ -3,6 +3,7 @@
 //! 数据来自工作台的策略轮询；价差图另读历史。图上拖动的入场 / 出场线是草稿，在右栏底部保存或撤销。
 //! 编辑全部参数在策略窗口里进行，这里只提供入口；平仓沿用已有的人工全平命令。
 //! 只看行情的价差（监控组合）用 WatchCenter / WatchSide：只有行情与“设置规则 / 从自选移除”。
+import { TickNum } from "../ui/motion";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { listHedgingFills } from "../api/control-api";
 import type { HedgingRecord, OpportunityView, SpreadHistoryPeriod } from "../api/contracts";
@@ -67,7 +68,7 @@ function structureBadges([a, b]: [LegView, LegView], quotes: [string | null | un
 
 /** 头部右侧的实时报价：可建仓 / 可平仓价差、距触发、中位价差（大字）。 */
 function Pq({ label, tip, value, cls = "", big = false }: { label: string; tip: string; value: ReactNode; cls?: string; big?: boolean }) {
-  return <div className={`pq ${big ? "big" : ""}`}><small title={tip}>{label}</small><b className={`num ${cls}`}>{value}</b></div>;
+  return <div className={`pq ${big ? "big" : ""}`}><small title={tip}>{label}</small><b className={`num ${cls}`}><TickNum value={value} /></b></div>;
 }
 
 /** 两腿的「腿 · 市场」单元格：多 / 空、交易所图标、交易所名与产品 · 原生品种。 */
@@ -261,9 +262,9 @@ function PositionMetrics({ record, view }: { record: HedgingRecord | null; view:
   const funding = acc ? nullableTotal([acc.longFunding, acc.shortFunding]) : null;
   const tone = (v: number | null) => (v == null ? "" : v > 0 ? "up" : v < 0 ? "down" : "");
   return <>
-    <div className="position-metric"><small title={t("价差盈亏 + 资金费 + 手续费")}>{t("本回合净收益")}</small><b className={`num ${tone(view.roundProfit)}`}>{signedText(view.roundProfit)}</b></div>
+    <div className="position-metric"><small title={t("价差盈亏 + 资金费 + 手续费")}>{t("本回合净收益")}</small><b className={`num ${tone(view.roundProfit)}`}><TickNum value={signedText(view.roundProfit)} /></b></div>
     <div className="position-metric"><small>{t("持仓名义")}</small><b className="num">{moneyText((a.notional ?? 0) + (b.notional ?? 0), 2)} <span>{view.quote}</span></b></div>
-    <div className="position-metric position-breakdown"><small>{t("未实现")}</small><b className={`num ${tone(upnl)}`}>{signedText(upnl)}</b></div>
+    <div className="position-metric position-breakdown"><small>{t("未实现")}</small><b className={`num ${tone(upnl)}`}><TickNum value={signedText(upnl)} /></b></div>
     <div className="position-metric position-breakdown"><small>{t("资金费")}</small><b className={`num ${tone(funding)}`}>{signedText(funding)}</b></div>
     <CarryMetric view={view} />
   </>;

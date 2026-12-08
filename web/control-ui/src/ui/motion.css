@@ -1,0 +1,55 @@
+/* 界面动效（2026-12-08，参照 transitions.dev 免费配方与其 Motion Agent 扫描建议，按 A2 暗色变量重写）。
+   时长只用三档：快 150ms（悬停、按下、菜单）、中 250ms（弹窗、内容出现、退场）、慢 350ms（提示条、抽屉）。
+   只动 transform / opacity / 颜色，不动布局属性；系统要求减少动态效果时一律不动。 */
+:root{
+  --dur-fast:150ms;--dur-medium:250ms;--dur-slow:350ms;
+  --ease-out:cubic-bezier(.22,1,.36,1);--ease-in:cubic-bezier(.55,0,1,.45);--ease-spring:cubic-bezier(.34,1.45,.5,1);
+}
+
+/* 悬停与选中的颜色变化渐变，而不是瞬间跳变。:where 让已有的 transition 规则照旧优先。 */
+:where(.wbp, .ag) :where(button, a, input, select, textarea, [role="tab"], [role="button"], [role="menuitem"], .btn, .chip, .wrow, .stab, .ctab){
+  transition-property:color, background-color, border-color, box-shadow, opacity;
+  transition-duration:var(--dur-fast);transition-timing-function:var(--ease-out);
+}
+
+@media (prefers-reduced-motion:no-preference){
+  /* 进场 */
+  .wbp .scrim{animation:t-fade-in var(--dur-medium) var(--ease-out)}
+  .wbp .scrim>:is(.modal, .palette):not(.a2-add-drawer){animation:t-pop-in var(--dur-medium) var(--ease-out)}
+  .wbp .a2-bal, .wb .wb-ctx{transform-origin:top right;animation:t-menu-in var(--dur-fast) var(--ease-out)}
+  .wb .wb-ctx{transform-origin:top left}
+  .wb-toast, .wbp .toast{animation:t-toast-in var(--dur-slow) var(--ease-out)}
+
+  /* 骨架图换成内容时淡入（只在内容第一次出现时播放一次） */
+  .wbp :is(.pf-card, .a2s-box):not(:has(.a2-sk)){animation:t-fade-in var(--dur-medium) var(--ease-out)}
+
+  /* 退场：installExitAnimations 放回的副本带 .t-leaving */
+  .t-leaving{pointer-events:none}
+  .scrim.t-leaving{animation:t-fade-out var(--dur-medium) var(--ease-in) forwards !important}
+  .scrim.t-leaving>:is(.modal, .palette):not(.a2-add-drawer){animation:t-pop-out var(--dur-medium) var(--ease-in) forwards !important}
+  .scrim.t-leaving>.a2-add-drawer{animation:t-drawer-out var(--dur-medium) var(--ease-in) forwards !important}
+  :is(.a2-bal, .wb-ctx).t-leaving{animation:t-menu-out var(--dur-fast) var(--ease-in) forwards !important}
+  .wb-toast.t-leaving{animation:t-toast-out var(--dur-medium) var(--ease-in) forwards !important}
+
+  /* 数值变化：新值轻轻滑入 */
+  .t-tick{display:inline-block;animation:t-tick var(--dur-medium) var(--ease-out)}
+
+  /* 输错时轻轻左右摇一下 */
+  .t-shake{animation:t-shake 360ms var(--ease-out)}
+}
+@media (prefers-reduced-motion:no-preference) and (max-width:860px){
+  .scrim.t-leaving>.a2-add-drawer{animation-name:t-sheet-out !important}
+}
+
+@keyframes t-fade-in{from{opacity:0}}
+@keyframes t-fade-out{to{opacity:0}}
+@keyframes t-pop-in{from{opacity:0;transform:translateY(6px) scale(.97)}}
+@keyframes t-pop-out{to{opacity:0;transform:translateY(4px) scale(.97)}}
+@keyframes t-menu-in{from{opacity:0;transform:translateY(-4px) scale(.97)}}
+@keyframes t-menu-out{to{opacity:0;transform:translateY(-4px) scale(.97)}}
+@keyframes t-toast-in{from{opacity:0;transform:translateY(8px) scale(.97)}}
+@keyframes t-toast-out{to{opacity:0;transform:translateX(12px) scale(.97)}}
+@keyframes t-drawer-out{to{transform:translateX(calc(100% + 8px))}}
+@keyframes t-sheet-out{to{transform:translateY(100%)}}
+@keyframes t-tick{from{opacity:.35;transform:translateY(3px)}}
+@keyframes t-shake{0%,100%{transform:none}20%{transform:translateX(-6px)}40%{transform:translateX(5px)}60%{transform:translateX(-3px)}80%{transform:translateX(2px)}}
