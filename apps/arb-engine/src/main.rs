@@ -1,7 +1,7 @@
 //! `arb-engine` 二进制入口和应用模块清单。
 //!
 //! 本模块先初始化 Sentry 错误上报，再手动构建 Tokio 运行时（Sentry 要求在运行时与线程
-//! 启动前初始化，因此不用 tokio::main 宏），显式执行 `Application::bootstrap`，再运行到收到 Ctrl-C
+//! 启动前初始化，因此不用 `tokio::main` 宏），显式执行 `Application::bootstrap`，再运行到收到 Ctrl-C
 //! （所有平台）或 SIGTERM（Unix）停止信号。
 //! 它不装配具体 Adapter、不读取配置，也不包含业务循环；初始化、动态配置和运行状态分别
 //! 由 `application`、`dynamic_config` 与 `runtime_status` 承担。

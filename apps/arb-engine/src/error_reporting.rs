@@ -29,8 +29,7 @@ pub(crate) fn initialize() -> sentry::ClientInitGuard {
         .release(format!("arbitern@{}", version.trim_start_matches('v')))
         .environment(environment)
         .traces_sample_rate(traces_sample_rate)
-        .send_default_pii(false)
-        .enable_logs(true);
+        .send_default_pii(false);
     // 空值表示关闭上报；无法解析的 DSN 只打印提示，不让错误上报阻止引擎启动。
     match dsn.trim() {
         "" => {}
