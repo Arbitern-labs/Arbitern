@@ -269,8 +269,8 @@ export function AddSpread({ watches, records, onClose, onCommitted, onOpenExisti
   };
 
   return (
-    <div className="scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={t("添加价差")}>
+    <div className="scrim a2-add-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal a2-add-drawer" role="dialog" aria-modal="true" aria-label={t("添加价差")}>
         <div className="mhead"><h3>{t("添加价差")}</h3><button type="button" className="btn ghost icon" aria-label={t("关闭")} onClick={onClose}>✕</button></div>
         <div className="mbody">
           <div className="slots">{slot("A")}<button type="button" className="btn icon swapb" aria-label={t("交换两腿")} title={t("交换两腿")} onClick={swap}>⇄</button>{slot("B")}</div>

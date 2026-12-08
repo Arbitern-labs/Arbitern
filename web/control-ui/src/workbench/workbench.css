@@ -601,3 +601,21 @@
 .wbp .a2-hh-svg .dot{fill:var(--text)}
 .wbp .a2-hh-note{padding:18px 8px;color:var(--text-3);font-size:12.5px;text-align:center}
 .wbp .a2-hh-foot{padding:6px 8px 10px;color:var(--text-3);font-size:11px}
+
+/* 添加价差：设计稿 A2 为右侧抽屉，铺满顶栏与状态栏之间，从右侧滑入；手机上为底部弹出 */
+.wb .wbp .scrim.a2-add-scrim,.wbp .scrim.a2-add-scrim{top:58px;bottom:30px;padding:8px;justify-content:flex-end;align-items:stretch}
+.wbp .scrim.a2-add-scrim>.modal.a2-add-drawer{width:min(790px,76vw);height:100%;max-height:none;border-radius:14px}
+@media (prefers-reduced-motion:no-preference){
+  .wbp .scrim.a2-add-scrim{animation:a2-scrim-in .2s ease-out}
+  .wbp .scrim.a2-add-scrim>.modal.a2-add-drawer{animation:a2-drawer-in .24s cubic-bezier(.2,.8,.2,1)}
+}
+@keyframes a2-scrim-in{from{background:transparent}}
+@keyframes a2-drawer-in{from{transform:translateX(calc(100% + 8px))}}
+@keyframes a2-sheet-up{from{transform:translateY(100%)}}
+@media (max-width:860px){
+  .wb .wbp .scrim.a2-add-scrim,.wbp .scrim.a2-add-scrim{top:52px;bottom:58px;padding:0;align-items:flex-end;justify-content:stretch}
+  .wbp .scrim.a2-add-scrim>.modal.a2-add-drawer{width:100vw;height:auto;max-height:100%;border-radius:18px 18px 0 0}
+}
+@media (max-width:860px) and (prefers-reduced-motion:no-preference){
+  .wbp .scrim.a2-add-scrim>.modal.a2-add-drawer{animation:a2-sheet-up .24s cubic-bezier(.2,.8,.2,1)}
+}
