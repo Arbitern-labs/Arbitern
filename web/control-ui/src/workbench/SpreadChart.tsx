@@ -21,6 +21,7 @@ import { fillGaps, type ChartPoint, type LegRef } from "./historyFill";
 import { countdownText, fundingDiff, signedText, type LegView } from "./cardModel";
 import { fundingSteps, loadRateHistory, premiumBuckets, type RateHistory, type RateHistoryStatus } from "./rateHistory";
 import { t } from "../i18n";
+import { Sk, SkGroup, SkRows } from "../ui/Skeleton";
 
 export const PERIODS: SpreadHistoryPeriod[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const PERIOD_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
@@ -551,7 +552,7 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
     const raw = Math.abs(top - bottom) / 100, mag = 10 ** Math.floor(Math.log10(raw)), step = (raw / mag >= 5 ? 5 : raw / mag >= 2 ? 2 : 1) * mag;
     return Number((Math.round(v / step) * step).toPrecision(8));
   };
-  const empty = points.length < 2 && (liveMid == null || !Number.isFinite(conv(liveMid))) ? (error ?? (history ? t("暂无价差历史") : t("正在读取价差历史…"))) : null;
+  const empty = points.length < 2 && (liveMid == null || !Number.isFinite(conv(liveMid))) ? (error ?? (history ? t("暂无价差历史") : null)) : null;
   return (<>
     {indicators ? <IndicatorBar legs={indicators} shown={shown} since={firstSample()} status={histStatus} onToggle={toggle} /> : null}
     <div className="wb-chart" ref={wrapRef}
@@ -582,7 +583,7 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
       onPointerLeave={() => { if (!dragRef.current) setHover(false); }}>
       <div className="lw" ref={hostRef} role="img" aria-label={t("价差走势：中位价差与入场 / 出场线")} />
       {hasEst && !empty ? <div className="note">{t("虚线：本地无数据，按交易所成交价估算，非可成交{0}", [(isRatio ? t("比值") : t("价差")).toLowerCase()])}</div> : null}
-      {empty ? <div className="empty">{empty}</div> : null}
+      {empty ? <div className="empty">{empty}</div> : points.length < 2 && !history && !error ? <SkGroup label={t("正在读取价差历史")} className="sk-chart"><Sk w="100%" h="100%" r={6} /></SkGroup> : null}
       <div className="tip" ref={tipRef} />
       <div className="tip hover" ref={hoverTipRef} />
     </div>

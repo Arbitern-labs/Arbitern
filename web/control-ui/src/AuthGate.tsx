@@ -2,7 +2,7 @@
 //! 验证由后端完成，浏览器仅在绑定过程中展示临时密钥。
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Input, QRCode, Skeleton, type InputProps } from "antd";
+import { Input, QRCode, type InputProps } from "antd";
 import {
   confirmSetup,
   ControlApiError,
@@ -13,6 +13,7 @@ import {
   type TotpEnrollment,
 } from "./api/control-api";
 import { t } from "./i18n";
+import { SHELL_SKELETON_HTML } from "./ui/shellSkeletonHtml";
 
 type GateMode = "loading" | "setup-code" | "offer" | "enroll" | "login" | "ready";
 
@@ -60,11 +61,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   if (mode === "ready") return <>{children}</>;
   if (mode === "loading") {
-    return (
-      <AuthPanel title={t("正在检查访问状态")} error={error}>
-        <Skeleton active paragraph={{ rows: 2 }} />
-      </AuthPanel>
-    );
+    // 访问检查期间沿用启动骨架（控制台轮廓）；只有连不上时才显示错误。
+    if (!error) return <div style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: SHELL_SKELETON_HTML }} />;
+    return <AuthPanel title={t("无法连接控制台")} error={error}>{null}</AuthPanel>;
   }
   if (mode === "setup-code") {
     return (

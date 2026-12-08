@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { getHostMetrics, getHostMetricsHistory, type HostHistory, type HostHistoryRange, type HostMetrics as HostMetricsView, type HostSample } from "../api/control-api";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
+import { Sk, SkGroup } from "../ui/Skeleton";
 
 const GB = 1024 ** 3;
 export const gbText = (bytes: number) => (bytes / GB).toFixed(bytes >= 100 * GB ? 0 : 1);
@@ -183,7 +184,13 @@ export function HostMetrics() {
               ? history.points.length
                 ? METRICS.map((metric) => <Spark key={metric.key} history={history} metric={metric} hover={hover} onHover={setHover} />)
                 : <p className="a2-hh-note">{t("还没有历史数据。后台每分钟记录一次，几分钟后再来看。")}</p>
-              : <p className="a2-hh-note">{failed ? t("读取历史失败，稍后自动重试。") : t("正在读取…")}</p>}
+              : failed ? <p className="a2-hh-note">{t("读取历史失败，稍后自动重试。")}</p>
+                : <SkGroup label={t("正在读取机器资源历史")}>{METRICS.map((metric) => (
+                  <div key={metric.key} className="a2-hh-m">
+                    <div className="a2-hh-mh"><b>{t(metric.label)}</b><Sk w={150} h={10} /></div>
+                    <Sk w="100%" h={64} r={6} style={{ display: "block" }} />
+                  </div>
+                ))}</SkGroup>}
             <p className="a2-hh-foot">{t("每分钟记录一次，最多保留 7 天；虚线为 75% / 90%。")}{disk ? ` ${t("磁盘为数据目录所在的盘。")}` : ""}</p>
           </div>
         </div>

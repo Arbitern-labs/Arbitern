@@ -7,6 +7,7 @@ import { isAbort, message } from "../hedgingModel";
 import { t } from "../i18n";
 import { refreshPluginRegistry } from "./PluginHost";
 import { SGrp, SItem, Tgl } from "./settingsKit";
+import { Sk, SkGroup, SkRows } from "../ui/Skeleton";
 
 type Status = { text: string; bad: boolean } | null;
 
@@ -159,7 +160,7 @@ export function PluginPackages({ ask }: { ask: (request: { title: string; body: 
     </div>
     {status ? <div className={`pnote ${status.bad ? "warn" : ""}`} role={status.bad ? "alert" : "status"}>{status.text}</div> : null}
     <SGrp title={t("已安装插件")} side={<small>{items?.length ?? 0} {t("个")}</small>}>
-      {items == null ? <div className="sys-empty">{t("正在读取…")}</div> : !items.length ? <div className="sys-empty">{t("还没有插件")}</div> : (
+      {items == null ? <SkRows rows={3} cols={[30, 16, 34]} label={t("正在读取插件")} /> : !items.length ? <div className="sys-empty">{t("还没有插件")}</div> : (
         <table className="g"><thead><tr><th>{t("插件")}</th><th>{t("来源")}</th><th>{t("状态")}</th><th>{t("启用")}</th><th className="r" /></tr></thead>
           <tbody>{items.map((item) => <tr key={item.id} className={expanded === item.id ? "selrow" : ""}>
             <td><b>{item.title}</b><div className="s2 num">{item.id} · v{item.version}</div>{item.description ? <div className="s2">{item.description}</div> : null}</td>
