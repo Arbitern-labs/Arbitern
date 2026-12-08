@@ -4,7 +4,7 @@
 //! 插件清单独立读取，选中已配置的插件后才挂载沙箱面板。面板卸载或重载时关闭消息通道。
 //! 顶栏有命令面板（⌘K 或 /）与添加价差（N）；底部面板为持仓 / 订单 / 成交 / 资金费 / 回合 / 日志，可最小化；状态栏显示下单延迟、权益、今日净收益与最高风险。
 //! 添加价差先加入自选（创建监控组合），设置规则与编辑策略都在策略窗口里进行；策略卡片可创建 A/B 两腿对调的反向卡片（同样经设置规则窗口）。卸载时各数据源各自取消请求。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AccountView, HedgingLeg, HedgingRecord, OpportunityView, RegisteredMarketView, SpreadHistoryPeriod, SpreadHistorySource } from "../api/contracts";
 import { closeHedging, createOpportunity, deleteHedging, deleteOpportunity, listAccounts, listHaltedMarkets, listOpportunityMetrics, rebalanceHedging, searchMarkets, updateHedging, updateOpportunity } from "../api/control-api";
 import { useControlPlane } from "../useControlPlane";
@@ -41,6 +41,7 @@ import "./proto.css";
 import { t } from "../i18n";
 import { WorkbenchSkeleton } from "./WorkbenchSkeleton";
 import { parseRoute, routePath } from "./route";
+import { PageActive } from "../usePageVisible";
 
 
 type Editor =
@@ -156,6 +157,13 @@ export function Workbench() {
   const initialRoute = useMemo(() => parseRoute(window.location.pathname), []);
   const [page, setPage] = useState<Page>(initialRoute.page);
   const [settingsPath, setSettingsPath] = useState<string | null>(initialRoute.settings);
+  const [visited, setVisited] = useState<ReadonlySet<Page>>(() => new Set([initialRoute.page]));
+  useEffect(() => { setVisited((cur) => (cur.has(page) ? cur : new Set(cur).add(page))); }, [page]);
+  const keep = (key: Page, node: ReactNode) => (visited.has(key) || page === key ? (
+    <PageActive.Provider key={key} value={page === key}>
+      <div className="wb-keep" hidden={page !== key}>{node}</div>
+    </PageActive.Provider>
+  ) : null);
   const pluginRegistry = usePluginRegistry();
   const plugins = useMemo(() => pluginRegistry ?? [], [pluginRegistry]);
   const plugin = plugins.find(({ id }) => page === `plugin:${id}`);
@@ -513,7 +521,9 @@ export function Workbench() {
         accounts={accounts} onPage={setPage} onPalette={() => setPalette(true)} onAdd={() => setAdding(true)}
         onManage={(target) => { setPage("settings"); setSettingsTarget((cur) => ({ target, n: (cur?.n ?? 0) + 1 })); }} />
 
-      {page === "watch" ? (
+      {/* 访问过的页面切走后保留（隐藏、不卸载），切回时立刻显示上次的数据，并在后台刷新；
+          隐藏期间 PageActive 为 false，页面里的轮询随之暂停。 */}
+      {keep("watch", (
         <main className="wbp wb-main a2w" data-theme={theme}>
           {loading && !items.length ? <WorkbenchSkeleton />
             : error && !items.length ? <div className="wb-empty"><b>{t("策略读取失败")}</b><span>{error}</span></div>
@@ -544,17 +554,13 @@ export function Workbench() {
                 {listItems.length ? null : <button type="button" className="btn primary" onClick={() => setAdding(true)}>{t("+ 添加价差")}</button>}</div></div>}
             </>}
         </main>
-      ) : page === "profit" ? (
-        <ProfitPage theme={theme} records={items} views={views} onOpen={(id) => { setPage("watch"); openDetail(id); }} />
-      ) : page.startsWith("plugin:") && !plugin ? (
-        <PluginPageSkeleton />
-      ) : plugin ? (
-        <PluginHost key={plugin.id} plugin={plugin} theme={theme} prepareWatch={preparePluginWatch}
-          lookupWatch={pluginWatchLookup} openWatch={openExisting} />
-      ) : (
-        <SettingsPage theme={theme} snapshot={snapshot} latency={latency.snapshot} records={items} views={views} target={settingsTarget}
-          path={settingsPath} onPath={setSettingsPath} />
-      )}
+      ))}
+      {keep("profit", <ProfitPage theme={theme} records={items} views={views} onOpen={(id) => { setPage("watch"); openDetail(id); }} />)}
+      {keep("settings", <SettingsPage theme={theme} snapshot={snapshot} latency={latency.snapshot} records={items} views={views} target={settingsTarget}
+          path={settingsPath} onPath={setSettingsPath} />)}
+      {plugins.map((p) => keep(`plugin:${p.id}`, <PluginHost plugin={p} theme={theme} prepareWatch={preparePluginWatch}
+          lookupWatch={pluginWatchLookup} openWatch={openExisting} />))}
+      {page.startsWith("plugin:") && !plugin ? <PluginPageSkeleton /> : null}
 
       <div className="wb-split-h" aria-hidden="true" />
       <Terminal theme={theme} records={items} views={views} selectedId={selectedId} min={termMin} onMin={toggleTerm} loading={loading && !items.length}
