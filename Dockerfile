@@ -29,7 +29,9 @@ COPY web/control-ui/package.json web/control-ui/package-lock.json ./
 RUN --mount=type=cache,id=arbitern-npm,target=/root/.npm,sharing=locked \
     npm ci --no-audit --no-fund
 COPY web/control-ui/ ./
-RUN npm run build
+# 发布构建通过 BuildKit secret 传入 SENTRY_AUTH_TOKEN，上传前端 source map；
+# 未提供时照常构建。token 只在这一步可见，不进入镜像层。
+RUN --mount=type=secret,id=sentry_auth_token,env=SENTRY_AUTH_TOKEN npm run build
 
 FROM ui-builder AS plugin-builder
 

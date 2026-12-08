@@ -177,6 +177,8 @@ ports:
 
 界面語言：全新部署第一次打開控制檯時選擇中文或 English，選擇保存在數據卷的 `control/ui-preferences.json`，之後 Dokploy 自動更新、重建鏡像都會沿用；也可以在部署時設置 `ARBITERN_LANGUAGE=en` 跳過選擇。已有賬戶的舊部署升級後默認保持中文，可在「設置 → 導出與關於」切換。
 
+錯誤上報：默認把程序錯誤上報到 Sentry 以便修復問題，不收集 IP、Cookie、請求頭和請求體，Session Replay 遮蓋全部文字和輸入。不想上報時在環境變量裏設置 `ARBITERN_ERROR_REPORTING=off`，重啓後前後端都不再上報。
+
 容器內部仍使用 `ARBITERN_CONTROL_HOST=0.0.0.0`，但 Docker 只發布到宿主機 loopback。`ARBITERN_AUTH_REQUIRED=true` 允許使用應用內可選 TOTP：未綁定時不增加應用登錄，綁定後才啓用 Session/CSRF Gate。該開關不驗證 Cloudflare 身份；外部 HTTPS、Access Policy 和 JWT 校驗都由 Cloudflare 入口承擔。
 
 ## 停止和升級

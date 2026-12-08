@@ -3,6 +3,8 @@
 //! 启动顺序：读取后端保存的语言（失败时用本浏览器上次的语言，最后回退中文）→ 全新部署尚未
 //! 选择时显示语言选择页 → 激活语言（英文按需加载词典）→ 动态加载控制台页面树。语言必须在
 //! 业务模块求值前确定，因此控制台模块只通过动态 import 加载。
+import * as Sentry from "@sentry/react";
+import { initErrorReporting } from "./instrument";
 import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { loadUiPreferences } from "./api/control-api";
@@ -14,7 +16,12 @@ import "./styles.css";
 import "./workspace-tabs.css";
 
 const LANGUAGE_CACHE_KEY = "arbitern.language";
-const root = createRoot(document.getElementById("root")!);
+const root = createRoot(document.getElementById("root")!, {
+  // React 19 错误钩子：未被边界捕获、被边界捕获和自动恢复的渲染错误都上报 Sentry。
+  onUncaughtError: Sentry.reactErrorHandler(),
+  onCaughtError: Sentry.reactErrorHandler(),
+  onRecoverableError: Sentry.reactErrorHandler(),
+});
 const render = (node: ReactNode) => root.render(<StrictMode>{node}</StrictMode>);
 
 function cachedLanguage(): Language {
@@ -26,6 +33,7 @@ function cachedLanguage(): Language {
 }
 
 async function boot() {
+  await initErrorReporting();
   const saved = await loadUiPreferences().then((preferences) => preferences.language, () => cachedLanguage());
   const language = saved ?? await new Promise<Language>((resolve) => render(<LanguagePicker onPick={resolve} />));
   try {
@@ -39,6 +47,7 @@ async function boot() {
 }
 
 void boot();
+
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {

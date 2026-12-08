@@ -2264,3 +2264,12 @@ fn arbitern_exchange_stream_payloads_preserve_the_public_wire_shape() {
         })
     );
 }
+
+#[test]
+fn error_reporting_defaults_on_and_env_can_turn_it_off() {
+    assert!(super::error_reporting_enabled_from(None));
+    assert!(super::error_reporting_enabled_from(Some("on")));
+    for value in ["off", "FALSE", "0", "no", " disabled "] {
+        assert!(!super::error_reporting_enabled_from(Some(value)), "{value}");
+    }
+}

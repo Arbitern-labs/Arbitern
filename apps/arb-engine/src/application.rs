@@ -50,10 +50,12 @@ use arb_ports::{
     AccountRepositoryPort, account_repository::AccountView, trading_reset::ResetRestart,
 };
 use arb_ports::{AdapterStatus, MarketPipelineControl, PairCatalogStatePort};
+use sentry::integrations::tracing::{ErrorLayer, LogLayer as SentryLogLayer, SpanLayer};
 use std::{env, path::PathBuf, sync::Arc};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
 pub(crate) struct Application {
     trading_reset: Arc<TradingReset>,
@@ -885,9 +887,13 @@ fn initialize_tracing() -> (
     let fmt_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let persistence_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // Sentry：INFO 及以上的 span 作为性能追踪、WARN 及以上作为日志、ERROR 另建 Issue。
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_filter(fmt_filter))
         .with(log_layer.with_filter(persistence_filter))
+        .with(SpanLayer::new().with_filter(LevelFilter::INFO))
+        .with(SentryLogLayer::new().with_filter(LevelFilter::WARN))
+        .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
     (operator_log_emitter, log_receiver, dropped_logs)
 }
