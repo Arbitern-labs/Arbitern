@@ -73,7 +73,7 @@
 .wb-pages button{position:relative;border:0;background:none;cursor:pointer;padding:0 10px;font-size:13px;display:inline-flex;align-items:center;gap:6px}
 .wb-pages button.on{font-weight:600}
 .wb-pages button.on::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;background:var(--accent)}
-.wb-pages .n{font-family:var(--font-num);font-size:10.5px;font-weight:400}
+.wb-pages .n{font-family:var(--font-num);font-size:11px;font-weight:400}
 .wb-top .sp{flex:1}
 .wb-conn{display:inline-flex;align-items:center;gap:6px;font-size:12px}
 .wb-conn i{width:7px;height:7px;border-radius:50%;background:var(--warn)}
@@ -100,10 +100,10 @@
 .wb-legs{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);gap:3px 10px;padding:6px 9px 7px;border-top:1px solid var(--line);font-size:11.5px;align-items:baseline}
 .wb-legs .k{font-size:11px;white-space:nowrap}
 .wb-legs .c{font-family:var(--font-num);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wb-legs .c i{font-style:normal;font-size:10.5px}
+.wb-legs .c i{font-style:normal;font-size:11px}
 .wb-legs .h{font-family:var(--font-ui);font-size:11px}
 .wb-legs .c.h{display:flex;align-items:center;justify-content:flex-end;gap:4px}
-.wb-legs .c.h .legtag{font-size:10px;line-height:15px;padding:0 4px}
+.wb-legs .c.h .legtag{font-size:11px;line-height:15px;padding:0 4px}
 .wb-legs .c.warn{color:var(--warn)}
 .wb-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--line)}
 .wb-kv>div{display:flex;flex-direction:column;gap:1px;padding:3px 9px;font-size:11.5px;min-width:0}
@@ -156,7 +156,7 @@
 .wb-quote .k{font-size:11px;white-space:nowrap}
 .wb-quote .v{font-family:var(--font-num);font-size:15px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wb-quote .q:first-child .v{font-size:17px}
-.wb-quote .s{font-family:var(--font-num);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-quote .s{font-family:var(--font-num);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wb-round{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;padding:7px 12px;border-bottom:1px solid var(--line);background:var(--panel);flex:none}
 .wb-round .pnl{display:flex;flex-direction:column;min-width:112px;padding-right:16px;margin-right:16px;border-right:1px solid var(--line)}
 .wb-round .pnl .k{font-size:11px}
@@ -178,7 +178,7 @@
 .wb-px .sub>div{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:11.5px;line-height:1.6}
 .wb-px .sub .k{font-size:11px;white-space:nowrap;opacity:.85}
 .wb-px .sub .v{font-family:var(--font-num);white-space:nowrap}
-.wb-px .sub .s{margin-left:auto;font-family:var(--font-num);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.7}
+.wb-px .sub .s{margin-left:auto;font-family:var(--font-num);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.7}
 .wb .wb-px .v.mute{opacity:.5}
 /* 右栏里的盈亏条：竖排一行一项，盈亏在最上面 */
 /* 只看行情的报价仍是格子条：3 格时头一格占满，A、B 盘口价并排 */
@@ -196,7 +196,7 @@
 .wb-ind .v .k{margin-left:6px;opacity:.7}
 .wb-ind .since{margin-left:auto;opacity:.6;white-space:nowrap}
 .wb-ind .nohist{display:inline-flex;align-items:center;gap:4px;color:var(--warn,var(--text-2,var(--text)));opacity:.85;white-space:nowrap}
-.wb-chart .note{position:absolute;left:8px;top:4px;font-size:11px;opacity:.75;pointer-events:none;z-index:2}
+.wb-chart .note{position:absolute;left:8px;top:4px;font-size:12px;opacity:.85;pointer-events:none;z-index:2}
 .wb-chart .empty{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;pointer-events:none;z-index:2;background:var(--panel)}
 .wb-chart .tip{position:absolute;pointer-events:none;display:none;padding:5px 8px;background:var(--raise);border:1px solid var(--line-2);border-radius:4px;font-size:11.5px;white-space:nowrap;box-shadow:var(--shadow);z-index:2}
 .wb-chart .tip.hover{font-family:var(--font-num);line-height:19px}
@@ -224,13 +224,13 @@
 .st-tags span{font-size:11px;line-height:18px;padding:0 6px;border:1px solid var(--line-2);border-radius:3px}
 .st-oc{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 10px;border:1px solid var(--accent);border-radius:4px;background:var(--accent-weak);font-size:12.5px}
 .st-close{width:100%;justify-content:center;margin-top:12px;height:30px!important;border-color:var(--down)!important}
-.negtag{font-style:normal;font-size:10.5px;line-height:15px;margin-left:6px;padding:0 5px;border-radius:3px;border:1px solid var(--warn);color:var(--warn)}
+.negtag{font-style:normal;font-size:11px;line-height:15px;margin-left:6px;padding:0 5px;border-radius:3px;border:1px solid var(--warn);color:var(--warn)}
 .pnote{font-size:12px;line-height:1.5}
 .sdirty{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;padding:8px 10px;border:1px solid var(--warn);border-radius:4px;background:var(--warn-weak);font-size:12px}
 .sdirty .sp{flex:1}
 .rec-row{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:7px;align-items:center;font-size:12px;padding:4px 0;border-bottom:1px solid var(--line)}
 .rec-row>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.errcount{margin-left:6px;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:8px;border:1px solid var(--line-2)}
+.errcount{margin-left:6px;font-size:11px;line-height:16px;padding:0 6px;border-radius:8px;border:1px solid var(--line-2)}
 .errcount.live{border-color:var(--down);color:var(--down)}
 .err-row{padding:5px 0 6px;border-bottom:1px solid var(--line);font-size:12px}
 .err-row .meta{display:flex;justify-content:space-between;gap:8px;font-size:11px;opacity:.75}
@@ -337,7 +337,7 @@
 .wbp .self-check-table th:nth-child(5){width:86px}
 .wbp .self-check-table th:nth-child(6){width:72px}
 .wbp .self-check-table th:nth-child(8){width:68px}
-.wbp .self-check-category{margin:0;font-size:10px}
+.wbp .self-check-category{margin:0;font-size:11px}
 .wbp .self-check-table tr.grp td{height:30px;padding-top:4px;padding-bottom:4px;background:var(--panel-2);color:var(--text)}
 .wbp .self-check-table tr.grp td b{font-weight:600}
 .wbp .self-check-message{display:block;margin-top:3px;color:var(--text-2);white-space:normal;line-height:1.35;max-width:380px}
@@ -380,7 +380,7 @@
 .wbp .rn-head{font-weight:600;color:var(--text)}
 .wbp .rn-head em{font-style:normal;font-weight:400;margin-left:6px;font-size:11px;color:var(--text-2)}
 .wbp .rn-item{display:flex;gap:8px;align-items:baseline;line-height:1.5;padding:2px 6px;border-radius:3px}
-.wbp .rn-level{flex:none;font-size:10.5px;font-weight:600;padding:0 5px;border-radius:3px;border:1px solid var(--line-2);color:var(--text-2)}
+.wbp .rn-level{flex:none;font-size:11px;font-weight:600;padding:0 5px;border-radius:3px;border:1px solid var(--line-2);color:var(--text-2)}
 .wbp .rn-item.major{background:var(--warn-weak)}
 .wbp .rn-item.major .rn-level{color:var(--warn);border-color:var(--warn)}
 .wbp .rn-item.major>span{color:var(--text);font-weight:600}
@@ -431,7 +431,7 @@
 .wb .pf-stats dd small{font-family:var(--font-ui);font-size:11px;font-weight:400;opacity:.62;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wb .pf-cal{--cell:15px;overflow:hidden}
 .wb .pf-cal-body{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
-.wb .pf-cal-week{display:grid;grid-template-rows:repeat(7,var(--cell));gap:3px;font-size:9.5px;line-height:var(--cell);opacity:.6}
+.wb .pf-cal-week{display:grid;grid-template-rows:repeat(7,var(--cell));gap:3px;font-size:11px;line-height:var(--cell);opacity:.6}
 .wb .pf-cal-grid{display:grid;grid-template-rows:repeat(7,var(--cell));gap:3px}
 .wb .pf-cell{width:var(--cell);height:var(--cell);padding:0;border:0;border-radius:2px;background:var(--panel-2);cursor:default}
 .wb .pf-cell.g{background:color-mix(in srgb,var(--up) var(--lv),var(--panel-2));cursor:pointer}
@@ -452,7 +452,7 @@
 .wb .pf-rank-row.dim{opacity:.45}
 .wb .pf-rank-row>.num{text-align:right}
 .wb .pf-rank-name{display:flex;flex-direction:column;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wb .pf-rank-name small{font-size:10.5px;opacity:.6}
+.wb .pf-rank-name small{font-size:11px;opacity:.6}
 .wb .pf-table-wrap{overflow-x:auto}
 .wb .pf-table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}
 .wb .pf-table th{font-weight:500;font-size:11px;opacity:.65;text-align:left;padding:5px 10px;border-bottom:1px solid var(--line)}

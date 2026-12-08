@@ -34,7 +34,7 @@
 .wbp[data-theme=light]{color-scheme:light}
 :where(.wbp) button,:where(.wbp) input{font:inherit;color:inherit}
 :where(.wbp) .num{font-family:var(--font-num);font-variant-numeric:tabular-nums slashed-zero;letter-spacing:-.01em}
-:where(.wbp) kbd{font-family:var(--font-num);font-size:10.5px;line-height:14px;padding:0 4px;border:1px solid var(--line-2);border-bottom-width:2px;border-radius:3px;color:var(--text-2);background:var(--panel-2)}
+:where(.wbp) kbd{font-family:var(--font-num);font-size:11px;line-height:14px;padding:0 4px;border:1px solid var(--line-2);border-bottom-width:2px;border-radius:3px;color:var(--text-2);background:var(--panel-2)}
 :where(.wbp) .up{color:var(--up)}:where(.wbp) .down{color:var(--down)}:where(.wbp) .warn{color:var(--warn)}:where(.wbp) .mute{color:var(--text-3)}:where(.wbp) .dim{color:var(--text-2)}:where(.wbp) .acc{color:var(--accent)}:where(.wbp) .exi{color:var(--exit)}
 :where(.wbp) [data-tip]{cursor:default}
 :where(.wbp) .u-tip{text-decoration:underline dotted var(--text-3);text-underline-offset:3px}
@@ -57,7 +57,7 @@
 :where(.wbp) .btn:hover{border-color:var(--text-3)}
 :where(.wbp) .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:500}
 :where(.wbp) .btn.primary:hover{filter:brightness(1.08)}
-:where(.wbp) .btn.primary kbd{background:transparent;border-color:currentColor;color:inherit;opacity:.6}
+:where(.wbp) .btn.primary kbd{background:transparent;border-color:currentColor;color:inherit;opacity:.8}
 :where(.wbp) .btn.ghost{background:transparent;border-color:transparent;color:var(--text-2)}
 :where(.wbp) .btn.ghost:hover{background:var(--panel-2);color:var(--text)}
 :where(.wbp) .btn.danger{color:var(--down);border-color:var(--down-weak);background:transparent}
@@ -110,8 +110,8 @@
 :where(.wbp) .dot.watch{border:1.5px dotted var(--text-3)}
 :where(.wbp) .dot.error{background:var(--down);box-shadow:0 0 0 3px var(--down-weak)}
 :where(.wbp) .dot.stale{background:var(--warn)}
-:where(.wbp) .tagm{font-size:10.5px;font-weight:400;color:var(--exit);border:1px solid var(--exit-weak);padding:0 4px;border-radius:3px;line-height:15px}
-:where(.wbp) .wst{font-size:10.5px;font-weight:400;color:var(--text-3)}
+:where(.wbp) .tagm{font-size:11px;font-weight:400;color:var(--exit);border:1px solid var(--exit-weak);padding:0 4px;border-radius:3px;line-height:15px}
+:where(.wbp) .wst{font-size:11px;font-weight:400;color:var(--text-3)}
 :where(.wbp) .wst.err{color:var(--down)}:where(.wbp) .wst.warn{color:var(--warn)}
 @keyframes fu{from{background:var(--up-weak)}to{background:transparent}}
 @keyframes fd{from{background:var(--down-weak)}to{background:transparent}}
@@ -122,7 +122,7 @@
 :where(.wbp) .page:hover{color:var(--text)}
 :where(.wbp) .page.on{color:var(--text);font-weight:500}
 :where(.wbp) .page.on::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;background:var(--accent)}
-:where(.wbp) .page .n{font-family:var(--font-num);font-size:10.5px;color:var(--text-3);font-weight:400}
+:where(.wbp) .page .n{font-family:var(--font-num);font-size:11px;color:var(--text-3);font-weight:400}
 :where(.wbp) .opage{display:none;background:var(--panel);flex-direction:column;min-width:0;min-height:0}
 :where(.wbp) .rpage{display:none;flex-direction:column;min-width:0;min-height:0;background:var(--panel)}
 :where(.wbp) .rpage .terminal{flex:1;display:flex}
@@ -268,7 +268,7 @@
 :where(.wbp) .tab:hover{color:var(--text)}
 :where(.wbp) .tab.on{color:var(--text)}
 :where(.wbp) .tab.on::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;background:var(--accent)}
-:where(.wbp) .tab .n{font-family:var(--font-num);font-size:10.5px;color:var(--text-3)}
+:where(.wbp) .tab .n{font-family:var(--font-num);font-size:11px;color:var(--text-3)}
 :where(.wbp) .tab .n.attn{color:var(--warn)}
 :where(.wbp) .tbar .right{margin-left:auto;display:flex;align-items:center;gap:10px;padding-right:6px;font-size:12px;color:var(--text-2)}
 :where(.wbp) .tbody{flex:1;overflow:auto}
@@ -319,7 +319,7 @@
 :where(.wbp) .palette{width:min(580px,94vw);background:var(--panel);border:1px solid var(--line-2);border-radius:6px;overflow:hidden;box-shadow:var(--shadow)}
 :where(.wbp) .palette input{width:100%;height:44px;border:0;border-bottom:1px solid var(--line);background:transparent;padding:0 14px;font-size:14px;outline:none}
 :where(.wbp) .plist{max-height:52vh;overflow:auto;padding:4px}
-:where(.wbp) .pgroup{font-size:10.5px;color:var(--text-3);padding:8px 10px 3px;letter-spacing:.06em}
+:where(.wbp) .pgroup{font-size:11px;color:var(--text-3);padding:8px 10px 3px;letter-spacing:.06em}
 :where(.wbp) .pitem{display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:4px;cursor:pointer}
 :where(.wbp) .pitem .s2{color:var(--text-3);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.wbp) .pitem .k{margin-left:auto;flex:none}
@@ -550,16 +550,16 @@
 :where(.wbp) .clegs2{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);gap:3px 10px;padding:6px 9px 7px;border-top:1px solid var(--line);font-size:11.5px;align-items:baseline}
 :where(.wbp) .clegs2 .k{font-size:11px;white-space:nowrap}
 :where(.wbp) .clegs2 .c{font-family:var(--font-num);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-:where(.wbp) .clegs2 .c i{font-style:normal;font-size:10.5px}
+:where(.wbp) .clegs2 .c i{font-style:normal;font-size:11px}
 :where(.wbp) .clegs2 .h{font-family:var(--font-ui);font-size:11px}
 :where(.wbp) .clegs2 .c.h{display:flex;align-items:center;justify-content:flex-end;gap:4px}
-:where(.wbp) .clegs2 .c.h .legtag{font-size:10px;line-height:15px;padding:0 4px}
+:where(.wbp) .clegs2 .c.h .legtag{font-size:11px;line-height:15px;padding:0 4px}
 :where(.wbp) .clegs2 .c.warn{color:var(--warn)}
 :where(.wbp) .cgrid.dense .clegs2{display:none}
-:where(.wbp) .cmid .t{font-size:10.5px;margin-top:2px}
+:where(.wbp) .cmid .t{font-size:11px;margin-top:2px}
 :where(.wbp) .cspark{height:34px}
 :where(.wbp) .card .gauge{padding:1px 9px 6px}
-:where(.wbp) .card .glbl{margin-top:4px;font-size:10.5px}
+:where(.wbp) .card .glbl{margin-top:4px;font-size:11px}
 :where(.wbp) .cpos{padding:3px 9px;font-size:11.5px}
 :where(.wbp) .ckv>div{padding:3px 9px;font-size:11.5px}
 :where(.wbp) .ckv .k,:where(.wbp) .cpos .k{font-size:11px}
@@ -641,8 +641,8 @@
 :where(.wbp) .strows>div>b{min-width:0}
 :where(.wbp) .strows b{font-family:var(--font-num);font-weight:400;text-align:right;overflow-wrap:anywhere}
 :where(.wbp) .stoc{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 10px;border:1px solid var(--accent);border-radius:4px;background:var(--accent-weak);font-size:12.5px}
-:where(.wbp) .negtag{font-style:normal;font-size:10.5px;line-height:15px;margin-left:6px;padding:0 5px;border-radius:3px;border:1px solid var(--warn);color:var(--warn)}
-:where(.wbp) .sm-form .sf.neg>label::after{content:"负开";margin-left:6px;padding:0 5px;border:1px solid var(--warn);border-radius:3px;color:var(--warn);font-size:10.5px;font-weight:400}
+:where(.wbp) .negtag{font-style:normal;font-size:11px;line-height:15px;margin-left:6px;padding:0 5px;border-radius:3px;border:1px solid var(--warn);color:var(--warn)}
+:where(.wbp) .sm-form .sf.neg>label::after{content:"负开";margin-left:6px;padding:0 5px;border:1px solid var(--warn);border-radius:3px;color:var(--warn);font-size:11px;font-weight:400}
 :where(.wbp) .smoc{margin:14px 0 2px;padding:9px 12px;border:1px solid var(--accent);border-radius:4px;background:var(--accent-weak);font-size:13px}
 :where(.wbp) .stclose{width:100%;justify-content:center;margin-top:12px;height:30px;border-color:var(--down)!important}
 :where(.wbp) .stags{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px}
@@ -739,7 +739,7 @@
 :where(.wbp) .iquote .k{font-size:11px;color:var(--text-3);white-space:nowrap}
 :where(.wbp) .iquote .v{font-size:15px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 :where(.wbp) .iquote .q:first-child .v{font-size:17px;letter-spacing:-.01em}
-:where(.wbp) .iquote .s{font-size:10.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(.wbp) .iquote .s{font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 :where(.wbp) .iquote .v.acc{color:var(--accent)}:where(.wbp) .iquote .v.exi{color:var(--exit)}
 /* 本回合条：紧跟报价条，左侧大号本回合收益，右侧持仓与收益构成；空仓时结构不变，开仓前后高度不跳动 */
 :where(.wbp) .ipos{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;padding:7px 12px;border-bottom:1px solid var(--line);background:var(--panel);flex:none}
@@ -961,7 +961,7 @@
 :where(.wbp) .position-metric small{color:var(--text-3);font-size:11px}
 :where(.wbp) .position-metric b{font-weight:650;font-size:18px}
 :where(.wbp) .position-metric:first-child b{font-size:23px}
-:where(.wbp) .position-metric b span{font-size:10px;color:var(--text-3)}
+:where(.wbp) .position-metric b span{font-size:11px;color:var(--text-3)}
 :where(.wbp) .position-breakdown b,:where(.wbp) .position-carry b{font-size:13px}
 @media (max-width:430px), (min-width:861px) and (max-width:1000px){
   :where(.wbp) .position-breakdown{display:none}
@@ -980,7 +980,7 @@
 :where(.wbp) .psym{font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 :where(.wbp) .pswap{color:var(--text-3);font-size:14px;flex:none}
 :where(.wbp) .pbadges{display:flex;gap:4px;flex-wrap:nowrap;overflow:hidden;max-width:220px;mask-image:linear-gradient(90deg,#000 88%,transparent)}
-:where(.wbp) .pbadges .badge{font-size:10.5px;line-height:17px;padding:0 6px}
+:where(.wbp) .pbadges .badge{font-size:11px;line-height:17px;padding:0 6px}
 :where(.wbp) .pcopy{flex:none;margin-right:auto}
 :where(.wbp) .legs{border-top:0;overflow:auto;min-width:0;padding:0 6px 6px}
 :where(.wbp) table.g{font-size:12.5px}
@@ -1056,7 +1056,7 @@
 :where(.wbp) .lc{background:var(--panel-2);border-radius:12px;padding:9px;display:flex;flex-direction:column;gap:7px;min-width:0}
 :where(.wbp) .lc>span{display:block}
 :where(.wbp) .lch{display:flex;align-items:center;justify-content:space-between;gap:6px}
-:where(.wbp) .ioc{font-size:10.5px;color:var(--text-3)}
+:where(.wbp) .ioc{font-size:11px;color:var(--text-3)}
 :where(.wbp) .lcn{display:flex;align-items:center;gap:6px;font-size:12.5px;min-width:0;white-space:nowrap}
 :where(.wbp) .lcn b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
 :where(.wbp) .lcn .mute{font-size:11.5px}
@@ -1332,7 +1332,7 @@
 
 /* 兩腿行情表：價格下方小字為第一檔掛單額；表更矮，空間留給圖表 */
 :where(.wbp) .qt td{height:38px}
-:where(.wbp) .qt .q2 small{font-size:10.5px;line-height:1.2}
+:where(.wbp) .qt .q2 small{font-size:11px;line-height:1.2}
 :where(.wbp) .qt .q2 small.warn{color:var(--warn)}
 :where(.wbp) .mrow .mch .mute,:where(.wbp) .mrow .mch .warn{font-size:11px;margin-left:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (min-width:861px) and (max-width:1500px){:where(.wbp) .ctabs{gap:4px}:where(.wbp) .ctab{padding:0 10px}:where(.wbp) .tfs button{padding:0 6px}}
@@ -1526,9 +1526,9 @@
 :where(.wbp) .a2-vstack{display:flex;align-items:center}
 :where(.wbp) .a2-vstack .vb,:where(.wbp) .a2-vstack i{width:24px;height:24px;border-radius:50%;border:2px solid var(--bg);background:var(--panel-2);margin-left:-8px}
 :where(.wbp) .a2-vstack .vb:first-child{margin-left:0}
-:where(.wbp) .a2-vstack i{display:grid;place-items:center;font-style:normal;font-size:10.5px;color:var(--text-2)}
+:where(.wbp) .a2-vstack i{display:grid;place-items:center;font-style:normal;font-size:11px;color:var(--text-2)}
 :where(.wbp) .a2-balv{display:flex;flex-direction:column;align-items:flex-start;line-height:1.15}
-:where(.wbp) .a2-balv small{font-size:10.5px;color:var(--text-3)}
+:where(.wbp) .a2-balv small{font-size:11px;color:var(--text-3)}
 :where(.wbp) .a2-balv b{font-size:13px;font-weight:600}
 :where(.wbp) .a2-chev{width:12px;height:12px;color:var(--text-2);transition:transform .15s}
 :where(.wbp) .a2-balbtn[aria-expanded=true] .a2-chev{transform:rotate(180deg)}
@@ -1620,3 +1620,9 @@
 @media (min-width:861px) and (max-width:1365px){:where(.wbp) .statusbar .vs:not(.off):not(.slow)>.num{display:none}:where(.wbp) .statusbar{gap:9px}}
 :where(.wbp) .vs .vn{margin-right:3px}
 @media (min-width:861px) and (max-width:1799px){:where(.wbp) .statusbar .vs .vn{display:none}:where(.wbp) .statusbar{gap:11px}}
+
+/* 可读性底线（Impeccable 审查 2026-12-08）：功能文字不小于 11px，正文对比度不低于 4.5:1 */
+:where(.wbp) .btn small{font-size:11px}
+:where(.wbp) input::placeholder,:where(.wbp) textarea::placeholder{color:var(--text-3);opacity:1}
+:where(.wbp) .wrow.sel :is(.wlegs,.v2){color:var(--text-2)}
+:where(.wbp) .chip.on .n:not(.attn){color:var(--text-2)}
