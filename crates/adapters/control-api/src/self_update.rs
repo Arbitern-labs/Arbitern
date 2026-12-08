@@ -29,7 +29,9 @@ const MANIFEST_URL: &str =
 const RC_MANIFEST_URL: &str =
     "https://github.com/Arbitern-labs/Arbitern/releases/download/rc-channel/latest-rc.json";
 const IMAGE_REPOSITORY: &str = "ghcr.io/arbitern-labs/arbitern";
-const CHECK_INTERVAL: Duration = Duration::from_secs(600);
+/// 正式版通道每 10 分钟查一次；候选版通道用于快速迭代，每分钟查一次（只下载一个很小的 JSON）。
+const STABLE_CHECK_INTERVAL: Duration = Duration::from_secs(600);
+const RC_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const SETTINGS_FILE: &str = "update-settings.json";
 const RESUME_FILE: &str = "update-resume.json";
@@ -134,6 +136,13 @@ impl ReleaseChannel {
         }
     }
 
+    const fn check_interval(self) -> Duration {
+        match self {
+            Self::Stable => STABLE_CHECK_INTERVAL,
+            Self::Rc => RC_CHECK_INTERVAL,
+        }
+    }
+
     fn accepts(self, release: &str) -> bool {
         version(release).is_some_and(|(_, is_final, _)| is_final || matches!(self, Self::Rc))
     }
@@ -222,7 +231,7 @@ impl SelfUpdate {
                 }
                 tokio::select! {
                     () = shutdown.cancelled() => break,
-                    () = tokio::time::sleep(CHECK_INTERVAL) => {}
+                    () = tokio::time::sleep(self.channel.check_interval()) => {}
                 }
             }
         })
@@ -661,6 +670,15 @@ mod tests {
         assert!(version("1.3.0-rc.01").is_none());
         assert!(version("1.3.0-rc.").is_none());
         assert!(version("1.3").is_none());
+    }
+
+    #[test]
+    fn rc_channel_checks_every_minute_and_stable_every_ten() {
+        assert_eq!(ReleaseChannel::Rc.check_interval(), Duration::from_secs(60));
+        assert_eq!(
+            ReleaseChannel::Stable.check_interval(),
+            Duration::from_secs(600)
+        );
     }
 
     #[test]
