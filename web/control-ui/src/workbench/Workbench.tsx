@@ -38,6 +38,8 @@ import { baseGuess, coveredBy, haltedKey, isWatchId, watchId, watchView as watch
 import "@fontsource-variable/geist";
 import "./workbench.css";
 import "./proto.css";
+import "../ui/motion.css";
+import { installExitAnimations } from "../ui/motion";
 import { t } from "../i18n";
 import { WorkbenchSkeleton } from "./WorkbenchSkeleton";
 import { parseRoute, routePath } from "./route";
@@ -416,6 +418,8 @@ export function Workbench() {
   useEffect(() => {
     if (page.startsWith("plugin:") && pluginRegistry && !plugin) setPage("watch");
   }, [page, pluginRegistry, plugin]);
+
+  useEffect(() => installExitAnimations(), []);
 
   /* 选中的价差不在列表里（刚删除、尚未读到或首次打开）时，默认选中列表第一行 */
   useEffect(() => {

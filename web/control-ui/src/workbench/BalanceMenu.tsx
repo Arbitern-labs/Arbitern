@@ -1,6 +1,7 @@
 //! 顶栏「总余额」（方案 A2）：按钮显示已连接交易所的图标叠放与全部账户权益之和，点开列出已连接交易所（权益、账户名、管理）
 //! 和支持但未连接的交易所（接入方式、连接），底部说明密钥保存方式。
 //! 权益读共用的 equityStore；支持的交易所来自账户路由。只读，管理与连接交给设置页（onManage）。
+import { TickNum } from "../ui/motion";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { listAccountRoutes } from "../api/control-api";
@@ -107,7 +108,7 @@ export function BalanceMenu({ accounts, onManage }: { accounts: AccountView[]; o
         {iconVenues.length > shown.length ? <i className="num">+{iconVenues.length - shown.length}</i> : null}
       </span>
       <svg className="a2-wal" viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5" width="15" height="11" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M5 5 13 2.8c.8-.2 1.5.4 1.5 1.2V5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><circle cx="13.8" cy="10.5" r="1.2" fill="currentColor" /></svg>
-      <span className="a2-balv"><small>{t("总余额")}</small><b className="num">{usd(total)}</b></span>
+      <span className="a2-balv"><small>{t("总余额")}</small><b className="num"><TickNum value={usd(total)} /></b></span>
       <svg className="a2-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </button>
     {open ? createPortal(
