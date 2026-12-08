@@ -301,13 +301,15 @@ export interface AccessTokenView {
 }
 
 export const ACCESS_TOKEN_SCOPE_VALUES = [
-  "read:markets", "read:catalog", "read:events", "read:cards", "read:selfcheck", "run:selfcheck",
+  "read:markets", "read:catalog", "read:events", "read:cards", "cmd:cards", "read:selfcheck", "run:selfcheck",
 ] as const;
 export type AccessTokenScope = typeof ACCESS_TOKEN_SCOPE_VALUES[number];
 
 export interface AccessTokenGrant {
   cardIds: string[];
   symbolKeys: string[];
+  /** 允许发送卡片命令的卡片；与读取授权分开。 */
+  commandCardIds?: string[];
 }
 
 export interface IssuedAccessTokenView {
@@ -400,6 +402,19 @@ export interface UpdateProgress {
 }
 
 /** Online-update status returned by the control API. */
+export interface McpToolInfo {
+  name: string;
+  scope: AccessTokenScope;
+  readOnly: boolean;
+}
+
+export interface McpSettings {
+  enabled: boolean;
+  /** 相对站点根的入口路径，例如 /api/core/v1/mcp。 */
+  path: string;
+  tools: McpToolInfo[];
+}
+
 export interface UpdateStatus {
   enabled: boolean;
   autoUpdate: boolean;

@@ -620,6 +620,7 @@ fn build_state(
             directory.to_path_buf(),
         )),
         ui_preferences: Arc::new(UiPreferences::load(directory, false).unwrap()),
+        mcp_settings: Arc::new(crate::core_mcp::McpSettings::load(directory).unwrap()),
     };
     (state, accounts)
 }

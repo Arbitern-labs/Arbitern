@@ -63,6 +63,7 @@ import type {
   PluginRegistryEntry,
   SelfCheckResponse,
   SelfCheckSettings,
+  McpSettings,
 } from "./contracts";
 import { t, type Language } from "../i18n";
 
@@ -1008,6 +1009,15 @@ export async function saveSelfCheckSettings(settings: SelfCheckSettings): Promis
 /** Starts a read-only self-check. The console endpoint acknowledges with HTTP 202 and no body. */
 export async function runSelfCheck(): Promise<void> {
   return writeVoid(`${API_BASE}/self-check/run`, "POST", {});
+}
+
+/** MCP 开关、入口路径与工具清单；入口复用 Core v1 访问令牌。 */
+export function getMcpSettings(signal?: AbortSignal): Promise<McpSettings> {
+  return getJson(`${API_BASE}/mcp`, signal, { cache: "no-store" });
+}
+
+export function saveMcpEnabled(enabled: boolean): Promise<McpSettings> {
+  return writeJson(`${API_BASE}/mcp`, "PUT", { enabled });
 }
 
 /** Read the release manifest and host-updater progress for the standalone installer. */

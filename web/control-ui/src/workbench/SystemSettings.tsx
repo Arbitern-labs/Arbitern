@@ -1,13 +1,14 @@
-//! 设置页“系统”分组的各子页面：全局风控、两步验证、浏览器通知、访问令牌、价差历史、导出与关于（含初始化）、公式资源和插件包管理。
+//! 设置页“系统”分组的各子页面：全局风控、两步验证、浏览器通知、访问令牌、MCP、价差历史、导出与关于（含初始化）、公式资源和插件包管理。
 //! 每页自己读写对应的控制接口；不负责交易所账户（在设置页其他标签）与单个价差的规则。
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Skeleton } from "antd";
 import {
   clearSpreadHistory, confirmSetup, disableTotp, getCardGlobalSettings, issueAccessToken,
   listAccessTokens, loadSelfCheck, loadSetupStatus, renameAccessToken, revokeAccessToken, runSelfCheck, saveSelfCheckSettings, setupConsole,
   saveUiLanguage, startFactoryReset, getTradingReset, updateCardGlobalSettings, type SetupStatus, type TotpEnrollment,
-  listRecords, getUpdateStatus, saveAutoUpdate,
+  listRecords, getUpdateStatus, saveAutoUpdate, getMcpSettings, saveMcpEnabled,
 } from "../api/control-api";
-import type { AccessTokenScope, AccessTokenView, CardGlobalRiskSettings, ControlBootstrap, SelfCheckCategory, SelfCheckCheck, SelfCheckRun, SelfCheckResponse, SelfCheckSettings, SelfCheckStatus } from "../api/contracts";
+import type { AccessTokenScope, AccessTokenView, McpSettings, CardGlobalRiskSettings, ControlBootstrap, SelfCheckCategory, SelfCheckCheck, SelfCheckRun, SelfCheckResponse, SelfCheckSettings, SelfCheckStatus } from "../api/contracts";
 import {
   CARD_GLOBAL_RISK_FIELDS, DEFAULT_CARD_GLOBAL_SETTINGS, exportControlSnapshot, normalizeCardGlobalSettings, validDecimalInput,
 } from "../App";
@@ -29,9 +30,9 @@ import { PluginPackages } from "./PluginPackages";
 import { ReleaseNotes, releaseHistory } from "./ReleaseNotes";
 import { Sk, SkGroup, SkRows } from "../ui/Skeleton";
 
-export type SystemPage = "risk" | "self-check" | "totp" | "browser" | "tokens" | "history" | "about" | "formula" | "plugins";
+export type SystemPage = "risk" | "self-check" | "totp" | "browser" | "tokens" | "mcp" | "history" | "about" | "formula" | "plugins";
 export const SYSTEM_PAGES: Array<[SystemPage, string]> = [
-  ["risk", t("全局风控")], ["self-check", t("交易所自检")], ["totp", t("两步验证")], ["browser", t("浏览器通知")], ["tokens", t("访问令牌")], ["history", t("价差历史")], ["about", t("导出与关于")], ["formula", t("公式资源")], ["plugins", t("插件")],
+  ["risk", t("全局风控")], ["self-check", t("交易所自检")], ["totp", t("两步验证")], ["browser", t("浏览器通知")], ["tokens", t("访问令牌")], ["mcp", "MCP"], ["history", t("价差历史")], ["about", t("导出与关于")], ["formula", t("公式资源")], ["plugins", t("插件")],
 ];
 
 type Ask = (r: ConfirmRequest) => void;
@@ -55,6 +56,7 @@ export function SystemSettings({ page, theme, snapshot }: { page: SystemPage; th
         : page === "totp" ? <TwoStep ask={setConfirm} />
         : page === "browser" ? <BrowserNotifications />
         : page === "tokens" ? <Tokens ask={setConfirm} />
+        : page === "mcp" ? <Mcp />
         : page === "history" ? <History ask={setConfirm} />
         : page === "about" ? <About snapshot={snapshot} ask={setConfirm} />
         : page === "formula" ? <Formula />
@@ -424,8 +426,10 @@ function Tokens({ ask }: { ask: Ask }) {
   const [alias, setAlias] = useState("");
   const [scopes, setScopes] = useState<AccessTokenScope[]>([]);
   const [cardIds, setCardIds] = useState("");
+  const [commandCardIds, setCommandCardIds] = useState("");
   const [symbolKeys, setSymbolKeys] = useState("");
   const canReadCards = scopes.includes("read:cards");
+  const canCommandCards = scopes.includes("cmd:cards");
   const canReadEvents = scopes.includes("read:events");
   const grantList = (value: string) => [...new Set(value.split(/[,\s]+/).filter(Boolean))];
   const [rename, setRename] = useState<{ id: string; alias: string } | null>(null);
@@ -459,6 +463,7 @@ function Tokens({ ask }: { ask: Ask }) {
               <td>
                 <AccessTokenScopeList scopes={x.scopes} />
                 {[...(x.grants?.cardIds ?? []), ...(x.grants?.symbolKeys ?? [])].map((grant) => <div key={grant}><code>{grant}</code></div>)}
+                {(x.grants?.commandCardIds ?? []).map((grant) => <div key={`cmd:${grant}`}><code>{t("命令")}: {grant}</code></div>)}
               </td>
               <td className="num">{formatMilliseconds(x.createdAt)}</td>
               <td className="num">{x.lastUsedAt == null ? <span className="mute">{t("未使用")}</span> : formatMilliseconds(x.lastUsedAt)}</td>
@@ -486,6 +491,9 @@ function Tokens({ ask }: { ask: Ask }) {
       {canReadCards && <SItem label={t("卡片 ID")} desc={t("用逗号或空格分隔。")}>
         <TextInp aria-label={t("卡片 ID")} value={cardIds} onChange={setCardIds} disabled={busy} />
       </SItem>}
+      {canCommandCards && <SItem label={t("可命令卡片 ID")} desc={t("只有这些卡片接受此令牌的命令。用逗号或空格分隔。")}>
+        <TextInp aria-label={t("可命令卡片 ID")} value={commandCardIds} onChange={setCommandCardIds} disabled={busy} />
+      </SItem>}
       {canReadEvents && <SItem label={t("品种键")} desc={t("格式为交易所:市场类型:品种，用逗号或空格分隔。")}>
         <TextInp aria-label={t("品种键")} value={symbolKeys} onChange={setSymbolKeys} disabled={busy} />
       </SItem>}
@@ -493,11 +501,81 @@ function Tokens({ ask }: { ask: Ask }) {
         <button type="button" className="btn primary sm" disabled={busy || !alias.trim() || scopes.length === 0} onClick={() => void run(async () => {
           const grants = {
             cardIds: canReadCards ? grantList(cardIds) : [],
+            commandCardIds: canCommandCards ? grantList(commandCardIds) : [],
             symbolKeys: canReadEvents ? grantList(symbolKeys) : [],
           };
           const r = await issueAccessToken(alias.trim(), scopes, grants);
-          setItems((cur) => [r.item, ...(cur ?? [])]); setIssued(r.token); setAlias(""); setScopes([]); setCardIds(""); setSymbolKeys("");
+          setItems((cur) => [r.item, ...(cur ?? [])]); setIssued(r.token); setAlias(""); setScopes([]); setCardIds(""); setCommandCardIds(""); setSymbolKeys("");
         })}>{t("签发")}</button></SItem>
+    </SGrp>
+  </>;
+}
+
+/* ---------- MCP：开关、接入地址、客户端配置片段与身份网关白名单说明 ---------- */
+function CopyLine({ text, onCopied }: { text: string; onCopied: (ok: boolean) => void }) {
+  return (
+    <div className="sys-token"><code style={{ whiteSpace: "pre-wrap" }}>{text}</code>
+      <button type="button" className="btn sm" onClick={() => void copyText(text).then(onCopied)}>{t("复制")}</button>
+    </div>
+  );
+}
+
+/** 整行宽度的配置片段：标题与说明在上，代码在下。 */
+function Snippet({ label, desc, text, onCopied }: { label: string; desc?: string; text: string; onCopied: (ok: boolean) => void }) {
+  return (
+    <div className="sitem" style={{ display: "block" }}>
+      <div className="sl"><b>{label}</b>{desc ? <small>{desc}</small> : null}</div>
+      <CopyLine text={text} onCopied={onCopied} />
+    </div>
+  );
+}
+
+function Mcp() {
+  const [data, setData] = useState<McpSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<Status>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void getMcpSettings(controller.signal).then(setData).catch((r: unknown) => { if (!isAbort(r)) setNote({ text: message(r, t("MCP 设置读取失败")), bad: true }); });
+    return () => controller.abort();
+  }, []);
+  const copied = (ok: boolean) => setNote(ok ? { text: t("已复制"), bad: false } : { text: t("复制失败，请手动选中复制"), bad: true });
+  const toggle = (enabled: boolean) => {
+    setBusy(true); setNote(null);
+    void saveMcpEnabled(enabled).then(setData)
+      .catch((r: unknown) => setNote({ text: message(r, t("MCP 设置保存失败")), bad: true }))
+      .finally(() => setBusy(false));
+  };
+  const url = `${window.location.origin}${data?.path ?? "/api/core/v1/mcp"}`;
+  const claude = `claude mcp add --transport http arbitern ${url} --header "Authorization: Bearer <${t("访问令牌")}>"`;
+  const codex = `[mcp_servers.arbitern]\nurl = "${url}"\nbearer_token_env_var = "ARBITERN_TOKEN"`;
+  const generic = JSON.stringify({ mcpServers: { arbitern: { type: "http", url, headers: { Authorization: `Bearer <${t("访问令牌")}>` } } } });
+  return <>
+    <Head title="MCP" desc={t("让 Claude Code、Codex、Cursor 等 AI 客户端通过 MCP（Model Context Protocol）读取行情、品种目录、自检报告和已授权的策略卡片。MCP 使用访问令牌鉴权，能做的事与令牌权限完全相同，不能下原始订单，也接触不到交易所密钥。")} />
+    <Note s={note} />
+    <SGrp title={t("开关")}>
+      <SItem label={t("启用 MCP")} desc={t("关闭时入口返回 404。开关立即生效，无需重启。")}>
+        {data == null ? <Skeleton.Button active size="small" /> : <Tgl on={data.enabled} onLabel={t("已启用")} offLabel={t("已关闭")} disabled={busy} onChange={toggle} />}
+      </SItem>
+    </SGrp>
+    <SGrp title={t("接入")}>
+      <Snippet label={t("入口地址")} desc={t("Streamable HTTP 传输。请求头带 Authorization: Bearer 加访问令牌。")} text={url} onCopied={copied} />
+      <SItem label={t("访问令牌")} desc={t("在“访问令牌”页签发。只勾选 AI 需要的权限；卡片命令建议单独签发令牌，并只授权指定卡片。")} />
+      <Snippet label="Claude Code" text={claude} onCopied={copied} />
+      <Snippet label="Codex" desc={t("写入 ~/.codex/config.toml，并把令牌放进环境变量 ARBITERN_TOKEN。")} text={codex} onCopied={copied} />
+      <Snippet label={t("其他客户端")} desc={t("Cursor 等支持 HTTP 请求头的客户端可用此 JSON。")} text={generic} onCopied={copied} />
+    </SGrp>
+    <SGrp title={t("身份网关白名单")}>
+      <div className="pnote" style={{ margin: "10px 16px 14px" }}>
+        {t("如果你用 Cloudflare Zero Trust（Access）或其他身份网关保护了控制台域名，AI 客户端无法完成浏览器登录，请求会被网关拦下。请在网关里为路径 /api/core/v1/* 添加放行（Bypass）规则，至少放行 /api/core/v1/mcp。该路径始终校验访问令牌，放行不会暴露控制台本身。")}
+      </div>
+    </SGrp>
+    <SGrp title={t("可用工具")} side={<small>{data?.tools.length ?? 0}  {t("个")}</small>}>
+      {data == null ? <div className="sys-empty"><Skeleton active title={false} paragraph={{ rows: 4 }} /></div> : (
+        <table className="g"><thead><tr><th>{t("工具")}</th><th>{t("所需权限")}</th><th>{t("类型")}</th></tr></thead>
+          <tbody>{data.tools.map((tool) => (
+            <tr key={tool.name}><td><code>{tool.name}</code></td><td><AccessTokenScopeList scopes={[tool.scope]} /></td>
+              <td>{tool.readOnly ? t("只读") : t("写入")}</td></tr>))}</tbody></table>)}
     </SGrp>
   </>;
 }

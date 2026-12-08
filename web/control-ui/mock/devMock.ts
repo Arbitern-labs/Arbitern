@@ -213,6 +213,13 @@ function send(res: ServerResponse, status: number, body?: unknown) {
   res.setHeader("Content-Type", "application/json");
   res.end(body === undefined ? "" : JSON.stringify(body));
 }
+let mcpEnabled = false;
+const MCP_TOOLS = [
+  ["search_catalog", "read:catalog", true], ["list_catalog_groups", "read:catalog", true], ["get_market_specs", "read:catalog", true],
+  ["get_market_snapshot", "read:markets", true], ["get_funding", "read:markets", true], ["get_candles", "read:markets", true],
+  ["get_rate_history", "read:markets", true], ["list_granted_cards", "read:cards", true], ["get_card", "read:cards", true],
+  ["card_command", "cmd:cards", false], ["get_self_check", "read:selfcheck", true], ["run_self_check", "run:selfcheck", false],
+].map(([name, scope, readOnly]) => ({ name, scope, readOnly }));
 function readBody(req: IncomingMessage): Promise<Json> {
   return new Promise((resolve) => {
     let data = "";
@@ -344,6 +351,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     })));
   }
   if (path === "/card/settings") return send(res, 200, { settings: { max_hold: "0", mmr_forbid_open: "0", mmr_force_reduce: "0", liq_forbid_open: "0", liq_force_reduce: "0", adl_liq_clean: false }, configured: false, held_cost: "0" });
+  if (path === "/mcp") {
+    if (method === "PUT") mcpEnabled = Boolean(((await readBody(req)) as { enabled?: boolean }).enabled);
+    return send(res, 200, { enabled: mcpEnabled, path: "/api/core/v1/mcp", tools: MCP_TOOLS });
+  }
   if (path === "/trading-reset") return send(res, 200, { phase: "idle", message: "", results: [] });
   if (path === "/markets/minimum-pair-order-amount" || path === "/markets/minimum-order-amount") return send(res, 200, "5");
   if (path === "/markets/leverage-limits") return send(res, 200, { min: "1", max: "50", step: "1" });
