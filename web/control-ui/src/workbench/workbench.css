@@ -287,6 +287,8 @@
 .wb .wbp.spage .a2s-card{font:inherit;text-align:left;cursor:pointer}
 .wb .wbp.spage .a2s-hero .a2s-st{flex:none}
 .wb .wbp.spage .scontent:not(.a2s-wrap){padding:18px 22px}
+/* 内容区限宽后在宽屏上居中，不贴左留白 */
+.wb .wbp.spage .scontent{margin-inline:auto}
 @media (min-width:861px) and (max-width:1365px){.wb .wbp.spage{grid-template-columns:196px minmax(0,1fr)}.wb .wbp.spage .a2s-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:1100px){.wb .wbp.spage .a2s-cols{grid-template-columns:minmax(0,1fr)}.wb .wbp.spage .a2s-side{position:static}}
 @media (max-width:860px){.wb .wbp.spage{display:flex;flex-direction:column;overflow:auto;padding:0 8px 8px}.wb .wbp.spage>.sbody{overflow:visible}.wb .wbp.spage .a2s-steps{grid-template-columns:minmax(0,1fr)}.wb .wbp.spage .a2s-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
