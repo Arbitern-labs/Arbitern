@@ -627,3 +627,7 @@
 .wb-chart .sk-chart{position:absolute;inset:8px;z-index:2;display:flex}
 .wb-chart .sk-chart>.a2-sk{flex:1;height:auto!important}
 .wb-monitor .wb-plugin-sk{position:absolute;inset:16px;display:flex;flex-direction:column;gap:14px}
+
+/* 保留的页面：前台页不产生额外盒子（沿用 .wb 网格的位置），后台页整块隐藏 */
+.wb-keep{display:contents}
+.wb-keep[hidden]{display:none}
