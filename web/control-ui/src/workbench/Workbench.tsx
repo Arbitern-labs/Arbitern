@@ -26,7 +26,7 @@ import { DetailCenter, DetailSide, WatchCenter, WatchSide, type Draft } from "./
 import { DEFAULT_RANGE, type ChartRange } from "./SpreadChart";
 import { ProfitPage } from "./ProfitPage";
 import { monitorWatch } from "./monitorWatch";
-import { PluginHost, usePluginRegistry, type PreparePluginWatch } from "./PluginHost";
+import { PluginHost, PluginPageSkeleton, usePluginRegistry, type PreparePluginWatch } from "./PluginHost";
 import { copyText } from "./clipboard";
 import { useNewErrorNotice } from "./errorLog";
 import { oneClickClose, oneClickOpen, oneClickRestore } from "./oneClick";
@@ -40,6 +40,7 @@ import "./workbench.css";
 import "./proto.css";
 import { t } from "../i18n";
 import { WorkbenchSkeleton } from "./WorkbenchSkeleton";
+import { parseRoute, routePath } from "./route";
 
 
 type Editor =
@@ -151,10 +152,14 @@ export function Workbench() {
   const latency = useExecutionApiLatency();
   const { items, loading, error, refresh } = useHedgingWall();
   const accounts = useAccountsList();
-  const [page, setPage] = useState<Page>("watch");
-  const plugins = usePluginRegistry();
+  // 首次打开按地址还原页面、选中的价差与设置分区（见 route.ts）。
+  const initialRoute = useMemo(() => parseRoute(window.location.pathname), []);
+  const [page, setPage] = useState<Page>(initialRoute.page);
+  const [settingsPath, setSettingsPath] = useState<string | null>(initialRoute.settings);
+  const pluginRegistry = usePluginRegistry();
+  const plugins = useMemo(() => pluginRegistry ?? [], [pluginRegistry]);
   const plugin = plugins.find(({ id }) => page === `plugin:${id}`);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialRoute.selected);
   const [draft, setDraft] = useState<Draft | null>(null);
   /* 价差图默认看最近 1 天、5 分钟一根；回看范围与周期始终各有一个选中 */
   const [period, setPeriod] = useState<SpreadHistoryPeriod>(DEFAULT_RANGE[2]);
@@ -381,6 +386,29 @@ export function Workbench() {
     setEditor(null); setSelectedId(null); notice(t("已从自选移除"), "ok"); await refresh();
   };
 
+  /* 地址同步：换页面记一条历史（后退回到上一页）；同一页内换价差、换设置分区只替换当前地址。
+     前进 / 后退时按地址恢复。插件页在注册表读到之前不改地址，避免把 /plugins/<id> 冲成首页。 */
+  const route = routePath({ page, selected: page === "watch" ? selectedId : null, settings: page === "settings" ? settingsPath : null });
+  useEffect(() => {
+    if (route === window.location.pathname) return;
+    const samePage = parseRoute(window.location.pathname).page === page;
+    window.history[samePage ? "replaceState" : "pushState"](null, "", route + window.location.search);
+  }, [route, page]);
+  useEffect(() => {
+    const onPop = () => {
+      const next = parseRoute(window.location.pathname);
+      setPage(next.page);
+      if (next.page === "watch") { setSelectedId(next.selected); setDraft(null); }
+      if (next.page === "settings") setSettingsPath(next.settings);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  /* 地址指向的插件不存在（已卸载）时回到工作台 */
+  useEffect(() => {
+    if (page.startsWith("plugin:") && pluginRegistry && !plugin) setPage("watch");
+  }, [page, pluginRegistry, plugin]);
+
   /* 选中的价差不在列表里（刚删除、尚未读到或首次打开）时，默认选中列表第一行 */
   useEffect(() => {
     if (page !== "watch" || !listItems.length) return;
@@ -518,11 +546,14 @@ export function Workbench() {
         </main>
       ) : page === "profit" ? (
         <ProfitPage theme={theme} records={items} views={views} onOpen={(id) => { setPage("watch"); openDetail(id); }} />
+      ) : page.startsWith("plugin:") && !plugin ? (
+        <PluginPageSkeleton />
       ) : plugin ? (
         <PluginHost key={plugin.id} plugin={plugin} theme={theme} prepareWatch={preparePluginWatch}
           lookupWatch={pluginWatchLookup} openWatch={openExisting} />
       ) : (
-        <SettingsPage theme={theme} snapshot={snapshot} latency={latency.snapshot} records={items} views={views} target={settingsTarget} />
+        <SettingsPage theme={theme} snapshot={snapshot} latency={latency.snapshot} records={items} views={views} target={settingsTarget}
+          path={settingsPath} onPath={setSettingsPath} />
       )}
 
       <div className="wb-split-h" aria-hidden="true" />

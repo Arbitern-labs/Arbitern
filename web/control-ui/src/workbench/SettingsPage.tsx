@@ -30,6 +30,16 @@ import { usePageVisible } from "../usePageVisible";
 
 type Tab = { kind: "overview" } | { kind: "account"; id: string } | { kind: "add"; venue: Venue } | { kind: "system"; page: SystemPage };
 const tabKey = (t: Tab) => (t.kind === "account" ? `a:${t.id}` : t.kind === "add" ? `v:${t.venue}` : t.kind === "system" ? `s:${t.page}` : t.kind);
+/** 设置分区在地址里的写法（/settings/ 之后的部分，见 route.ts）；总览为 null。 */
+const tabPath = (t: Tab): string | null => (t.kind === "account" ? `account/${t.id}` : t.kind === "add" ? `add/${t.venue}` : t.kind === "system" ? t.page : null);
+function tabFromPath(path: string | null | undefined): Tab {
+  if (!path) return { kind: "overview" };
+  const [head, rest] = [path.split("/")[0], path.split("/").slice(1).join("/")];
+  if (head === "account" && rest) return { kind: "account", id: rest };
+  if (head === "add" && rest) return { kind: "add", venue: rest as Venue };
+  const page = SYSTEM_PAGES.find(([p]) => p === head)?.[0];
+  return page ? { kind: "system", page } : { kind: "overview" };
+}
 
 /** 右栏的状态卡：标题条 + 内容。 */
 const SSec = ({ title, side, children }: { title: string; side?: ReactNode; children: ReactNode }) => (
@@ -76,7 +86,7 @@ function legsOf(account: AccountView, records: HedgingRecord[], views: Map<strin
   return out;
 }
 
-export function SettingsPage({ theme, snapshot, latency, records, views, target }: {
+export function SettingsPage({ theme, snapshot, latency, records, views, target, path, onPath }: {
   theme: "dark" | "light";
   snapshot: ControlBootstrap;
   latency: ExecutionApiLatencyResponse | null;
@@ -84,9 +94,12 @@ export function SettingsPage({ theme, snapshot, latency, records, views, target 
   views: Map<string, CardView>;
   /** 从顶栏总余额进入时要打开的标签；n 每次点击递增。 */
   target?: { target: SettingsTarget; n: number } | null;
+  /** 地址里的分区（/settings/ 之后）；切换分区时经 onPath 写回地址。 */
+  path?: string | null;
+  onPath?: (path: string | null) => void;
 }) {
   const { accounts, routes, equity, error, setAccounts, reload } = useAccounts();
-  const [tab, setTabState] = useState<Tab>({ kind: "overview" });
+  const [tab, setTabState] = useState<Tab>(() => tabFromPath(path));
   const [dirty, setDirty] = useState(false);
   const [catalog, setCatalog] = useState<RegisteredMarketView[]>([]);
   useEffect(() => {
@@ -114,6 +127,11 @@ export function SettingsPage({ theme, snapshot, latency, records, views, target 
     if (target) setTab(target.target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target?.n]);
+  // 地址 ↔ 分区：切换分区写回地址；前进后退改了地址时切到对应分区（有未保存修改照常确认）。
+  useEffect(() => { onPath?.(tabPath(tab)); }, [tabKey(tab)]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if ((path ?? null) !== tabPath(tab)) setTab(tabFromPath(path));
+  }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
   const legCount = (a: AccountView) => legsOf(a, records, views).length;
   const totalEquity = Object.values(equity).filter((v): v is number => v != null).reduce((s, v) => s + v, 0);
   const totalLegs = (accounts ?? []).reduce((n, a) => n + legCount(a), 0);
