@@ -217,6 +217,7 @@ mod core_card_commands;
 mod core_event_stream;
 mod core_market_reads;
 mod core_market_stream;
+mod core_mcp;
 
 const CORE_API_PREFIX: &str = "/api/core/v1";
 pub use auth_api::control_bind_address;
@@ -325,6 +326,7 @@ struct ControlApiState {
     spread_history: Arc<dyn SpreadHistoryPort>,
     host_metrics: Arc<host_metrics_api::HostMetrics>,
     ui_preferences: Arc<UiPreferences>,
+    mcp_settings: Arc<core_mcp::McpSettings>,
 }
 
 /// 控制面启动后的生命周期句柄；共享取消后依次等待投影、HTTP 服务与监控投影。
@@ -544,6 +546,7 @@ pub async fn start_control_api(
         control_directory.clone(),
     ));
     Arc::clone(&host_metrics).spawn_sampler(shutdown.clone());
+    let mcp_settings = Arc::new(core_mcp::McpSettings::load(&control_directory)?);
     let state = ControlApiState {
         reset_cleanup,
         auth,
@@ -576,6 +579,7 @@ pub async fn start_control_api(
         spread_history,
         host_metrics: Arc::clone(&host_metrics),
         ui_preferences,
+        mcp_settings,
     };
     // 部署启动即探测公网出口 IP，供添加账户页提示用户填写交易所 API Key 白名单。
     accounts_api::spawn_egress_ip_probe(shutdown.clone());
@@ -905,6 +909,13 @@ fn build_router(
         )
         .route("/api/v1/health", get(health));
     let core = build_core_router(&state, streams);
+    // MCP 只挂在公开 Core v1 入口；工具转发到同一组 Core v1 路由，不进入插件 loopback。
+    let core = core.clone().merge(core_mcp::router(
+        core,
+        state.mcp_settings.clone(),
+        state.access_tokens.clone(),
+    ));
+    let mcp_settings = core_mcp::settings_router(state.mcp_settings.clone());
     let auth = auth_api::ControlAuthState::from(&state);
     let mut api = api
         .layer(middleware::from_fn_with_state(
@@ -912,7 +923,8 @@ fn build_router(
             trading_reset_api::mutation_guard,
         ))
         .layer(DefaultBodyLimit::max(32 * 1_024))
-        .with_state(state);
+        .with_state(state)
+        .merge(mcp_settings);
     if let Some(host) = &plugins {
         // Panel RPC may call back into Core card commands. Apply operator auth here
         // without holding the trading mutation lock across the child pipe.

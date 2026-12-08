@@ -10,6 +10,7 @@ export const ACCESS_TOKEN_SCOPE_OPTIONS: ReadonlyArray<{
   { value: "read:catalog", label: t("目录读取（read:catalog）"), description: t("读取市场与品种目录。") },
   { value: "read:events", label: t("事件读取（read:events）"), description: t("订阅已授权的卡片和品种事件。") },
   { value: "read:cards", label: t("卡片读取（read:cards）"), description: t("读取已授权卡片的状态。") },
+  { value: "cmd:cards", label: t("卡片命令（cmd:cards）"), description: t("对已授权卡片执行启用、停用、平仓或再平衡。") },
   { value: "read:selfcheck", label: t("自检读取（read:selfcheck）"), description: t("读取交易所自检报告。") },
   { value: "run:selfcheck", label: t("自检运行（run:selfcheck）"), description: t("触发交易所自检。") },
 ];

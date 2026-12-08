@@ -181,6 +181,8 @@ ports:
   - "127.0.0.1:8888:8787"
 ```
 
+MCP：在「設定 → MCP」開啟後，AI 客戶端經 `/api/core/v1/mcp` 連接，使用訪問令牌鑑權。若在入口前使用 Cloudflare Zero Trust（Access）或其他身份網關，須為 `/api/core/v1/*` 設定放行（Bypass）規則，否則網關會攔下非瀏覽器客戶端。見 [Core v1 MCP](./core-api-v1.md#mcp)。
+
 界面語言：全新部署第一次打開控制檯時選擇中文或 English，選擇保存在數據卷的 `control/ui-preferences.json`，之後 Dokploy 自動更新、重建鏡像都會沿用；也可以在部署時設置 `ARBITERN_LANGUAGE=en` 跳過選擇。已有賬戶的舊部署升級後默認保持中文，可在「設置 → 導出與關於」切換。
 
 容器內部仍使用 `ARBITERN_CONTROL_HOST=0.0.0.0`，但 Docker 只發布到宿主機 loopback。`ARBITERN_AUTH_REQUIRED=true` 允許使用應用內可選 TOTP：未綁定時不增加應用登錄，綁定後才啓用 Session/CSRF Gate。該開關不驗證 Cloudflare 身份；外部 HTTPS、Access Policy 和 JWT 校驗都由 Cloudflare 入口承擔。
