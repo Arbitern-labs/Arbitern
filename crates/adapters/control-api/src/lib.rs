@@ -922,13 +922,33 @@ fn build_router(
     if let Some(host) = plugins {
         api = api.merge(control_api_plugins::assets(host));
     }
-    api
-        // ServeDir 的 not_found_service 会返回 index 内容但保留 404 状态；显式注册调试页，
-        // 保证直接输入地址、刷新和 PWA 安装后的导航都得到可缓存的 200 响应。
-        .route_service("/debug/adapters", ServeFile::new(index.clone()))
-        .route_service("/debug/adapters/", ServeFile::new(index.clone()))
+    with_console_pages(api, &index)
         .fallback_service(ServeDir::new(ui_directory).not_found_service(ServeFile::new(index)))
         .nest(CORE_API_PREFIX, core)
+}
+
+/// 控制台页面地址（工作台、利润、设置、插件页、调试页）返回 index.html 且状态为 200。
+///
+/// ServeDir 的 `not_found_service` 会返回 index 内容但保留 404 状态；这些前端路由显式注册，
+/// 保证直接输入地址、刷新和 PWA 安装后的导航都得到可缓存的 200 响应。其余未知路径仍是 404。
+/// 路径与 `web/control-ui/src/workbench/route.ts` 一致。
+fn with_console_pages(router: Router, index: &std::path::Path) -> Router {
+    const PAGES: [&str; 11] = [
+        "/watch",
+        "/watch/{id}",
+        "/profit",
+        "/settings",
+        "/settings/{section}",
+        "/settings/{section}/{id}",
+        "/plugins/{id}",
+        "/debug/adapters",
+        "/debug/adapters/",
+        "/profit/",
+        "/settings/",
+    ];
+    PAGES.into_iter().fold(router, |router, path| {
+        router.route_service(path, ServeFile::new(index))
+    })
 }
 
 fn build_plugin_core_router(

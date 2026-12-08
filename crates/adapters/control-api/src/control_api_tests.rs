@@ -2264,3 +2264,46 @@ fn arbitern_exchange_stream_payloads_preserve_the_public_wire_shape() {
         })
     );
 }
+
+#[tokio::test]
+async fn console_page_addresses_serve_the_shell_with_200_and_unknown_paths_stay_404() {
+    let directory = std::env::temp_dir().join(format!(
+        "arbitern-console-pages-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let index = directory.join("index.html");
+    std::fs::write(&index, "<!doctype html><div id=root></div>").unwrap();
+    let router = with_console_pages(Router::new(), &index).fallback_service(
+        tower_http::services::ServeDir::new(&directory)
+            .not_found_service(tower_http::services::ServeFile::new(&index)),
+    );
+    for path in [
+        "/watch",
+        "/watch/w%3Aabc",
+        "/profit",
+        "/settings",
+        "/settings/totp",
+        "/settings/account/acc-1",
+        "/settings/add/binance",
+        "/plugins/opportunities",
+        "/debug/adapters",
+    ] {
+        let response = router
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+    }
+    let missing = router
+        .oneshot(Request::get("/no-such-page").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(&directory).ok();
+}

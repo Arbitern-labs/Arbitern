@@ -44,8 +44,18 @@ export function refreshPluginRegistry() {
   window.dispatchEvent(new Event(PLUGIN_REGISTRY_REFRESH));
 }
 
-export function usePluginRegistry(): PluginManifest[] {
-  const [plugins, setPlugins] = useState<PluginManifest[]>([]);
+function PluginSkeleton() {
+  return <SkGroup label={t("正在加载插件")} className="wb-plugin-sk"><Sk w="38%" h={18} /><Sk w="100%" h={120} r={8} /><SkRows rows={5} cols={[30, 20, 30]} /></SkGroup>;
+}
+
+/** 插件注册表读到之前的插件页占位，与插件加载中同一骨架。 */
+export function PluginPageSkeleton() {
+  return <main className="wb-monitor"><PluginSkeleton /></main>;
+}
+
+/** 已注册的插件；首次读取完成前为 null（地址指向插件页时据此区分“还在读”和“插件不存在”）。 */
+export function usePluginRegistry(): PluginManifest[] | null {
+  const [plugins, setPlugins] = useState<PluginManifest[] | null>(null);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const refresh = () => setRevision((value) => value + 1);
@@ -282,7 +292,7 @@ export function PluginHost({ plugin, theme, prepareWatch, lookupWatch, openWatch
 
   return (
     <main className="wb-monitor">
-      {status === "loading" ? <SkGroup label={t("正在加载插件")} className="wb-plugin-sk"><Sk w="38%" h={18} /><Sk w="100%" h={120} r={8} /><SkRows rows={5} cols={[30, 20, 30]} /></SkGroup>
+      {status === "loading" ? <PluginSkeleton />
         : status !== "ready" ? <p role="status">{t("插件暂不可用")}</p> : null}
       <iframe ref={frame} title={plugin.title} sandbox="allow-scripts"
         src={`${plugin.entry}#arbitern=${nonce}`} referrerPolicy="no-referrer" onLoad={() => onLoad.current()}
