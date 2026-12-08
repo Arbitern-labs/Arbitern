@@ -62,7 +62,7 @@ sudo docker compose --env-file /etc/arbitern/arbitern.env -f /opt/arbitern/docke
 sudo arbitern-update reset-auth
 ```
 
-`reset-auth` 重啓容器、重置 TOTP 綁定並打印新初始化碼，保留認證密鑰。每個正式發布提供 `latest.json`、`install.sh`、`docker-compose.yml`、宿主機更新器與 systemd 單元。標籤必須與控制檯套件版本完全一致。`release/changelog.json` 每個正式版本只保留一筆，首筆須對應發布的基礎版本。候選清單使用帶後綴的版本和該基礎版本的更新內容。鏡像內的 `ARBITERN_VERSION` 由發布工作流注入最終構建階段，默認為 `dev`。控制服務只在設置 `ARBITERN_UPDATE_DIR` 後輪詢發布清單，間隔 10 分鐘，可用 `ARBITERN_RELEASE_MANIFEST_URL` 指定清單來源。主機更新器獨立校驗發布清單和精確鏡像標籤，容器無 Docker socket。
+`reset-auth` 重啓容器、重置 TOTP 綁定並打印新初始化碼，保留認證密鑰。每個正式發布提供 `latest.json`、`install.sh`、`docker-compose.yml`、宿主機更新器與 systemd 單元。標籤必須與控制檯套件版本完全一致。`release/changelog.json` 每個正式版本只保留一筆，首筆須對應發布的基礎版本。候選清單使用帶後綴的版本和該基礎版本的更新內容。鏡像內的 `ARBITERN_VERSION` 由發布工作流注入最終構建階段，默認為 `dev`。控制服務只在設置 `ARBITERN_UPDATE_DIR` 後輪詢發布清單，正式版通道間隔 10 分鐘、候選版（rc）通道間隔 1 分鐘，可用 `ARBITERN_RELEASE_MANIFEST_URL` 指定清單來源。主機更新器獨立校驗發布清單和精確鏡像標籤，容器無 Docker socket。
 
 ### 候選測試頻道
 
