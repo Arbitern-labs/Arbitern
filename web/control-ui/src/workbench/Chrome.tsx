@@ -1,7 +1,7 @@
 //! 工作台外框（方案 A2）：顶栏（品牌、套利工作台 / 利润 / 已启用插件 / 设置、搜索价差或命令、总余额、添加价差）、命令面板（⌘K / “/”）与状态栏。只做深色。
 //! 状态栏显示各交易所下单延迟、权益合计、今日净收益与最高风险，权益与收益各自定时读取；命令面板只调用工作台传入的动作。
 //! 不负责页面内容与交易写操作。
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { listEpisodes } from "../api/control-api";
 import { HostMetrics } from "./HostMetrics";
@@ -22,6 +22,34 @@ const APP_VERSION = __APP_VERSION__;
 
 export type Page = "watch" | "profit" | "settings" | `plugin:${string}`;
 
+/** 顶栏页面切换：选中底块按选中按钮的位置与宽度滑过去，略微越过再回弹（弹性切换）。
+ *  首次出现与窗口尺寸变化只定位、不动画；系统要求减少动态效果时不回弹。 */
+function PageTabs({ page, children }: { page: Page; children: ReactNode }) {
+  const nav = useRef<HTMLElement>(null);
+  const [ind, setInd] = useState<{ x: number; w: number; animate: boolean } | null>(null);
+  const last = useRef<Page | null>(null);
+  useLayoutEffect(() => {
+    const el = nav.current;
+    if (!el) return;
+    const place = (animate: boolean) => {
+      const on = el.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      setInd(on ? { x: on.offsetLeft, w: on.offsetWidth, animate } : null);
+    };
+    place(last.current !== null && last.current !== page);
+    last.current = page;
+    const ro = new ResizeObserver(() => place(false));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [page, children]);
+  return (
+    <nav ref={nav} className="pages" role="tablist" aria-label={t("页面")}>
+      {ind && <span className={`pages-ind${ind.animate ? " go" : ""}`} aria-hidden="true"
+        style={{ transform: `translateX(${ind.x}px)`, width: ind.w }} />}
+      {children}
+    </nav>
+  );
+}
+
 export function TopBar({ theme, page, counts, plugins, accounts, onPage, onPalette, onAdd, onManage }: {
   theme: "dark" | "light";
   page: Page;
@@ -39,12 +67,12 @@ export function TopBar({ theme, page, counts, plugins, accounts, onPage, onPalet
     // .wbp 包装用 display: contents，不占工作台网格行，只给原型样式提供作用域与主题。
     <div className="wbp" data-theme={theme} style={{ display: "contents" }}><header className="topbar">
       <div className="brand"><span className="a2-logo" aria-hidden="true" /><b>arbitern</b></div>
-      <nav className="pages" role="tablist" aria-label={t("页面")}>
+      <PageTabs page={page}>
         {tab("watch", t("套利工作台"), counts.watch)}
         {tab("profit", t("利润"))}
         {plugins.map(({ id, title }) => tab(`plugin:${id}`, title))}
         {tab("settings", t("设置"))}
-      </nav>
+      </PageTabs>
       <button type="button" className="cmd" aria-label={t("打开命令面板")} onClick={onPalette}><span>{t("搜索")}</span><kbd>⌘K</kbd></button>
       <div className="tb-right">
         <UpdateBadge theme={theme} />
