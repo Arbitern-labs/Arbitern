@@ -74,6 +74,12 @@ curl -fsSL https://github.com/Arbitern-labs/Arbitern/releases/download/rc-channe
 
 安裝器將 `ARBITERN_RELEASE_CHANNEL` 寫入環境文件。預設 `stable` 使用 `releases/latest/download/latest.json`，並拒絕候選版本。候選主機以 `rc` 使用 `releases/download/rc-channel/latest-rc.json`，同一基礎版本按候選序號遞增，正式版排在候選版之後。可用 `ARBITERN_RELEASE_MANIFEST_URL` 覆寫頻道的預設清單。重跑安裝器時再次指定 `rc` 以留在測試頻道。
 
+### 開發鏡像與 Dokploy
+
+每次推送到 `dev` 由 `Dev image` 工作流構建 `ghcr.io/arbitern-labs/arbitern:dev` 與 `:sha-<提交>`（公開，匿名可拉）。Cargo 編譯緩存經 Actions 緩存在 dev 的各次構建間複用：只改前端約 1 分鐘，改外圍 crate 約 2 分鐘，改底層 crate 或依賴約 3–5 分鐘。候選版提交先推到 dev，`Release` 工作流直接給同一提交的 dev 鏡像加 `vX.Y.Z-rc.N` 與 `rc` 標籤，不再重新編譯；找不到時（如 main 上的正式版）才自行構建。
+
+在 Dokploy 部署 dev：應用的 Provider 選 Docker，鏡像填 `ghcr.io/arbitern-labs/arbitern:dev`（無需賬號）；環境變量 `ARBITERN_AUTH_MODE=standalone`、`ARBITERN_CONTROL_DATA_DIR=/data`，不設 `ARBITERN_UPDATE_DIR`（由 Dokploy 負責更新，控制檯內的自動更新不生效）；在 Mounts 掛持久卷到 `/data`；域名指向容器端口 `8787` 並開啓 HTTPS。首次啓動在日誌中取初始化碼綁定 TOTP。構建完成後自動重新部署：在倉庫 Actions Secrets 配置 `DOKPLOY_DEPLOY_WEBHOOK`（應用 Deployments 頁的 Webhook URL），或 `DOKPLOY_URL` + `DOKPLOY_API_KEY` + `DOKPLOY_APP_ID`（調用 `application.deploy`）；都未配置時跳過。
+
 ## 從源碼啓動
 
 在倉庫根目錄執行：
