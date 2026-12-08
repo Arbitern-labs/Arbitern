@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { devMock } from "./mock/devMock";
+import { SHELL_SKELETON_CSS, SHELL_SKELETON_HTML, SHELL_SKELETON_SCRIPT } from "./src/ui/shellSkeletonHtml";
 
 const PWA_PORT = 5173;
 const BACKEND_PORT = 8787;
@@ -12,8 +13,16 @@ const MOCK = process.env.ARBITERN_MOCK === "1";
 // 界面版本：设置 → 导出与关于里显示，与 package.json 一致。
 const APP_VERSION = (JSON.parse(readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf8")) as { version: string }).version;
 
+// 启动骨架只有一份（src/ui/shellSkeletonHtml.ts）：注入 index.html，首帧即与工作台同一几何。
+const bootShell: Plugin = {
+  name: "arbitern-boot-shell",
+  transformIndexHtml: (html) => html
+    .replace("<!--boot-shell-head-->", `<script>${SHELL_SKELETON_SCRIPT}</script><style>${SHELL_SKELETON_CSS}</style>`)
+    .replace("<!--boot-shell-->", SHELL_SKELETON_HTML),
+};
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), ...(MOCK ? [devMock()] : [])],
+  plugins: [bootShell, react(), tailwindcss(), ...(MOCK ? [devMock()] : [])],
   define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   resolve: {
     alias: {

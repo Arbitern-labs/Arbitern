@@ -220,12 +220,31 @@ function readBody(req: IncomingMessage): Promise<Json> {
     req.on("end", () => { try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); } });
   });
 }
+let enrolled = false, authed = false;
 async function handle(req: IncomingMessage, res: ServerResponse) {
   step();
   const url = new URL(req.url ?? "/", "http://mock");
   const path = url.pathname.replace(BASE, "");
   const method = req.method ?? "GET";
   const hedging = path.match(/^\/hedgings\/([^/]+)(\/[a-z-]+)?$/);
+  // ARBITERN_MOCK_AUTH=setup 走独立模式首次绑定（初始化码 ABCD-EFGH，验证码 123456）；=login 只走登录。
+  const mockAuth = process.env.ARBITERN_MOCK_AUTH;
+  if (mockAuth) {
+    if (path === "/mock/reset-auth") { enrolled = false; authed = false; return send(res, 204); }
+    if (path === "/setup/status") return send(res, 200, { standalone: true, auth_required: !authed, totp_enabled: mockAuth === "login" || enrolled });
+    if (path === "/auth/session") return authed ? send(res, 200, { totp_enabled: true }) : send(res, 401, { error: { code: "totp_required", message: "需要验证" } });
+    if (path === "/setup" && method === "POST") {
+      const body = await readBody(req);
+      if (String(body.setup_code ?? "").toUpperCase().replace(/[-\s]/g, "") !== "ABCDEFGH") return send(res, 400, { error: { code: "invalid_setup_code", message: "初始化码无效" } });
+      return send(res, 200, { secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXQ", otpauth_uri: "otpauth://totp/Arbitern:console?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXQ&issuer=Arbitern" });
+    }
+    if ((path === "/setup/confirm" || path === "/auth/login") && method === "POST") {
+      const body = await readBody(req);
+      if (String(body.code ?? body.totp_code) !== "123456") return send(res, 400, { error: { code: "invalid_totp_code", message: "验证码无效" } });
+      if (path === "/setup/confirm") enrolled = true; else authed = true;
+      return send(res, 200, { totp_enabled: true });
+    }
+  }
   if (path === "/setup/status") return send(res, 200, { totp_enabled: false, auth_required: false });
   if (path === "/auth/session") return send(res, 200, { totp_enabled: false });
   if (path === "/bootstrap") return send(res, 200, bootstrap());

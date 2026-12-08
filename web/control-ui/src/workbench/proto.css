@@ -1216,6 +1216,7 @@
 :where(.wbp) .tbar[hidden],:where(.wbp) .otool[hidden],:where(.wbp) .a2-progress[hidden],:where(.wbp) select[hidden]{display:none}
 @media (max-width:860px){
   :where(.wbp) .topbar{gap:6px;padding:0 8px}
+  :where(.wbp) .page{padding:0 11px}
   :where(.wbp) .tb-right{gap:4px}
   :where(.wbp) .a2-add-drawer,:where(.wbp) .a2-side .rdrawer.a2-float,:where(.wbp) .odrawer[data-sheet]{width:100vw;border-radius:18px 18px 0 0}
   :where(.wbp) .slots{grid-template-columns:minmax(0,1fr) 32px minmax(0,1fr)}
