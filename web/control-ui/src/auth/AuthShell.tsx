@@ -2,6 +2,7 @@
 //! 视觉沿用 A2 工作台的深色令牌（见 auth.css），这些页面在工作台挂载前渲染，不依赖 `.wbp`。
 import "@fontsource-variable/geist";
 import "./auth.css";
+import "../ui/motion.css";
 import { useState, type ReactNode } from "react";
 import { copyText } from "../workbench/clipboard";
 import { t } from "../i18n";
