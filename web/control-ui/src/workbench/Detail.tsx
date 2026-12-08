@@ -19,6 +19,7 @@ import { VENUE_LABELS } from "../VenueLogo";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
 import { spreadGapTooSmall } from "./ruleDraft";
+import { Sk, SkGroup, SkRows } from "../ui/Skeleton";
 
 export interface Draft { id: string; entryBps: number; exitBps: number }
 
@@ -225,7 +226,7 @@ function useFillMarks(hedgingId: string) {
 
 /** 后端记录的执行错误（最新在前，保留 30 天）；仍在显示的标“进行中”。 */
 function ErrorRecords({ errors }: { errors: CardError[] | null }) {
-  if (errors == null) return <div className="pnote">{t("正在读取…")}</div>;
+  if (errors == null) return <SkRows rows={3} cols={[22, 55]} rowH={26} label={t("正在读取执行错误")} />;
   if (!errors.length) return <div className="pnote">{t("近 30 天没有执行错误")}</div>;
   const time = (t: number) => new Date(t).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const span = (e: CardError) => { const s = Math.round(((e.ended ?? Date.now()) - e.at) / 1000); return s < 60 ? t("{0} 秒", [s]) : t("{0} 分钟", [Math.round(s / 60)]); };

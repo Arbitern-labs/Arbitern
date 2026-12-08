@@ -27,6 +27,7 @@ import { clearHistoryCache } from "../spreadHistoryCache";
 import { AccessTokenScopeList, AccessTokenScopeSelector } from "../accessTokenScopes";
 import { PluginPackages } from "./PluginPackages";
 import { ReleaseNotes, releaseHistory } from "./ReleaseNotes";
+import { Sk, SkGroup, SkRows } from "../ui/Skeleton";
 
 export type SystemPage = "risk" | "self-check" | "totp" | "browser" | "tokens" | "history" | "about" | "formula" | "plugins";
 export const SYSTEM_PAGES: Array<[SystemPage, string]> = [
@@ -155,7 +156,7 @@ function GlobalRisk() {
   return <>
     <Head title={t("全局风控")} desc={t("全局门槛覆盖所有现有及以后新建的策略卡；没有保存过全局设置时，每张卡沿用自己的阈值。")} />
     <SGrp title={t("当前")}>
-      <SItem label={t("全局门槛")}><span className={`pill ${configured ? "ok" : ""}`} style={{ margin: 0 }}>{loading ? t("读取中") : configured ? t("已启用") : t("未配置，沿用卡片设置")}</span></SItem>
+      <SItem label={t("全局门槛")}><span className={`pill ${configured ? "ok" : ""}`} style={{ margin: 0 }}>{loading ? <Sk w={96} h={10} /> : configured ? t("已启用") : t("未配置，沿用卡片设置")}</span></SItem>
       <SItem label={t("当前持仓成本")} desc={t("全部策略已确认持仓的成本合计")}><span className="ro-v">{held}</span></SItem>
     </SGrp>
     <SGrp title={t("门槛")} side={<small>{t("填 0 表示不启用这一项")}</small>}>
@@ -308,7 +309,7 @@ function SelfCheck() {
       </SItem>
     </SGrp>
     <SGrp title={t("最近报告")} side={activeRun ? <small>{selfCheckDate(activeRun.finished_at ?? activeRun.started_at)}</small> : undefined}>
-      {!data ? <div className="sys-empty">{t("正在读取…")}</div>
+      {!data ? <SkRows rows={4} cols={[30, 18, 34]} label={t("正在读取自检报告")} />
         : !activeRun ? <div className="sys-empty">{t("还没有自检报告。点击“立即运行”开始第一次检查。")}</div>
           : <div className="self-check-report" data-testid="self-check-report">
             <div className="self-check-run-head">
@@ -341,7 +342,7 @@ function SelfCheck() {
           </div>}
     </SGrp>
     <SGrp title={t("历史报告")} side={<small>{data?.history.length ?? 0} {t("次")}</small>}>
-      {!data ? <div className="sys-empty">{t("正在读取…")}</div>
+      {!data ? <SkRows rows={3} cols={[26, 14, 14, 30]} label={t("正在读取历史报告")} />
         : !data.history.length ? <div className="sys-empty">{t("暂无历史报告")}</div>
           : <table className="g self-check-history"><thead><tr><th>{t("完成时间")}</th><th>{t("触发")}</th><th>{t("版本")}</th><th>{t("汇总")}</th><th className="r" /></tr></thead><tbody>
             {data.history.map((run) => <tr key={run.id} className={run.id === activeRun?.id ? "selrow" : undefined}>
@@ -390,7 +391,7 @@ function TwoStep({ ask }: { ask: Ask }) {
     <SGrp title={t("保护")}>
       <SItem label={t("身份边界")} desc={t("由部署环境提供")}><span className="ro-v">Cloudflare Zero Trust</span></SItem>
       <SItem label={t("两步验证")} desc={status && !status.auth_required ? t("当前运行环境没有启用应用内两步验证") : t("用验证器 App 生成 6 位动态验证码")}>
-        {!status ? <span className="mute">{t("读取中…")}</span>
+        {!status ? <Sk w={64} h={20} r={10} />
           : !status.auth_required ? <span className="pill" style={{ margin: 0 }}>{t("不可用")}</span>
           : on ? <><span className="pill ok" style={{ margin: 0 }}>{t("已启用")}</span>
               <button type="button" className="btn danger sm" disabled={busy} onClick={() => ask({
@@ -450,7 +451,7 @@ function Tokens({ ask }: { ask: Ask }) {
           <button type="button" className="btn ghost sm" onClick={() => setIssued(null)}>{t("我已保存")}</button></div>
       </div>) : null}
     <SGrp title={t("已签发")} side={<small>{items?.length ?? 0}  {t("个")}</small>}>
-      {items == null ? <div className="sys-empty">{t("正在读取…")}</div> : !items.length ? <div className="sys-empty">{t("还没有签发过令牌")}</div> : (
+      {items == null ? <SkRows rows={3} cols={[28, 24, 20, 14]} label={t("正在读取访问令牌")} /> : !items.length ? <div className="sys-empty">{t("还没有签发过令牌")}</div> : (
         <table className="g"><thead><tr><th>{t("名称")}</th><th>{t("权限")}</th><th>{t("创建时间")}</th><th>{t("最近使用")}</th><th className="r" /></tr></thead>
           <tbody>{items.map((x) => (
             <tr key={x.id}>

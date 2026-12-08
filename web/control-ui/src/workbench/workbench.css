@@ -526,7 +526,7 @@
 .wb .wbp.opage tr:hover .opin,.wb .wbp.opage .opin:focus-visible{opacity:1;color:var(--text-2)}
 .wb .wbp.opage .opin.on{color:var(--accent);opacity:1}
 /* 截面价差监控页：嵌入的监控页（xsec.html）占满主区域；监控组编辑弹窗的已选成员。 */
-.wb-monitor{min-height:0;overflow:hidden;background:var(--bg)}
+.wb-monitor{position:relative;min-height:0;overflow:hidden;background:var(--bg)}
 .wb-monitor iframe{display:block;width:100%;height:100%;border:0}
 .wbp .xpicked{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;font-size:12px}
 .wbp .xpill{display:inline-flex;align-items:center;gap:6px;padding:3px 4px 3px 8px}
@@ -619,3 +619,11 @@
 @media (max-width:860px) and (prefers-reduced-motion:no-preference){
   .wbp .scrim.a2-add-scrim>.modal.a2-add-drawer{animation:a2-sheet-up .24s cubic-bezier(.2,.8,.2,1)}
 }
+/* 骨架屏布局（加载中预留空间，不出现“正在读取”文字） */
+.wbp .wb-sk-pane{display:flex;flex-direction:column;gap:12px;padding:14px;min-height:0;overflow:hidden;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius,12px)}
+.wbp .wb-sk-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.wbp .wb-sk-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px}
+.wbp .wb-sk-col{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}
+.wb-chart .sk-chart{position:absolute;inset:8px;z-index:2;display:flex}
+.wb-chart .sk-chart>.a2-sk{flex:1;height:auto!important}
+.wb-monitor .wb-plugin-sk{position:absolute;inset:16px;display:flex;flex-direction:column;gap:14px}

@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { TradingGrid, type ColDef } from "./ui/LazyTradingGrid";
 import { t } from "./i18n";
 import { displayTickValues } from "./bookDepth";
+import { Sk, SkRows } from "./ui/Skeleton";
 
 const DEBUG_REFRESH_MS = 1_000;
 const CATALOG_SEARCH_DEBOUNCE_MS = 250;
@@ -255,7 +256,7 @@ export function AdapterDebugPage() {
       <section className="adapter-debug-content" aria-live="polite">
         {error ? <p className="adapter-debug-error" role="alert">{error}</p> : null}
         {catalogError ? <p className="adapter-debug-error" role="alert">{catalogError}</p> : null}
-        {!snapshot && !error ? <p className="adapter-debug-state">{t("正在读取 Adapter 数据…")}</p> : null}
+        {!snapshot && !error ? <SkRows rows={8} cols={[18, 22, 30, 14]} label={t("正在读取 Adapter 数据")} /> : null}
         {snapshot ? (
           <>
             <div className="adapter-debug-summary">
@@ -320,7 +321,7 @@ function AdapterGroupBody({ group }: { group: AdapterDebugGroup }) {
   return (
     <div className="adapter-debug-group__body">
       <section className="adapter-debug-catalog">
-        <h2>{t("币对目录")} <span>{group.catalogLoaded ? `${group.catalogTotal}${group.catalogHasMore ? t("（显示前 {0} 条）", [group.catalog.length]) : ""}` : t("读取中")}</span></h2>
+        <h2>{t("币对目录")} <span>{group.catalogLoaded ? `${group.catalogTotal}${group.catalogHasMore ? t("（显示前 {0} 条）", [group.catalog.length]) : ""}` : <Sk w={60} h={10} />}</span></h2>
         {visibleCatalog.map((entry) => <CatalogEntry key={entry.instrument} entry={entry} />)}
         {group.catalogHasMore ? (
           <p className="adapter-debug-render-limit">
@@ -329,7 +330,7 @@ function AdapterGroupBody({ group }: { group: AdapterDebugGroup }) {
           </p>
         ) : null}
         {group.catalogLoaded && group.catalog.length === 0 ? <p className="adapter-debug-group__empty">{t("币对目录为空。")}</p> : null}
-        {!group.catalogLoaded ? <p className="adapter-debug-group__empty">{t("正在读取币对目录…")}</p> : null}
+        {!group.catalogLoaded ? <SkRows rows={5} cols={[30, 20, 30]} label={t("正在读取币对目录")} /> : null}
       </section>
       <section>
         <h2>{t("实时帧")} <span>{group.ticks.length}</span></h2>

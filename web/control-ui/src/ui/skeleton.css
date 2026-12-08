@@ -1,0 +1,9 @@
+/* 骨架屏：中性灰块 + 缓慢扫光；减少动态效果时不扫光。只用暗色主题的面板色。 */
+.a2-sk{display:inline-block;flex:none;vertical-align:middle;background:rgba(255,255,255,.07);position:relative;overflow:hidden}
+.a2-sk::after{content:"";position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,rgba(255,255,255,.06),transparent)}
+@media (prefers-reduced-motion:no-preference){.a2-sk::after{animation:a2-sk-sweep 1.4s ease-in-out infinite}}
+@keyframes a2-sk-sweep{to{transform:translateX(100%)}}
+.a2-skg{display:block}
+.a2-sk-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.a2-sk-rows{display:flex;flex-direction:column;padding:4px 0}
+.a2-sk-row{display:flex;align-items:center;padding:0 12px}

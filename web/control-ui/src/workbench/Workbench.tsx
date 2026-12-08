@@ -39,6 +39,7 @@ import "@fontsource-variable/geist";
 import "./workbench.css";
 import "./proto.css";
 import { t } from "../i18n";
+import { WorkbenchSkeleton } from "./WorkbenchSkeleton";
 
 
 type Editor =
@@ -486,7 +487,7 @@ export function Workbench() {
 
       {page === "watch" ? (
         <main className="wbp wb-main a2w" data-theme={theme}>
-          {loading && !items.length ? <div className="wb-empty">{t("正在读取策略…")}</div>
+          {loading && !items.length ? <WorkbenchSkeleton />
             : error && !items.length ? <div className="wb-empty"><b>{t("策略读取失败")}</b><span>{error}</span></div>
             : <>
               <WatchList items={listItems} selectedId={selectedId} onSelect={actions.onSelect} onMenu={actions.onMenu} onAdd={() => setAdding(true)} />
@@ -525,7 +526,7 @@ export function Workbench() {
       )}
 
       <div className="wb-split-h" aria-hidden="true" />
-      <Terminal theme={theme} records={items} views={views} selectedId={selectedId} min={termMin} onMin={toggleTerm}
+      <Terminal theme={theme} records={items} views={views} selectedId={selectedId} min={termMin} onMin={toggleTerm} loading={loading && !items.length}
         onSelect={(id) => { setPage("watch"); openDetail(id); }} />
       <StatusBar theme={theme} latency={latency.snapshot} records={items} views={views} accounts={accounts} />
       {page === "watch" ? <div className="wbp" data-theme={theme} style={{ display: "contents" }}>

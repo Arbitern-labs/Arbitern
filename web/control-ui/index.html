@@ -8,9 +8,27 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Arbitern</title>
+    <style>
+      /* 启动骨架：JS 与访问检查完成前先画出控制台的轮廓（顶栏、三栏、状态栏），不显示“正在读取”文字。 */
+      html,body{margin:0;background:#111214}
+      .boot-shell{position:fixed;inset:0;display:grid;grid-template-rows:58px minmax(0,1fr) 30px;background:#111214;z-index:0}
+      .boot-shell i{display:block;height:12px;border-radius:6px;background:rgba(255,255,255,.07);position:relative;overflow:hidden}
+      .boot-shell i::after{content:"";position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,rgba(255,255,255,.06),transparent)}
+      @media (prefers-reduced-motion:no-preference){.boot-shell i::after{animation:boot-sweep 1.4s ease-in-out infinite}}
+      @keyframes boot-sweep{to{transform:translateX(100%)}}
+      .boot-shell .bs-top{display:flex;align-items:center;gap:16px;padding:0 16px;background:#17181b}
+      .boot-shell .bs-top i{height:28px;border-radius:8px}
+      .boot-shell .bs-main{display:grid;grid-template-columns:280px minmax(0,1fr) 340px;gap:8px;padding:8px;min-height:0}
+      .boot-shell .bs-col{display:flex;flex-direction:column;gap:14px;padding:14px;background:#17181b;border:1px solid rgba(255,255,255,.06);border-radius:12px;overflow:hidden}
+      .boot-shell .bs-fill{flex:1;border-radius:8px}
+      .boot-shell .bs-foot{display:flex;align-items:center;gap:14px;padding:0 12px}
+      .boot-shell .bs-foot i{height:8px}
+      .boot-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+      @media (max-width:860px){.boot-shell{grid-template-rows:52px minmax(0,1fr) 58px}.boot-shell .bs-main{grid-template-columns:minmax(0,1fr)}.boot-shell .bs-col:not(:first-child){display:none}}
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="boot-shell" role="status" aria-busy="true"><span class="boot-sr">Arbitern</span><div class="bs-top"><i style="width:110px"></i><i style="width:240px"></i><i style="width:340px;margin:0 auto"></i><i style="width:130px"></i><i style="width:110px"></i></div><div class="bs-main"><div class="bs-col"><i style="width:40%"></i><i style="height:80px;border-radius:8px"></i><i style="width:45%;opacity:1.00"></i><i style="width:75%;height:9px;opacity:1.00"></i><i style="width:45%;opacity:0.88"></i><i style="width:75%;height:9px;opacity:0.88"></i><i style="width:45%;opacity:0.76"></i><i style="width:75%;height:9px;opacity:0.76"></i><i style="width:45%;opacity:0.64"></i><i style="width:75%;height:9px;opacity:0.64"></i><i style="width:45%;opacity:0.52"></i><i style="width:75%;height:9px;opacity:0.52"></i><i style="width:45%;opacity:0.40"></i><i style="width:75%;height:9px;opacity:0.40"></i></div><div class="bs-col"><i style="width:30%;height:18px"></i><i style="height:90px;border-radius:8px"></i><i style="width:55%;height:24px"></i><i class="bs-fill"></i></div><div class="bs-col"><i style="width:45%;height:16px"></i><i style="height:110px;border-radius:8px"></i><i style="width:70%"></i><i style="width:60%"></i><i style="width:75%"></i><i style="width:50%"></i><i class="bs-fill" style="flex:0 0 36px;margin-top:auto"></i></div></div><div class="bs-foot"><i style="width:420px"></i><i style="width:200px;margin-left:auto"></i></div></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
