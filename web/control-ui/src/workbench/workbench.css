@@ -19,7 +19,7 @@
 }
 .wb{
   --term-h:250px;
-  position:fixed;inset:0;display:grid;grid-template-rows:58px minmax(0,1fr) 4px var(--term-h) 30px;
+  position:fixed;inset:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:58px minmax(0,1fr) 4px var(--term-h) 30px;
   background:var(--bg);color:var(--text);font:13px/1.5 var(--font-ui);-webkit-font-smoothing:antialiased;overflow:hidden;
 }
 .wb *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
