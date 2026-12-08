@@ -927,9 +927,9 @@ fn build_router(
         .nest(CORE_API_PREFIX, core)
 }
 
-/// 控制台页面地址（工作台、利润、设置、插件页、调试页）返回 index.html 且状态为 200。
+/// 控制台页面地址（工作台、利润、设置、插件页、调试页）返回 `index.html` 且状态为 200。
 ///
-/// ServeDir 的 `not_found_service` 会返回 index 内容但保留 404 状态；这些前端路由显式注册，
+/// `ServeDir` 的 `not_found_service` 会返回 index 内容但保留 404 状态；这些前端路由显式注册，
 /// 保证直接输入地址、刷新和 PWA 安装后的导航都得到可缓存的 200 响应。其余未知路径仍是 404。
 /// 路径与 `web/control-ui/src/workbench/route.ts` 一致。
 fn with_console_pages(router: Router, index: &std::path::Path) -> Router {
