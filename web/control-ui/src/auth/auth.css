@@ -1,0 +1,292 @@
+/* 访问门：A2 深色令牌（与 workbench/proto.css 的 .wbp[data-theme=dark] 一致）。
+   琥珀色在 A2 中只表示价差，这里不用；主按钮为中性浅色。 */
+.ag {
+  --ag-bg: #0f0f11;
+  --ag-panel: #18181b;
+  --ag-panel-2: #212124;
+  --ag-raise: #2a2a2e;
+  --ag-line: rgba(255, 255, 255, 0.07);
+  --ag-line-2: rgba(255, 255, 255, 0.12);
+  --ag-text: #ededf0;
+  --ag-text-2: #b4b4bc;
+  --ag-text-3: #8e8e98;
+  --ag-up: #46c98d;
+  --ag-down: #f0676b;
+  --ag-radius: 14px;
+  --ag-radius-sm: 10px;
+  --ag-font: "Geist Variable", "Geist", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --ag-mono: "Geist Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  display: flex;
+  min-height: 100dvh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 72px 20px 40px;
+  background:
+    radial-gradient(1200px 520px at 50% -10%, rgba(255, 255, 255, 0.045), transparent 70%),
+    var(--ag-bg);
+  color: var(--ag-text);
+  font-family: var(--ag-font);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ag-brand {
+  position: fixed;
+  top: 20px;
+  left: 24px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--ag-text);
+}
+.ag-brand .logo-mark { width: 18px; height: 18px; color: var(--ag-text); }
+.ag-wordmark {
+  font-family: "Unbounded", var(--ag-font);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.ag-card {
+  display: grid;
+  width: min(420px, 100%);
+  gap: 20px;
+  padding: 28px;
+  border: 1px solid var(--ag-line);
+  border-radius: var(--ag-radius);
+  background: var(--ag-panel);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+.ag-card.wide { width: min(760px, 100%); }
+
+.ag-head { display: grid; gap: 6px; }
+.ag-head h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; }
+.ag-head p { margin: 0; color: var(--ag-text-2); font-size: 13.5px; }
+
+.ag-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ag-text-3);
+  font-size: 12px;
+}
+.ag-steps li { display: flex; align-items: center; gap: 7px; }
+.ag-steps li + li::before {
+  width: 16px;
+  height: 1px;
+  margin-right: 4px;
+  background: var(--ag-line-2);
+  content: "";
+}
+.ag-step-dot {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border: 1px solid var(--ag-line-2);
+  border-radius: 50%;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ag-steps li.now { color: var(--ag-text); }
+.ag-steps li.now .ag-step-dot { border-color: var(--ag-text); background: var(--ag-text); color: var(--ag-bg); font-weight: 600; }
+.ag-steps li.done { color: var(--ag-text-2); }
+.ag-steps li.done .ag-step-dot { border-color: var(--ag-up); color: var(--ag-up); }
+
+.ag-error {
+  padding: 10px 12px;
+  border: 1px solid rgba(240, 103, 107, 0.35);
+  border-radius: var(--ag-radius-sm);
+  background: rgba(240, 103, 107, 0.1);
+  color: var(--ag-down);
+  font-size: 13px;
+}
+.ag-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--ag-radius-sm);
+  background: rgba(70, 201, 141, 0.1);
+  color: var(--ag-up);
+  font-size: 13px;
+}
+.ag-muted { margin: 0; color: var(--ag-text-3); font-size: 12.5px; }
+
+.ag-form { display: grid; gap: 14px; }
+.ag-field { display: grid; gap: 8px; }
+.ag-label { color: var(--ag-text-2); font-size: 12.5px; font-weight: 500; }
+
+/* 输入框（初始化码）与 6 格验证码 */
+.ag .ag-input.ant-input,
+.ag .ag-otp .ant-input {
+  border: 1px solid var(--ag-line-2);
+  border-radius: var(--ag-radius-sm);
+  background: var(--ag-bg);
+  color: var(--ag-text);
+  font-family: var(--ag-mono);
+  box-shadow: none;
+}
+.ag .ag-input.ant-input {
+  height: 48px;
+  padding: 0 14px;
+  font-size: 18px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+.ag .ag-input.ant-input::placeholder { color: var(--ag-text-3); letter-spacing: 0.18em; }
+.ag .ag-otp { display: flex; width: 100%; gap: 8px; }
+.ag .ag-otp > * { flex: 1 1 0; min-width: 0; }
+.ag .ag-otp .ant-input {
+  width: 100%;
+  min-width: 0;
+  height: 52px;
+  padding: 0;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.ag .ag-input.ant-input:hover,
+.ag .ag-otp .ant-input:hover { border-color: rgba(255, 255, 255, 0.22); }
+.ag .ag-input.ant-input:focus,
+.ag .ag-otp .ant-input:focus {
+  border-color: var(--ag-text-2);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+.ag-btn {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 16px;
+  border: 1px solid var(--ag-line-2);
+  border-radius: var(--ag-radius-sm);
+  background: var(--ag-panel-2);
+  color: var(--ag-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+.ag-btn:hover { border-color: rgba(255, 255, 255, 0.22); background: var(--ag-raise); color: var(--ag-text); }
+.ag-btn.primary { border-color: transparent; background: var(--ag-text); color: #111113; }
+.ag-btn.primary:hover { background: #ffffff; color: #111113; }
+.ag-btn:disabled { cursor: not-allowed; }
+.ag-btn.primary:disabled { background: var(--ag-panel-2); color: var(--ag-text-3); }
+.ag-btn[aria-busy] { opacity: 0.75; cursor: progress; }
+.ag-btn:focus-visible { outline: 2px solid var(--ag-text-2); outline-offset: 2px; }
+.ag-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ag-spin {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: ag-spin 700ms linear infinite;
+}
+@keyframes ag-spin { to { transform: rotate(360deg); } }
+
+/* 绑定验证器：左二维码，右步骤 */
+.ag-enroll { display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 28px; align-items: start; }
+.ag-qr { display: grid; gap: 10px; justify-items: center; }
+.ag-qr-tile {
+  display: grid;
+  width: 216px;
+  height: 216px;
+  place-items: center;
+  border-radius: var(--ag-radius);
+  background: #fff;
+}
+.ag-qr-tile .ant-qrcode { padding: 0; border: 0; border-radius: 0; background: transparent; }
+.ag-qr figcaption { color: var(--ag-text-3); font-size: 12px; }
+.ag-open, .ag-plan p.ag-mob { display: none; }
+
+.ag-plan { display: grid; gap: 22px; margin: 0; padding: 0; list-style: none; counter-reset: ag; }
+.ag-plan > li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; counter-increment: ag; }
+.ag-plan > li::before {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 1px solid var(--ag-line-2);
+  border-radius: 50%;
+  color: var(--ag-text-2);
+  content: counter(ag);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ag-plan h2 { margin: 1px 0 4px; font-size: 14px; font-weight: 600; }
+.ag-plan p { margin: 0 0 10px; color: var(--ag-text-2); font-size: 13px; }
+
+.ag-secret {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--ag-line);
+  border-radius: var(--ag-radius-sm);
+  background: var(--ag-bg);
+}
+.ag-secret code {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  color: var(--ag-text);
+  font-family: var(--ag-mono);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  user-select: all;
+}
+.ag-copy {
+  flex: none;
+  min-width: 64px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ag-line-2);
+  border-radius: 8px;
+  background: var(--ag-panel-2);
+  color: var(--ag-text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ag-copy:hover { background: var(--ag-raise); }
+
+.ag-foot { color: var(--ag-text-3); font-size: 12px; text-align: center; }
+.ag-foot button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ag-text-2);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+/* 手机：单栏；本机无法扫自己的屏幕，以「在验证器中打开」为主，二维码收起 */
+@media (max-width: 720px) {
+  .ag { justify-content: flex-start; padding: 68px 14px 28px; }
+  .ag-brand { position: absolute; top: 20px; left: 18px; }
+  .ag-card { gap: 18px; padding: 22px 18px; }
+  .ag-enroll { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .ag-qr { display: none; }
+  .ag-open { display: flex; }
+  .ag-plan p.ag-desk { display: none; }
+  .ag-plan p.ag-mob { display: block; }
+  .ag .ag-otp { gap: 6px; }
+  .ag .ag-otp .ant-input { height: 48px; font-size: 20px; }
+}

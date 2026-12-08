@@ -1071,7 +1071,7 @@ $$('.splitter').forEach((sp) => sp.addEventListener('pointerdown', (e) => {
 
 /* ---------- 启动：等全部脚本加载完再渲染，方案 B 可在此之前替换渲染函数 ---------- */
 document.addEventListener('DOMContentLoaded', function init() {
-  document.documentElement.dataset.theme = localStorage.getItem('ta-theme') || 'dark';
+  document.documentElement.dataset.theme = document.body.dataset.fixedTheme || localStorage.getItem('ta-theme') || 'dark';
   for (const [k, v] of Object.entries(state.layout)) document.documentElement.style.setProperty(k, `${v}px`);
   Object.assign(state, demoData());
   state.opp.coins = genOpps();

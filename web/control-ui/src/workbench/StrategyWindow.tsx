@@ -227,7 +227,7 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
   const lev = (f: "levA" | "levB", marker: "A" | "B", contract: boolean) => (contract
     ? box(f, <input inputMode="numeric" autoComplete="off" value={draft[f]} placeholder={t("沿用交易所")} onChange={(e) => set(f, e.target.value)} />, <span className="u">x</span>, marker)
     : <div className="inp ro" title={t("现货不适用")}><span className="pre">{marker}</span><input value="—" readOnly tabIndex={-1} /></div>);
-  const limText = (l: LeverageLimits | null, contract: boolean) => (!contract ? t("现货不适用") : l ? `${l.min}–${l.max}x` : t("读取中"));
+  const limText = (l: LeverageLimits | null, contract: boolean) => (!contract ? t("现货不适用") : l ? `${l.min}–${l.max}x` : "…");
 
   const maxTip = ratio ? t("单腿上限按较大一腿的名义价值计，合计为单腿的 2 倍；只限制建仓") : t("单腿限额：每条腿各自的名义价值上限，两腿合计为单腿的 2 倍；填合计时单腿取一半；只限制建仓");
   /* ---------- 左侧：按当前盘口的实时预览 ---------- */

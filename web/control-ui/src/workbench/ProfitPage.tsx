@@ -16,6 +16,7 @@ import { PROFIT_RANGES, analyze, dailyTotals, beijingDayStart, buildLedger, bySt
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
 import { strategyCoinLabel } from "../strategyMarkets";
+import { Sk, SkGroup, SkRows } from "../ui/Skeleton";
 
 const BJ_TIME = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 const bjTime = (ms: number) => BJ_TIME.format(new Date(ms));
@@ -138,12 +139,18 @@ export function ProfitPage({ theme, records, views, onOpen }: {
           {day ? <button type="button" className="pf-tag" onClick={() => setDay(null)} title={t("取消按日筛选")}>{day.slice(5).replace("-", "/")}  {t("的回合")} <span aria-hidden="true">×</span></button> : null}
           <span className="pf-bar-right">
             {error ? <span className="down" title={error}>{t("读取失败，显示上次结果")}</span> : null}
-            <span className="pf-dim">{updatedAt ? t("更新于 {0}", [bjTime(updatedAt)]) : t("读取中…")}</span>
-            <button type="button" className="btn ghost" disabled={loading} onClick={() => setRefreshKey((n) => n + 1)}>{loading ? t("读取中…") : t("刷新")}</button>
+            {updatedAt ? <span className="pf-dim">{t("更新于 {0}", [bjTime(updatedAt)])}</span> : <Sk w={110} h={10} />}
+            <button type="button" className="btn ghost" disabled={loading} aria-busy={loading} onClick={() => setRefreshKey((n) => n + 1)}>{t("刷新")}</button>
           </span>
         </header>
 
-        {!rows ? <div className="pf-empty">{error ? <><b>{t("利润读取失败")}</b><span>{error}</span></> : t("正在读取完整回合记录…")}</div> : <>
+        {!rows ? error ? <div className="pf-empty"><b>{t("利润读取失败")}</b><span>{error}</span></div> : <>
+          <SkGroup label={t("正在读取回合记录")} className="pf-col">
+            <section className="pf-card pf-hero"><Sk w={90} h={10} /><Sk w={180} h={30} style={{ margin: "10px 0 8px" }} /><Sk w={220} h={10} /><div className="pf-chart"><Sk w="100%" h="100%" r={6} style={{ position: "absolute", inset: 0 }} /></div></section>
+            <section className="pf-card pf-rounds"><Sk w={80} h={10} /><SkRows rows={6} cols={[16, 14, 26, 8, 10, 10]} /></section>
+          </SkGroup>
+          <SkGroup className="pf-col pf-aside"><section className="pf-card pf-side"><Sk w={80} h={10} /><SkRows rows={5} cols={[40, 30]} rowH={30} /><Sk w="100%" h={160} r={6} /></section></SkGroup>
+        </> : <>
           <div className="pf-col">
           <section className="pf-card pf-hero" aria-label={t("累计利润")}>
             <div className="pf-hero-head">

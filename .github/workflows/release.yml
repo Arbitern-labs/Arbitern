@@ -7,6 +7,7 @@ on:
 permissions:
   contents: write
   packages: write
+  actions: read
 
 jobs:
   image:
@@ -40,7 +41,36 @@ jobs:
       - name: Image name
         id: image
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      # 候选版提交先推到 dev，Dev image 工作流已为同一提交构建了 :sha-<提交>（版本号取自同一份 package.json），
+      # 这里直接给它加版本标签，几秒完成。该提交的 dev 构建还在跑就等它；没有（例如 main 上的正式版）才自己构建。
+      - name: Reuse the dev image for this commit
+        id: reuse
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          # 最多等 30 分钟；推送 dev 与推送标签几乎同时，前 1 分钟内 dev 构建可能还没登记，也先等着。
+          for i in $(seq 1 90); do
+            if docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA" >/dev/null 2>&1; then
+              echo "found=true" >> "$GITHUB_OUTPUT"; echo "reusing $IMAGE:sha-$GITHUB_SHA"; exit 0
+            fi
+            runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow dev-image.yml --commit "$GITHUB_SHA" \
+              --json status --jq '"\(length) \([.[] | select(.status != "completed")] | length)"')"
+            total="${runs% *}"; active="${runs#* }"
+            if [ "${active:-0}" = 0 ] && { [ "${total:-0}" != 0 ] || [ "$i" -gt 3 ]; }; then break; fi
+            echo "waiting for the dev image build of $GITHUB_SHA ($runs)"; sleep 20
+          done
+          echo "found=false" >> "$GITHUB_OUTPUT"; echo "no dev image for $GITHUB_SHA; building"
+      - name: Tag the dev image as the release
+        if: steps.reuse.outputs.found == 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          ALIAS: ${{ steps.version.outputs.image_alias }}
+        run: |
+          docker buildx imagetools create \
+            --tag "$IMAGE:$GITHUB_REF_NAME" --tag "$IMAGE:$ALIAS" "$IMAGE:sha-$GITHUB_SHA"
       - uses: docker/build-push-action@v6
+        if: steps.reuse.outputs.found != 'true'
         with:
           context: .
           platforms: linux/amd64
@@ -55,8 +85,6 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

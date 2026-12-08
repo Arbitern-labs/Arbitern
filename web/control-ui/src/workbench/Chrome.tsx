@@ -1,9 +1,10 @@
-//! 工作台外框（方案 I 原型）：顶栏（品牌、自选 / 利润 / 设置与已启用插件、搜索价差或命令、官方社交账号、主题、添加价差）、命令面板（⌘K / “/”）与状态栏。
+//! 工作台外框（方案 A2）：顶栏（品牌、套利工作台 / 利润 / 已启用插件 / 设置、搜索价差或命令、总余额、添加价差）、命令面板（⌘K / “/”）与状态栏。只做深色。
 //! 状态栏显示各交易所下单延迟、权益合计、今日净收益与最高风险，权益与收益各自定时读取；命令面板只调用工作台传入的动作。
 //! 不负责页面内容与交易写操作。
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { listEpisodes } from "../api/control-api";
+import { HostMetrics } from "./HostMetrics";
 import { useAccountEquity } from "./equityStore";
 import type { AccountView, ExecutionApiLatencyResponse, HedgingRecord, Venue } from "../api/contracts";
 import { accountSyncDegradedMessage } from "../App";
@@ -11,6 +12,8 @@ import { summarizeProfit } from "../profit-display";
 import { VENUE_LABELS } from "../VenueLogo";
 import { moneyText, signedText, type CardView } from "./cardModel";
 import { UpdateBadge } from "./UpdateBadge";
+import { BalanceMenu, type SettingsTarget } from "./BalanceMenu";
+import { VenueBadge } from "./VenueBadge";
 import { t } from "../i18n";
 import { usePageVisible } from "../usePageVisible";
 
@@ -19,32 +22,61 @@ const APP_VERSION = __APP_VERSION__;
 
 export type Page = "watch" | "profit" | "settings" | `plugin:${string}`;
 
-export function TopBar({ theme, page, counts, plugins, onPage, onPalette, onTheme, onAdd }: {
+/** 顶栏页面切换：选中底块按选中按钮的位置与宽度滑过去，略微越过再回弹（弹性切换）。
+ *  首次出现与窗口尺寸变化只定位、不动画；系统要求减少动态效果时不回弹。 */
+function PageTabs({ page, children }: { page: Page; children: ReactNode }) {
+  const nav = useRef<HTMLElement>(null);
+  const [ind, setInd] = useState<{ x: number; w: number; animate: boolean } | null>(null);
+  const last = useRef<Page | null>(null);
+  useLayoutEffect(() => {
+    const el = nav.current;
+    if (!el) return;
+    const place = (animate: boolean) => {
+      const on = el.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      setInd(on ? { x: on.offsetLeft, w: on.offsetWidth, animate } : null);
+    };
+    place(last.current !== null && last.current !== page);
+    last.current = page;
+    const ro = new ResizeObserver(() => place(false));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [page, children]);
+  return (
+    <nav ref={nav} className="pages" role="tablist" aria-label={t("页面")}>
+      {ind && <span className={`pages-ind${ind.animate ? " go" : ""}`} aria-hidden="true"
+        style={{ transform: `translateX(${ind.x}px)`, width: ind.w }} />}
+      {children}
+    </nav>
+  );
+}
+
+export function TopBar({ theme, page, counts, plugins, accounts, onPage, onPalette, onAdd, onManage }: {
   theme: "dark" | "light";
   page: Page;
   counts: { watch: number };
   plugins: ReadonlyArray<{ id: string; title: string }>;
+  accounts: AccountView[];
   onPage: (p: Page) => void;
   onPalette: () => void;
-  onTheme: () => void;
   onAdd: () => void;
+  onManage: (target: SettingsTarget) => void;
 }) {
+  const tab = (key: Page, label: string, n: number | null = null) => (
+    <button key={key} type="button" role="tab" aria-selected={page === key} className={`page ${page === key ? "on" : ""}`} onClick={() => onPage(key)}>{label}{n == null ? null : <span className="n">{n.toLocaleString("en-US")}</span>}</button>);
   return (
     // .wbp 包装用 display: contents，不占工作台网格行，只给原型样式提供作用域与主题。
     <div className="wbp" data-theme={theme} style={{ display: "contents" }}><header className="topbar">
-      <div className="brand"><span className="logo-mark" aria-hidden="true" /><b className="brand-wordmark">Arbitern</b></div>
-      <nav className="pages" role="tablist" aria-label={t("页面")}>
-        {([["watch", t("自选"), counts.watch], ["profit", t("利润"), null], ["settings", t("设置"), null]] as const).map(([k, l, n]) => (
-          <button key={k} type="button" role="tab" aria-selected={page === k} className={`page ${page === k ? "on" : ""}`} onClick={() => onPage(k)}>{l}{n == null ? null : <span className="n">{n.toLocaleString("en-US")}</span>}</button>))}
-        {plugins.map(({ id, title }) => {
-          const key = `plugin:${id}` as const;
-          return <button key={key} type="button" role="tab" aria-selected={page === key} className={`page ${page === key ? "on" : ""}`} onClick={() => onPage(key)}>{title}</button>;
-        })}
-      </nav>
-      <button type="button" className="cmd" aria-label={t("打开命令面板")} onClick={onPalette}><span>{t("搜索价差或命令")}</span><kbd>⌘K</kbd></button>
+      <div className="brand"><span className="a2-logo" aria-hidden="true" /><b>arbitern</b></div>
+      <PageTabs page={page}>
+        {tab("watch", t("套利工作台"), counts.watch)}
+        {tab("profit", t("利润"))}
+        {plugins.map(({ id, title }) => tab(`plugin:${id}`, title))}
+        {tab("settings", t("设置"))}
+      </PageTabs>
+      <button type="button" className="cmd" aria-label={t("打开命令面板")} onClick={onPalette}><span>{t("搜索")}</span><kbd>⌘K</kbd></button>
       <div className="tb-right">
         <UpdateBadge theme={theme} />
-        <button type="button" className="btn ghost icon" aria-label={t("切换深浅主题")} title={t("切换深浅主题")} onClick={onTheme}>◐</button>
+        <BalanceMenu accounts={accounts} onManage={onManage} />
         <button type="button" className="btn primary" onClick={onAdd}>{t("+ 添加价差")} <kbd>N</kbd></button>
       </div>
     </header></div>
@@ -159,17 +191,18 @@ export function StatusBar({ theme, latency, records, views, accounts }: {
     <div className="wbp" data-theme={theme} style={{ display: "contents" }}><footer className="statusbar">
       {venues.map(([v, s]) => {
         const degraded = accounts.filter((a) => a.venue === v).map(accountSyncDegradedMessage).find(Boolean);
+        const name = <><VenueBadge venue={v} size="xs" /><span className="vn">{VENUE_LABELS[v]}</span></>;
         return degraded
-        ? <span key={v} className="vs off" title={t("{0} 账户同步异常\n{1}", [VENUE_LABELS[v], degraded])}><i />{VENUE_LABELS[v]} <span className="num">{t("异常")}</span></span>
+        ? <span key={v} className="vs off" title={t("{0} 账户同步异常\n{1}", [VENUE_LABELS[v], degraded])}><i />{name} <span className="num">{t("异常")}</span></span>
         : s.off
-        ? <span key={v} className="vs off" title={t("{0} 下单接口失败\n相关价差恢复前不下单", [VENUE_LABELS[v]])}><i />{VENUE_LABELS[v]} <span className="num">{t("断开")}</span></span>
-        : <span key={v} className={`vs ${s.ms != null && s.ms > 150 ? "slow" : ""}`} title={t("{0} 下单延迟 {1}ms", [VENUE_LABELS[v], s.ms ?? "--"])}><i />{VENUE_LABELS[v]} <span className="num">{s.ms == null ? "--" : `${s.ms}ms`}</span></span>;
+        ? <span key={v} className="vs off" title={t("{0} 下单接口失败\n相关价差恢复前不下单", [VENUE_LABELS[v]])}><i />{name} <span className="num">{t("断开")}</span></span>
+        : <span key={v} className={`vs ${s.ms != null && s.ms > 150 ? "slow" : ""}`} title={t("{0} 下单延迟 {1}ms", [VENUE_LABELS[v], s.ms ?? "--"])}><i />{name} <span className="num">{s.ms == null ? "--" : `${s.ms}ms`}</span></span>;
       })}
       <span className="sb-sep" />
       <span>{t("权益")} <b className="num" style={{ fontWeight: 500, color: "var(--text)" }}>{equity == null ? "--" : moneyText(equity, 2)}</b> USDT</span>
       <span>{t("今日净收益")} <b className={`num ${today == null ? "" : today >= 0 ? "up" : "down"}`} style={{ fontWeight: 500 }}>{has && today != null ? signedText(today) : "--"}</b></span>
       <span title={risk ? t("{0} 账户维持保证金率\n超过阈值时风控会禁止建仓或强制减仓", [VENUE_LABELS[risk.venue as Venue] ?? risk.venue]) : t("没有持仓或交易所未提供")}>{t("最高风险")} <b className="num warn" style={{ fontWeight: 500 }}>{risk?.text ?? "--"}</b></span>
-      <span className="sb-right"><span className="num ver" title={t("当前应用版本")} aria-label={t("应用版本 v{0}", [APP_VERSION])}>v{APP_VERSION}</span><span className="num">UTC {pad(d.getUTCHours())}:{pad(d.getUTCMinutes())}:{pad(d.getUTCSeconds())}</span></span>
+      <span className="sb-right"><HostMetrics /><span className="sb-sep" /><span className="num ver" title={t("当前应用版本")} aria-label={t("应用版本 v{0}", [APP_VERSION])}>v{APP_VERSION}</span><span className="num">UTC {pad(d.getUTCHours())}:{pad(d.getUTCMinutes())}:{pad(d.getUTCSeconds())}</span></span>
     </footer></div>
   );
 }

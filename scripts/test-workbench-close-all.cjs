@@ -72,12 +72,13 @@ async function run() {
       disabled: "disabled", manualClose: "reduce-only", completed: "disabled", completedReduceOnlyDraft: "disabled",
     });
 
-    const card = page.locator('article.wb-card[aria-label="BTC BN 现货 对 OKX 合约"]');
-    await card.waitFor({ state: "visible" });
-    await card.locator(".cname").click();
+    // 左栏选中价差，右栏「策略规则」显示启停开关与状态
+    const row = page.getByRole("option", { name: "BTC BN 现货 对 OKX 合约" });
+    await row.waitFor({ state: "visible" });
+    await row.click();
     const dialog = page.getByRole("dialog", { name: "策略设置" });
-    const detail = page.getByRole("complementary", { name: "策略摘要与最近记录" });
-    await detail.getByRole("button", { name: "编辑策略", exact: true }).click();
+    const card = page.getByRole("complementary", { name: "策略规则" });
+    await card.getByRole("button", { name: "编辑规则", exact: true }).click();
     await dialog.waitFor({ state: "visible" });
     const entry = dialog.locator("#f-entry"), oldEntry = await entry.inputValue();
     await entry.fill(String(Number(oldEntry) + 1));

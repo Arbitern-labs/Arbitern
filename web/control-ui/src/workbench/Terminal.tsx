@@ -11,6 +11,7 @@ import { isFuturesRatioPosition } from "../hedgingModel";
 import { usePageVisible } from "../usePageVisible";
 import { bpsText, executedText, moneyText, qtyText, ratioValueText, signedText, type CardView } from "./cardModel";
 import { t } from "../i18n";
+import { SkRows } from "../ui/Skeleton";
 
 type Tab = "pos" | "orders" | "fills" | "funding" | "episodes" | "logs";
 const TABS: Array<[Tab, string]> = [["pos", t("持仓")], ["orders", t("订单")], ["fills", t("成交")], ["funding", t("资金费")], ["episodes", t("回合")], ["logs", t("日志")]];
@@ -90,7 +91,7 @@ function usePanelRows<T>(read: (signal: AbortSignal) => Promise<T[]>, ms: number
 const readEpisodes = (signal: AbortSignal) => listEpisodes({ limit: 100 }, signal).then((p) => p.items);
 const readLogs = (signal: AbortSignal) => listLogs({ levels: ["error", "warn", "info"], limit: 100 }, signal).then((p) => p.items);
 
-export function Terminal({ theme, records, views, selectedId, min, onMin, onSelect }: {
+export function Terminal({ theme, records, views, selectedId, min, onMin, onSelect, loading = false }: {
   theme: "dark" | "light";
   records: HedgingRecord[];
   views: Map<string, CardView>;
@@ -98,6 +99,8 @@ export function Terminal({ theme, records, views, selectedId, min, onMin, onSele
   min: boolean;
   onMin: (v: boolean) => void;
   onSelect: (id: string) => void;
+  /** 策略还在首次读取：各页签显示骨架行而不是“没有持仓”这类空状态。 */
+  loading?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>(() => (localStorage.getItem("arbitern.wb.term-tab") as Tab | null) ?? "pos");
   const [onlySel, setOnlySel] = useState(false);
@@ -138,7 +141,7 @@ export function Terminal({ theme, records, views, selectedId, min, onMin, onSele
   const counts: Record<Tab, number> = { pos: posList.length, orders: orders.length, fills: fills.length, funding: fundings.length, episodes: eps.length, logs: logs.length };
   const attn: Partial<Record<Tab, boolean>> = { orders: orders.some((o) => o.status === "unknown" || o.status === "rejected") };
   const row = (hid: string, cells: ReactNode, key: string, cls = "") => <tr key={key} className={`clk ${cls}`} onClick={() => onSelect(hid)}>{cells}</tr>;
-  const empty = (text: string) => <div className="tempty">{text}</div>;
+  const empty = (text: string) => (loading ? <SkRows rows={4} cols={[18, 10, 12, 14, 14, 12]} rowH={32} label={t("正在读取")} /> : <div className="tempty">{text}</div>);
 
   const body = (() => {
     if (tab === "pos") {

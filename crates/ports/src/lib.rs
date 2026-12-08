@@ -10,6 +10,7 @@ mod catalog;
 mod control_state;
 mod episode_state;
 mod funding_quote;
+pub mod host_metrics;
 mod market_data;
 pub mod market_routing;
 mod operator;

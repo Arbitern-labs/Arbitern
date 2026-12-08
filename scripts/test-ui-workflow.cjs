@@ -506,6 +506,16 @@ async function handleApi(route, state) {
     state.uiLanguage = body.language ?? "zh-CN";
     return responseJson(route, { language: state.uiLanguage });
   }
+  if (pathname === "/api/v1/host-metrics/history" && method === "GET") {
+    const range = new URL(request.url()).searchParams.get("range");
+    const now = Date.now(), step = range === "7d" ? 600_000 : 60_000;
+    const points = [0, 1, 2, 3, 4].map((i) => ({ at_ms: now - (5 - i) * step, cpu_percent: 10 + i * 20, memory: { used_bytes: 6 * 2 ** 30, total_bytes: 16 * 2 ** 30 }, disk: { used_bytes: 70 * 2 ** 30, total_bytes: 200 * 2 ** 30 } }));
+    state.hostHistoryRanges = [...(state.hostHistoryRanges ?? []), range];
+    return responseJson(route, { range, step_ms: step, points });
+  }
+  if (pathname === "/api/v1/host-metrics" && method === "GET") {
+    return responseJson(route, { cpu_percent: 12.5, memory: { used_bytes: 6 * 2 ** 30, total_bytes: 16 * 2 ** 30 }, disk: { used_bytes: 70 * 2 ** 30, total_bytes: 200 * 2 ** 30 } });
+  }
   if (pathname === "/api/v1/egress-ip" && method === "GET") {
     return responseJson(route, { ip: "203.0.113.10" });
   }
@@ -1227,6 +1237,26 @@ async function assertExecutionApiLatency(page, state) {
   }
 }
 
+async function assertHostMetricsHistory(page, state) {
+  const writes = state.mutations.length;
+  const button = page.locator("footer.statusbar").getByRole("button", { name: /部署机器资源/ });
+  await assertVisible(button, "host metrics button");
+  await assertVisible(button.getByText("13%", { exact: true }), "live CPU reading");
+  await button.click();
+  const panel = page.getByRole("dialog", { name: "部署机器资源历史" });
+  await assertVisible(panel, "host history panel");
+  await waitForCount(() => (state.hostHistoryRanges ?? []).filter((r) => r === "24h").length, 1, "default 24h history read");
+  await panel.locator("svg.a2-hh-svg").nth(2).locator("path.ln").first().waitFor({ state: "attached" });
+  assert.equal(await panel.locator("svg.a2-hh-svg").count(), 3, "CPU, memory and disk lines");
+  await assertVisible(panel.getByRole("img", { name: /CPU 占用：现在 90%，平均 50%，峰值 90%/ }), "CPU summary");
+  await panel.getByRole("tab", { name: "7 天" }).click();
+  await waitForCount(() => (state.hostHistoryRanges ?? []).filter((r) => r === "7d").length, 1, "7d history read");
+  assert.equal(await panel.getByRole("tab", { name: "7 天" }).getAttribute("aria-selected"), "true");
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  assert.equal(state.mutations.length, writes);
+}
+
 async function waitForCount(count, expected, description) {
   const deadline = Date.now() + DEFAULT_TIMEOUT;
   while (count() < expected && Date.now() < deadline) {
@@ -1260,10 +1290,16 @@ function profitEpisodeFixture({ id, net = 0, status = "closed", closeTime, quote
   };
 }
 
+/** 自选列表里的一行（左栏）。 */
 function strategyCard(page, name, state) {
   const record = state.hedgings.findLast((item) => item.hedging.id === name || item.name === name);
   assert(record, `unknown strategy fixture ${name}`);
-  return page.locator(`[data-card="${record.hedging.id}"] article.wb-card`);
+  return page.locator(`.wrow[data-card="${record.hedging.id}"]`);
+}
+
+/** 右栏「策略规则」：启停开关、状态、编辑入口与保证金。 */
+function rulePanel(page) {
+  return page.getByRole("complementary", { name: "策略规则" });
 }
 
 function workbenchTab(page, label) {
@@ -1277,11 +1313,11 @@ function button(scope, name) {
 async function assertWorkbenchNavigation(page, state) {
   const writes = state.mutations.length;
   const pages = [
-    ["自选", page.getByRole("region", { name: "自选价差卡片" })],
+    ["套利工作台", page.getByRole("listbox", { name: "自选价差列表" })],
     ["利润", page.getByRole("main", { name: "利润" })],
     ["设置", page.getByRole("tablist", { name: "交易所" })],
   ];
-  assert.equal(await workbenchTab(page, "自选").getAttribute("aria-selected"), "true");
+  assert.equal(await workbenchTab(page, "套利工作台").getAttribute("aria-selected"), "true");
   for (const [label, marker] of pages) {
     await workbenchTab(page, label).click();
     assert.equal(await workbenchTab(page, label).getAttribute("aria-selected"), "true");
@@ -1289,7 +1325,7 @@ async function assertWorkbenchNavigation(page, state) {
   }
   await page.keyboard.press("/");
   const palette = page.getByRole("dialog", { name: "命令面板" });
-  await palette.getByRole("textbox").fill("打开自选");
+  await palette.getByRole("textbox").fill("打开套利工作台");
   await palette.getByRole("textbox").press("Enter");
   await assertVisible(pages[0][1], "keyboard navigation to watchlist");
   assert.equal(state.mutations.length, writes, "navigation is read-only");
@@ -1322,7 +1358,7 @@ async function assertWorkbenchReset(page, state) {
 }
 
 async function assertWorkbenchStrategy(page, state) {
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   const writes = state.mutations.length;
   const add = page.getByRole("dialog", { name: "添加价差" });
   const editor = page.getByRole("dialog", { name: "策略设置" });
@@ -1345,9 +1381,10 @@ async function assertWorkbenchStrategy(page, state) {
     second: { venue: "okx", market_type: "swap", instrument: "ETH-USDT-SWAP" },
   });
   assert.equal(state.mutations.length, writes + 1);
-  const watchCard = page.locator('[data-card="w:opp-created"] article');
-  await assertVisible(watchCard, "new watchlist card");
-  assert.equal(await watchCard.getByRole("switch").count(), 0);
+  const watchCard = page.locator('.wrow[data-card="w:opp-created"]');
+  await assertVisible(watchCard, "new watchlist row");
+  assert.equal(await watchCard.getAttribute("aria-selected"), "true", "the new spread is selected");
+  assert.equal(await rulePanel(page).getByRole("switch").count(), 0);
   const detail = page.getByRole("region", { name: "价差详情" });
   await assertVisible(detail, "watchlist chart");
   await waitForCount(() => state.historyRequests?.length ?? 0, 1, "watchlist spread history");
@@ -1361,7 +1398,7 @@ async function assertWorkbenchStrategy(page, state) {
   const extended = state.historyRequests.findLast((r) => r.id === "opp-created" && r.period === "15m");
   assert(extended.to - extended.from <= 259_200_000 && extended.to - extended.from > 258_300_000);
   assert.equal(state.mutations.length, writes + 1, "changing history range is read-only");
-  await button(page.getByRole("complementary", { name: "策略摘要" }), "设置规则").click();
+  await button(rulePanel(page), "设置规则").click();
   await assertVisible(editor, "strategy editor from watchlist");
   assert.equal(state.mutations.length, writes + 1, "opening rules only creates a draft");
   const field = (name) => editor.locator(`#f-${name}`);
@@ -1407,7 +1444,9 @@ async function assertWorkbenchStrategy(page, state) {
 
   const record = state.hedgings.at(-1);
   const id = record.hedging.id;
-  const card = strategyCard(page, id, state);
+  const row = strategyCard(page, id, state);
+  await row.click();
+  const card = rulePanel(page);
   const toggle = card.getByRole("switch");
   const url = `/api/v1/hedgings/${id}`;
   const update = (start, label) => waitForMutation(state, (item) =>
@@ -1441,8 +1480,7 @@ async function assertWorkbenchStrategy(page, state) {
   assert.equal(Object.hasOwn(enable.body, "long"), false);
   assert.equal(Object.hasOwn(enable.body, "short"), false);
   await assertVisible(card.getByRole("switch", { checked: true }), "strategy enabled");
-  const summary = page.getByRole("complementary", { name: "策略摘要与最近记录" });
-  const edit = () => button(summary, "编辑策略").click();
+  const edit = () => button(card, "编辑规则").click();
   await edit();
   assert.equal(await field("entry").inputValue(), "-0.33");
   assert.equal(await field("exit").inputValue(), "-0.53");
@@ -1468,8 +1506,8 @@ async function assertWorkbenchStrategy(page, state) {
     await button(editor, "正在保存…").waitFor();
     assert.equal(await editor.getByRole("switch").isDisabled(), true, "editor switch is locked while saving");
     assert.equal(await toggle.isDisabled(), true, "card switch shares the save lock");
-    // The modal overlays the card. Dispatch the card's context-menu event to inspect its action.
-    await card.dispatchEvent("contextmenu", { clientX: 200, clientY: 200 });
+    // The modal overlays the list. Dispatch the row's context-menu event to inspect its action.
+    await row.dispatchEvent("contextmenu", { clientX: 200, clientY: 200 });
     const menuToggle = page.getByRole("menuitem", { name: "暂停规则", exact: true });
     await menuToggle.waitFor();
     assert.equal(await menuToggle.isDisabled(), true, "context menu status action shares the save lock");
@@ -1563,7 +1601,7 @@ async function assertWorkbenchTokens(page, state) {
   await assertVisible(settings.getByRole("row").filter({ hasText: "Events fixture" }).getByText("card-b"), "issued grant");
   await button(settings, "我已保存").click();
   // Remount Settings on the next visit so it reads the account flow's fixtures.
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   await settings.waitFor({ state: "detached" });
 }
 
@@ -1591,7 +1629,7 @@ async function assertWorkbenchAccount(page, state) {
       assert.deepEqual(account.enabled_markets, []);
       assert.deepEqual(account.available_markets, []);
       assert.equal(account.runtime, undefined);
-      await assertVisible(main.getByText(/已保存 · 验证失败.*API key 无效/), "saved account diagnostic");
+      await assertVisible(main.locator(".a2s-form .pnote").getByText(/已保存 · 验证失败.*API key 无效/), "saved account diagnostic");
       return account;
     };
     const failed = await add("删除验证失败账户");
@@ -1613,7 +1651,7 @@ async function assertWorkbenchAccount(page, state) {
     assert.deepEqual(state.accounts.filter((a) => a.alias === retry.alias).map((a) => [a.id, a.exchange_account_id]), [["account-okx-verified", "okx-real-account"]]);
   } finally {
     state.accounts = accounts;
-    await workbenchTab(page, "自选").click();
+    await workbenchTab(page, "套利工作台").click();
   }
 }
 
@@ -1661,7 +1699,7 @@ async function assertWorkbenchProfit(page, state) {
   } finally {
     state.episodeListFailure = false;
     await page.setViewportSize({ width: 1440, height: 900 });
-    await workbenchTab(page, "自选").click();
+    await workbenchTab(page, "套利工作台").click();
     state.episodes = [];
   }
 }
@@ -1678,14 +1716,12 @@ async function assertWorkbenchRatio(page, state) {
   fixture.long.position = null;
   fixture.short.position = null;
   state.hedgings.push(fixture);
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   const card = strategyCard(page, fixture.hedging.id, state);
-  await assertVisible(card.getByText("比值", { exact: true }), "ratio card basis");
-  await card.focus();
-  await card.press("Enter");
-  const summary = page.getByRole("complementary", { name: "策略摘要与最近记录" });
+  await assertVisible(card.getByText("比值", { exact: true }), "ratio row basis");
+  await card.click();
   const editor = page.getByRole("dialog", { name: "策略设置" });
-  const edit = () => button(summary, "编辑策略").click();
+  const edit = () => button(rulePanel(page), "编辑规则").click();
   const field = (name) => editor.locator(`#f-${name}`);
   const url = "/api/v1/hedgings/ratio-fixture";
   const save = async (start, label) => {
@@ -1734,7 +1770,7 @@ async function assertWorkbenchMapping(page, state) {
   await panel.getByRole("row").filter({ has: page.getByPlaceholder("统一币名，如 PEPE") }).getByRole("button", { name: "保存", exact: true }).click();
   const create = await waitForMutation(state, (r) => r.method === "POST" && r.url === "/api/v1/coin-name-mappings", "create coin name mapping");
   assert.deepEqual(create.body, { venue: "binance", kind: "contract", original_name: "1000PEPEUSDT", unified_name: "PEPE" });
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   await workbenchTab(page, "设置").click();
   await page.getByRole("tablist", { name: "交易所" }).getByRole("tab", { name: /^Binance · Mock Binance(?! Secondary)/ }).click();
   const row = panel.getByRole("row").filter({ hasText: "1000PEPEUSDT" });
@@ -1768,27 +1804,27 @@ async function assertWorkbenchRisk(page, state) {
   };
   fixture.execution_diagnostic = { code: "card-book-freshness", message: "one leg has stale BBO" };
   state.hedgings.push(fixture);
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   const filter = page.getByRole("textbox", { name: "筛选自选" });
   await filter.fill("no fixture matches this");
-  const grid = page.locator(".wb-grid");
-  assert.equal(await grid.getByRole("article").count(), 0);
+  const list = page.getByRole("listbox", { name: "自选价差列表" });
+  assert.equal(await list.getByRole("option").count(), 0);
   await filter.fill("CLUSDT");
   const card = strategyCard(page, fixture.hedging.id, state);
-  await assertVisible(card, "native instrument matches card filter");
-  assert.equal(await grid.getByRole("article").count(), 1);
-  const spreads = card.locator(".ctop .cv .v");
-  assert.equal(await spreads.and(card.locator(".mute")).count(), 2);
+  await assertVisible(card, "native instrument matches list filter");
+  assert.equal(await list.getByRole("option").count(), 1);
+  // 行情不新鲜时中位价差变灰，但不把底层诊断原文放进列表
+  const spreads = card.locator(".wv.mute");
+  assert.equal(await spreads.count(), 1);
   assert.doesNotMatch(await card.textContent(), /stale BBO/);
-  assert.match(await card.locator(".wb-kv").textContent(), /强平距离\s*10\.0%/);
+  await card.click();
+  assert.match(await rulePanel(page).locator(".rp-margin").textContent(), /10\.0%/);
   await assertVisible(page.locator("footer.statusbar").getByText("MMR 125%", { exact: true }), "fresh MMR without clamping");
   updateMockHedging(state, fixture.hedging.id, { execution_diagnostic: null });
-  await spreads.and(card.locator(".mute")).first().waitFor({ state: "hidden" });
+  await spreads.first().waitFor({ state: "hidden" });
   await filter.clear();
-  await card.focus();
-  await card.press("Enter");
   const detail = page.getByRole("region", { name: "价差详情" });
-  await assertVisible(detail.getByText("BINANCE:CLUSDT", { exact: true }), "detail uses actual native pair");
+  await assertVisible(detail.getByText("CLUSDT", { exact: true }), "detail uses actual native pair");
 
   state.episodes = [profitEpisodeFixture({ id: "risk-round", net: -1.25, closeTime: now, hedging: fixture.hedging.id })];
   const terminal = page.getByRole("region", { name: "终端" });
@@ -1810,7 +1846,7 @@ async function selectSpreadLeg(page, dialog, venue, instrument) {
 }
 
 async function assertWorkbenchSpotRule(page, state) {
-  await workbenchTab(page, "自选").click();
+  await workbenchTab(page, "套利工作台").click();
   const start = state.mutations.length;
   const reads = state.leverageRequests.length;
   const composer = page.getByRole("dialog", { name: "添加价差" });
@@ -1874,14 +1910,12 @@ async function assertCoreHistoryCharts(page, state) {
   await button(page, "稍后设置").click();
 
   state.emptySpreadHistory = true;
-  await workbenchTab(page, "自选").click();
-  await page.locator(`[data-card="w:${watch.id}"] article`).click();
+  await workbenchTab(page, "套利工作台").click();
+  await page.locator(`.wrow[data-card="w:${watch.id}"]`).click();
   const detail = page.getByRole("region", { name: "价差详情" });
   await assertVisible(detail.locator(".wb-chart canvas").first(), "detail chart with Core minute candles");
   await assertVisible(detail.locator(".wb-chart .note"), "estimated spread history from Core candles");
   assert(state.historyRequests.some((r) => r.id === watch.id));
-  await page.keyboard.press("Escape");
-  await detail.waitFor({ state: "hidden" });
 
   const strategy = hedgingFromRequest({
     name: "Core rate history fixture", enabled: false,
@@ -1892,8 +1926,7 @@ async function assertCoreHistoryCharts(page, state) {
   state.hedgings.push(strategy);
   const before = state.rateHistoryRequests.length;
   const card = strategyCard(page, strategy.hedging.id, state);
-  await card.focus();
-  await card.press("Enter");
+  await card.click();
   for (const [name, kind] of [["溢价指数", "premium"], ["资金费率", "funding"]]) {
     await detail.getByRole("checkbox", { name }).check();
     await waitForCount(
@@ -1915,8 +1948,8 @@ async function assertCoreHistoryCharts(page, state) {
     };
   });
   const minuteReadsBeforeOutage = state.minuteRequests.length;
-  await workbenchTab(page, "自选").click();
-  await page.locator(`[data-card="w:${watch.id}"] article`).click();
+  await workbenchTab(page, "套利工作台").click();
+  await page.locator(`.wrow[data-card="w:${watch.id}"]`).click();
   await waitForCount(() => state.minuteRequests.length, minuteReadsBeforeOutage + 1, "unavailable Core minute history");
   await assertVisible(detail.locator(".wb-chart canvas").first(), "live chart without historical points");
   state.opportunities = state.opportunities.map((row) => row === watch ? { ...watch, gross_spread_bps: "543" } : row);
@@ -1928,6 +1961,7 @@ async function assertCoreHistoryCharts(page, state) {
 async function run() {
   const flows = [
     ["latency", "status bar latency and polling", assertExecutionApiLatency],
+    ["host", "host metrics history panel", assertHostMetricsHistory],
     ["navigation", "top-level navigation and keyboard palette", assertWorkbenchNavigation],
     ["tokens", "access token scopes and grants", assertWorkbenchTokens],
     ["accounts", "account verification, retry, and deletion", assertWorkbenchAccount],
@@ -1952,6 +1986,7 @@ async function run() {
     ["--pair-identity-only", ["spot", "risk"]],
     ["--risk-only", ["risk"]],
     ["--history-only", ["history"]],
+    ["--host-only", ["host"]],
   ]);
   const args = process.argv.slice(2);
   for (const arg of args) assert(focused.has(arg), `unknown workflow mode ${arg}`);
@@ -2093,4 +2128,5 @@ module.exports = {
   snapshotEvent,
   startStaticServer,
   strategyCard,
+  rulePanel,
 };

@@ -5,8 +5,8 @@
 'use strict';
 
 /* ---------- 繁體顯示：方案 A 的文案是簡體，這裡在寫入頁面前統一轉換（只轉顯示，不改數據） ---------- */
-const A2_S = '状态与层选价图两终栏规则编辑单键运暂处断没订阅执错误动复显对准离线于场卖买来盘后间触发标驾驶舱监资费续减时该结仓还话开确认满条关组进竖为记当给计势个钟点虚画区墙筛异币内产义额换汇约种独账数钱统们机会择侧码设过识别预现货适览阈余档细号轴签实边纵挡锁范围写询绝强净类销录级连迟权户维证风险页并万较亿顺详见变钮闭检这里笔启屉样随创参补齐据历从删张题损继称归响杠达项读调涨请输须递弃丢经将拟临让击弹缀着获阶视宽叠浅悬转应绘脚载纯挂稳扫节';
-const A2_T = '狀態與層選價圖兩終欄規則編輯單鍵運暫處斷沒訂閱執錯誤動復顯對準離線於場賣買來盤後間觸發標駕駛艙監資費續減時該結倉還話開確認滿條關組進豎為記當給計勢個鐘點虛畫區牆篩異幣內產義額換匯約種獨帳數錢統們機會擇側碼設過識別預現貨適覽閾餘檔細號軸籤實邊縱擋鎖範圍寫詢絕強淨類銷錄級連遲權戶維證風險頁並萬較億順詳見變鈕閉檢這裡筆啟屜樣隨創參補齊據歷從刪張題損繼稱歸響槓達項讀調漲請輸須遞棄丟經將擬臨讓擊彈綴著獲階視寬疊淺懸轉應繪腳載純掛穩掃節';
+const A2_S = '状态与层选价图两终栏规则编辑单键运暂处断没订阅执错误动复显对准离线于场卖买来盘后间触发标驾驶舱监资费续减时该结仓还话开确认满条关组进竖为记当给计势个钟点虚画区墙筛异币内产义额换汇约种独账数钱统们机会择侧码设过识别预现货适览阈余档细号轴签实边纵挡锁范围写询绝强净类销录级连迟权户维证风险页并万较亿顺详见变钮闭检这里笔启屉样随创参补齐据历从删张题损继称归响杠达项读调涨请输须递弃丢经将拟临让击弹缀着获阶视宽叠浅悬转应绘脚载纯挂稳扫节钥许迁务无验贴';
+const A2_T = '狀態與層選價圖兩終欄規則編輯單鍵運暫處斷沒訂閱執錯誤動復顯對準離線於場賣買來盤後間觸發標駕駛艙監資費續減時該結倉還話開確認滿條關組進豎為記當給計勢個鐘點虛畫區牆篩異幣內產義額換匯約種獨帳數錢統們機會擇側碼設過識別預現貨適覽閾餘檔細號軸籤實邊縱擋鎖範圍寫詢絕強淨類銷錄級連遲權戶維證風險頁並萬較億順詳見變鈕閉檢這裡筆啟屜樣隨創參補齊據歷從刪張題損繼稱歸響槓達項讀調漲請輸須遞棄丟經將擬臨讓擊彈綴著獲階視寬疊淺懸轉應繪腳載純掛穩掃節鑰許遷務無驗貼';
 const A2_PHRASES = [['周期', '週期'], ['分钟', '分鐘'], ['复制', '複製'], ['标注', '標註'], ['坐标', '座標'], ['松开', '鬆開'], ['日志', '日誌'], ['杠杆', '槓桿'], ['合并', '合併'], ['布局', '佈局'], ['搜索', '搜尋'], ['信息', '訊息']];
 const A2_MAP = new Map([...A2_S].map((c, i) => [c, [...A2_T][i]]));
 const A2_HAN = /[一-鿿]/;
@@ -36,6 +36,7 @@ const A2_CTABS = [
   ['inout', '開平倉價差', '按可成交價計算：建倉看「A 賣一 / B 買一」，平倉看「A 買一 / B 賣一」，規則就是按這兩條線觸發'],
   ['funding', '資金費率差', '兩腿的資金費率（折算為 8 小時）與兩者之差；做空 B、做多 A 時差值為正表示淨收取'],
   ['legs', '兩腿價格', '兩條腿各自的中間價，左軸 A、右軸 B'],
+  ['vol', '成交量', '兩腿每個週期的成交額（計價幣），看流動性隨時間的變化'],
 ];
 const A2_PROD = { spot: '現貨', perp: '永續', delivery: '交割' };
 const a2Leg = (m) => `${VENUES[m.venue].name} ${A2_PROD[m.product]}`;
@@ -57,9 +58,34 @@ function a2PairIcon(s, cls = '') {
 }
 
 const a2RenderStatusA = renderStatus;
+/* ---------- 狀態欄右下：部署這台機器的 CPU、內存、磁盤（原型用模擬值，正式版讀後端的主機指標） ---------- */
+const A2_HOST = { cores: 4, mem: 8, disk: 160, db: 11.4, cpu: 18, memUsed: 3.2, diskUsed: 61.5, at: 0 };
+function a2HostTick() {
+  const h = A2_HOST, now = Date.now();
+  if (now - h.at < 900) return;
+  h.at = now;
+  h.cpu = clamp(h.cpu + (Math.random() - 0.5) * 9 + (16 - h.cpu) * 0.12, 4, 97);
+  h.memUsed = clamp(h.memUsed + (Math.random() - 0.5) * 0.06, 2.6, h.mem);
+  h.diskUsed = Math.min(h.disk, h.diskUsed + 0.0004);
+}
+function a2HostItem(label, pct, text, tip) {
+  const lv = pct >= 90 ? 'err' : pct >= 75 ? 'warn' : '';
+  return `<span class="a2-host ${lv}"><span data-tip="${tip}">${label}</span><span class="a2-hbar" aria-hidden="true"><i style="width:${clamp(pct, 0, 100).toFixed(0)}%"></i></span><span class="num">${text}</span></span>`;
+}
+function a2HostHTML() {
+  a2HostTick();
+  const h = A2_HOST, mp = (h.memUsed / h.mem) * 100, dp = (h.diskUsed / h.disk) * 100;
+  return `<span class="a2-hosts" aria-label="部署機器資源">${a2HostItem('CPU', h.cpu, `${h.cpu.toFixed(0)}%`, `部署這台機器的 CPU 使用率\n${h.cores} 核 · 最近 1 秒平均\n超過 75% 標黃，超過 90% 標紅`)}${a2HostItem('內存', mp, `${h.memUsed.toFixed(1)}/${h.mem} GB`, `部署這台機器的內存\n已用 ${h.memUsed.toFixed(2)} GB / 共 ${h.mem} GB（${mp.toFixed(0)}%）`)}${a2HostItem('磁盤', dp, `${dp.toFixed(0)}%`, `部署這台機器的磁盤\n已用 ${h.diskUsed.toFixed(1)} GB / 共 ${h.disk} GB\n其中數據庫 ${h.db} GB；滿了以後行情與成交記錄無法寫入`)}</span><span class="sb-sep"></span>`;
+}
 renderStatus = function () {
   a2RenderStatusA();
-  $$('#statusbar .vs').forEach((item, i) => item.firstElementChild.insertAdjacentHTML('afterend', a2Vb(VENUE_ORDER[i], 'xs')));
+  $$('#statusbar .vs').forEach((item, i) => {
+    item.firstElementChild.insertAdjacentHTML('afterend', a2Vb(VENUE_ORDER[i], 'xs'));
+    // 交易所名稱包一層，窄屏只留圖示與延遲，給右下角的機器資源讓位
+    const name = [...item.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+    if (name) name.replaceWith(Object.assign(document.createElement('span'), { className: 'vn', textContent: name.textContent }));
+  });
+  $('#statusbar .sb-right')?.insertAdjacentHTML('afterbegin', a2HostHTML());
 };
 
 const a2RenderAddPartsA = renderAddParts;
@@ -116,6 +142,29 @@ function rowHTML(s) {
     <button class="wmore" data-act="ctx" data-id="${s.id}" aria-label="更多操作">⋯</button></div>`;
 }
 
+/* ---------- 自選頂部匯總：全部價差的合計與最接近觸發，每秒只改數字 ---------- */
+function a2WatchSummary() {
+  const el = $('#a2-wsum');
+  if (!el) return;
+  const ss = state.spreads, fs = ss.map(posFacts).filter(Boolean);
+  if (!ss.length) { el.hidden = true; return; }
+  el.hidden = false;
+  const sum = (k) => fs.reduce((t, f) => t + f[k], 0);
+  const fund = ss.reduce((t, x) => t + (x.pos?.funding ?? 0), 0);
+  const near = ss.filter((x) => x.rule?.status === 'running' && !x.err && !isStale(x)).sort((x, y) => triggerDist(x) - triggerDist(y))[0];
+  const net = sum('net'), up = sum('upnl'), has = fs.length > 0;
+  const nd = near ? triggerDist(near) : null;
+  el.innerHTML = `<div class="ws-top">
+      <div class="ws-m" data-tip="全部有持倉價差的本回合淨收益之和（價差盈虧 + 資金費 + 手續費）"><small>本回合合計</small><b class="num big ${has ? sign(net) : ''}">${has ? fmtS(net, 2) : '—'}</b></div>
+      <div class="ws-m r" data-tip="全部持倉兩腿名義價值之和"><small>名義合計</small><b class="num">${has ? fmt(sum('notional'), 0) : '—'}</b></div></div>
+    <div class="ws-sub"><span>${fs.length} 組持倉</span><span>浮盈 <b class="num ${sign(up)}">${has ? fmtS(up, 2) : '—'}</b></span><span>資金費 <b class="num ${sign(fund)}">${has ? fmtS(fund, 2) : '—'}</b></span></div>
+    <button class="ws-near" data-act="a2-near" data-id="${near?.id ?? ''}" ${near ? '' : 'disabled'} data-tip="運行中的規則裡，可成交價差離觸發線最近的一組；點擊打開">${near
+      ? `<span>最接近觸發</span><b>${esc(labelOf(near))}</b><span class="num ${nd <= 0 ? 'hit' : ''}">${nd <= 0 ? '已滿足' : `還差 ${distText(near, nd)}`}</span><i aria-hidden="true">›</i>`
+      : '<span>最接近觸發</span><span class="mute">沒有運行中的規則</span>'}</button>`;
+}
+const a2RenderWatchA = renderWatch;
+renderWatch = function () { a2RenderWatchA(); a2WatchSummary(); };
+
 /* ---------- 中間：價差頭部 + 兩腿行情 + 圖表；右側：規則面板 ---------- */
 function renderCenter() {
   const el = $('#center'), s = current();
@@ -123,7 +172,7 @@ function renderCenter() {
   if (!state.spreads.length) {
     el.innerHTML = `<div class="cempty"><div class="glyph" aria-hidden="true"></div><div class="big">還沒有價差</div>
       
-      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn primary" data-act="add-open">+ 添加價差</button><button class="btn" data-act="page" data-v="opps">看看當前機會</button></div>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn primary" data-act="add-open">+ 添加價差</button></div>
 </div>`;
     return;
   }
@@ -137,11 +186,9 @@ function renderCenter() {
       <div class="card pcard">
         <div class="pairbar">
           <button class="pcoin" data-act="palette" data-tip="切換價差（⌘K）">${a2PairIcon(s, 'lg')}<span class="pname"><b>${esc(labelOf(s))}<span class="chev" aria-hidden="true">▾</span></b><span class="pbadges">${badges(s)}</span></span></button>
-          ${leg(s.a, 'a')}<span class="pswap" aria-hidden="true">⇄</span>${leg(s.b, 'b')}
-          <button class="btn ghost icon sm pcopy" data-act="copy" data-tip="複製品種代碼" aria-label="複製品種代碼">⧉</button>
-          <div class="pstats" id="a2-stats"></div>
+          <button class="btn ghost icon sm pcopy" data-act="copy" data-tip="複製品種代碼" aria-label="複製品種代碼"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg></button>
+          <div class="pquote" id="a2-quote"></div>
         </div>
-        <div class="position-summary" id="a2-position" hidden></div>
         <div class="legs" id="legs"></div>
       </div>
       <div id="alerts" class="a2-alerts"></div>
@@ -164,43 +211,55 @@ function renderCenter() {
   drawChart();
 }
 
-/** 頭部左側的三個關鍵數：中位價差、可建倉（或可平倉）價差、資金費差。 */
-function a2StatsHTML(s) {
-  const c = a2Carry(s), stale = isStale(s);
-  const tradable = s.pos ? closeOf(s) : openOf(s);
-  const carry = !c ? '<b class="mute">—</b>' : c.mixed ? '<b class="mute" data-tip="兩腿結算週期不同，不直接相減">週期不同</b>'
-    : `<b class="${sign(c.v)}">${fmtS(c.v, 4)}%</b>`;
-  return `<div class="stat" data-tip="${esc(midTip(s))}"><small>中位價差</small><b class="big ${stale ? 'mute' : ''}">${fmtVal(s, s.live)}</b></div>
-    <div class="stat" data-tip="${s.pos ? '平倉按「A 買一 / B 賣一」計算，低於出場線時平倉' : '建倉按「A 賣一 / B 買一」計算，高於入場線時建倉'}"><small>${s.pos ? '可平倉價差' : '可建倉價差'}</small><b class="${stale ? 'mute' : ''}">${fmtVal(s, tradable)}</b></div>
-    <div class="stat" data-tip="做多 A、做空 B 時每 8 小時的資金費差，正數表示淨收取"><small>資金費差 · 8h</small>${carry}</div>`;
+/** 資金費差（每 8 小時，做多 A、做空 B）：原先單獨一個統計框，現併入持倉條。 */
+function a2CarryHTML(s, inline = false) {
+  const c = a2Carry(s);
+  const v = !c ? '<b class="num mute">—</b>' : c.mixed ? '<b class="mute" data-tip="兩腿結算週期不同，不直接相減">週期不同</b>'
+    : `<b class="num ${sign(c.v)}">${fmtS(c.v, 4)}%</b>`;
+  const tip = '做多 A、做空 B 時每 8 小時的資金費差，正數表示淨收取';
+  return inline ? `<span class="flat-carry" data-tip="${tip}">資金費差 · 8h ${v}</span>`
+    : `<div class="position-metric position-carry" data-tip="${tip}"><small>資金費差 · 8h</small>${v}</div>`;
 }
 
-/** 兩腿行情表：價格、資金費（1h / 8h / 本期與倒數）、持倉量、24h 成交額、錢包。 */
+/** 頭部右側的實時報價：中位價差（大字）、可建倉 / 可平倉價差、距觸發。 */
+function a2QuoteHTML(s) {
+  const stale = isStale(s), r = s.rule, d = triggerDist(s);
+  const tradable = s.pos ? closeOf(s) : openOf(s);
+  const hit = r && (s.pos ? closeOf(s) < r.exit : openOf(s) > r.entry);
+  const item = (label, val, tip, cls = '') => `<div class="pq ${cls}" data-tip="${esc(tip)}"><small>${label}</small><b class="num">${val}</b></div>`;
+  return `${item(s.pos ? '可平倉價差' : '可建倉價差', `<span class="${stale ? 'mute' : hit ? (s.pos ? 'hitx' : 'hit') : ''}">${fmtVal(s, tradable)}</span>`,
+      s.pos ? 'A 買一 / B 賣一：低於出場線時平倉' : 'A 賣一 / B 買一：高於入場線時建倉')}
+    ${r ? item(s.pos ? '距出場' : '距入場', d <= 0 ? `<span class="${s.pos ? 'hitx' : 'hit'}">已滿足</span>` : distText(s, d), '按可成交價計算，與規則觸發一致') : ''}
+    ${item('中位價差', `<span class="${stale ? 'mute' : ''}">${fmtVal(s, s.live)}</span>`, midTip(s), 'big')}`;
+}
+/** 盤口第一檔掛單額（示意，計價幣）：約為 24h 成交額的十萬分之一，每秒波動。 */
+const a2Depth = (m) => a2Mkt(m).vol * 1e-5 * (0.4 + Math.random() * 1.2);
+/** 兩腿行情表：買一 / 賣一（下方是第一檔掛單額）、資金費與倒數、24h 成交額（懸停看持倉量）。 */
 function legsHTML(s) {
-  const px = prices(s);
-  const row = (m, q, k) => {
-    const legStale = VENUES[m.venue].lat == null, f = a2Fund(m), mk = a2Mkt(m), w = wallet(m);
+  const px = prices(s), q = quoteLabel(s), omax = s.rule?.omax;
+  const row = (m, p, k) => {
+    const legStale = VENUES[m.venue].lat == null, f = a2Fund(m), mk = a2Mkt(m);
     const src = `來源：${VENUES[m.venue].name} · ${legStale ? `最後收到 ${state.gateDown} 秒前` : `${hms(Date.now())} UTC`}`;
     const none = (t) => `<span class="mute" data-tip="${t}">—</span>`;
     const ftxt = m.product === 'spot' ? '現貨不收資金費' : '交割合約不收資金費';
+    const side = (px1, label) => {
+      const d = a2Depth(m), thin = omax != null && d < omax;
+      return `<td class="r num" data-tip="${esc(`${src}\n${label}第一檔約 ${fmt(d, 0)} ${q}（${fmt(d / px1, qtyDec(d / px1))} ${m.base}）${thin ? `\n小於單筆上限 ${fmt(omax, 0)}，一批可能吃到第二檔` : ''}`)}"><span class="q2">${fmtPx(px1)}<small class="${thin ? 'warn' : 'mute'}">${fmtVol(d)}</small></span></td>`;
+    };
     return `<tr class="${legStale ? 'stale' : ''}">
       <td><div class="qleg"><span class="side ${k === 'a' ? 'long' : 'short'}">${k === 'a' ? '多' : '空'}</span>${a2Vb(m.venue)}<span class="qn"><b>${esc(VENUES[m.venue].name)}</b><small>${A2_PROD[m.product]} · <span class="num">${esc(m.symbol)}</span>${m.mapped ? ' · 映射' : ''}${m.unit > 1 ? ` · ×${m.unit}` : ''}</small></span></div></td>
-      <td class="r num" data-tip="${src}">${fmtPx(q.bid)}</td><td class="r num" data-tip="${src}">${fmtPx(q.ask)}</td>
-      <td class="r num">${f ? `<span class="${sign(f[0])}">${fmtS(f[0] / f[1], 4)}%</span>` : none(ftxt)}</td>
-      <td class="r num">${f ? `<span class="${sign(f[0])}">${fmtS(a2Per8(f), 4)}%</span>` : none(ftxt)}</td>
-      <td class="r num">${f ? `<span class="q2" data-tip="每 ${f[1]} 小時結算一次，距下次結算">${fmtS(f[0], 4)}%<small class="mute">每 ${f[1]}h · ${countdown(nextSettle(f[1]))}</small></span>` : m.expiry ? `<span data-tip="交割合約到期日">到期 ${m.expiry.slice(5)}</span>` : none(ftxt)}</td>
-      <td class="r num">${mk.oi == null ? none('現貨沒有持倉量') : fmtVol(mk.oi)}</td>
-      <td class="r num">${fmtVol(mk.vol)}</td>
-      <td class="r">${w ? `<span class="dim">${esc(w)}</span>` : '<span class="warn">未添加</span>'}</td></tr>`;
+      ${side(p.bid, '買一')}${side(p.ask, '賣一')}
+      <td class="r num">${f ? `<span class="q2" data-tip="每 ${f[1]} 小時結算一次&#10;折合 8h ${fmtS(a2Per8(f), 4)}% · 1h ${fmtS(f[0] / f[1], 4)}%"><span class="${sign(f[0])}">${fmtS(f[0], 4)}%</span><small class="mute">每 ${f[1]}h · ${countdown(nextSettle(f[1]))}</small></span>` : m.expiry ? `<span data-tip="交割合約到期日">到期 ${m.expiry.slice(5)}</span>` : none(ftxt)}</td>
+      <td class="r num" data-tip="${mk.oi == null ? '現貨沒有持倉量' : `持倉量 ${fmtVol(mk.oi)}`}">${fmtVol(mk.vol)}</td></tr>`;
   };
-  return `<table class="g qt"><thead><tr><th>腿 · 市場</th><th class="r">買一</th><th class="r">賣一</th><th class="r" data-tip="按 1 小時折算">資金費 1h</th><th class="r" data-tip="按 8 小時折算，方便兩腿比較">資金費 8h</th><th class="r" data-tip="交易所每次結算收取的費率與倒數">本期 · 倒數</th><th class="r">持倉量</th><th class="r">24h 成交額</th><th class="r">錢包</th></tr></thead><tbody>${row(s.a, px.a, 'a')}${row(s.b, px.b, 'b')}</tbody></table>`;
+  return `<table class="g qt"><thead><tr><th>腿 · 市場</th><th class="r" data-tip="下方小字：第一檔掛單額（${esc(q)}）">買一 · 掛單</th><th class="r" data-tip="下方小字：第一檔掛單額（${esc(q)}）">賣一 · 掛單</th><th class="r" data-tip="交易所每次結算收取的費率與距下次結算；懸停看折合 8h / 1h">資金費 · 倒數</th><th class="r" data-tip="懸停看持倉量">24h 成交額</th></tr></thead><tbody>${row(s.a, px.a, 'a')}${row(s.b, px.b, 'b')}</tbody></table>`;
 }
 
 function a2PositionHTML(s) {
-  if (!s.rule && !s.pos) return '';
+  if (!s.rule && !s.pos) return `<span>只看行情</span>${a2CarryHTML(s, true)}`;
   if (!s.pos) {
     const distance = triggerDist(s);
-    return `<span>未持倉</span><small>${distance > 0 ? `距入場 ${distText(s, distance)}` : '已達入場線'}</small>`;
+    return `<span>未持倉</span><small>${distance > 0 ? `距入場 ${distText(s, distance)}` : '已達入場線'}</small>${a2CarryHTML(s, true)}`;
   }
 
   // 與底部持倉表的合計列使用相同的中間價、費用口徑與精度。
@@ -211,19 +270,15 @@ function a2PositionHTML(s) {
   return `<div class="position-metric"><small>本回合淨收益</small><b class="num ${sign(net)}" data-position="net">${fmtS(net, 2)}</b></div>
     <div class="position-metric"><small>持倉名義</small><b class="num" data-position="notional">${fmt(notional, 2)} <span>USDT</span></b></div>
     <div class="position-metric position-breakdown"><small>未實現</small><b class="num ${sign(unrealized)}" data-position="unrealized">${fmtS(unrealized, 2)}</b></div>
-    <div class="position-metric position-breakdown"><small>資金費</small><b class="num ${sign(p.funding)}" data-position="funding">${fmtS(p.funding, 2)}</b></div>`;
+    <div class="position-metric position-breakdown"><small>資金費</small><b class="num ${sign(p.funding)}" data-position="funding">${fmtS(p.funding, 2)}</b></div>
+    ${a2CarryHTML(s)}`;
 }
 
 function updateCenterLive() {
   const s = current();
   if (!s || !$('#legs')) return;
   $('#legs').innerHTML = legsHTML(s);
-  $('#a2-stats').innerHTML = a2StatsHTML(s);
-  const summary = $('#a2-position');
-  const html = a2PositionHTML(s);
-  summary.innerHTML = html;
-  summary.hidden = !html;
-  summary.classList.toggle('flat', !s.pos);
+  $('#a2-quote').innerHTML = a2QuoteHTML(s);
   a2Live(s);
 }
 
@@ -241,15 +296,10 @@ function ruleBarHTML(s, d) {
       <div class="lcn">${a2Vb(m.venue)}<b>${esc(VENUES[m.venue].name)}</b><span class="mute">${A2_PROD[m.product]}</span></div>
       ${a2LevSelect(k === 'a' ? 'levA' : 'levB', m, d[k === 'a' ? 'levA' : 'levB'])}</div>`;
   const pct = base ? clamp(Math.round((d.max / base) * 100), 0, 100) : 0;
-  const r = s.rule, oc = r?.oneClick;
-  const canClose = s.pos && !s.closing, ob = r ? openBlock(s) : '先保存規則';
-  return `<div class="rp-head"><div class="rp-tt"><b>策略規則</b><span class="rp-st" id="a2-stline"></span></div>${r ? toggleHTML(s) : '<span class="pill info" style="margin:0">新規則 · 未保存</span>'}</div>
+  const r = s.rule;
+  if (r && !state.draftNew && !state.a2Edit) return a2SummaryHTML(s, d);
+  return `<div class="rp-head"><div class="rp-tt"><b>${r ? '編輯規則' : '策略規則'}</b><span class="rp-st" id="a2-stline"></span></div>${r ? toggleHTML(s) : '<span class="pill info" style="margin:0">新規則 · 未保存</span>'}</div>
     <div class="rp-body">
-      <div id="a2-gauge"></div>
-      ${r ? `<div class="rp-oc">
-        ${oc ? `<button class="btn sm" data-act="a2-oc-restore" data-tip="恢復進入一鍵狀態前的入場 / 出場設置">恢復原設置</button>`
-          : `<span data-tip="${esc(ob || '按單筆金額分批建倉，直到規模上限；每批都按正常流程確認')}"><button class="btn sm" data-act="a2-oc-open" ${ob ? 'disabled' : ''}>一鍵開倉</button></span>`}
-        <span data-tip="${canClose ? '兩腿按已確認倉位分別只減倉' : s.closing ? '平倉已提交，等待確認' : '沒有已確認的持倉'}"><button class="btn danger sm" data-act="close-all" ${canClose ? '' : 'disabled'}>平掉全部倉位</button></span></div>` : ''}
       <div class="rp-legs">${legCol(s.a, 'a')}${legCol(s.b, 'b')}</div>
       <div class="rp-grid">
         <div class="sf"><label>開平依據</label>${basisSegHTML(s, d)}</div>
@@ -274,13 +324,77 @@ function ruleBarHTML(s, d) {
     </div>
     <div class="rp-foot">
       <button class="btn primary xl" data-act="save" id="r-save">${state.draftNew ? '創建規則' : '保存規則'}</button>
-      <div class="rp-sub"><span class="rstate" id="r-state"></span><button class="btn ghost sm" data-act="revert" id="r-revert">${state.draftNew ? '取消' : '撤銷修改'}</button></div>
+      <div class="rp-sub"><span class="rstate" id="r-state"></span><span class="rp-sub-r"><button class="btn ghost sm" data-act="revert" id="r-revert">${state.draftNew ? '取消' : '撤銷修改'}</button>${r ? '<button class="btn sm" data-act="a2-view" data-tip="回到策略摘要；未保存的修改會保留">完成</button>' : ''}</span></div>
+    </div>`;
+}
+
+/* ---------- 策略摘要：點開價差時一眼看到這組策略的全部設置（含「更多設置」裡已啟用的項） ---------- */
+const A2_SPEED = Object.fromEntries(SPEEDS);
+const A2_DIFF_LABEL = { entry: '入場線', exit: '出場線', basis: '開平依據', trig: '觸發方式', R: '基準值', max: '規模上限', omin: '單筆金額', omax: '單筆金額',
+  levA: 'A 腿槓桿', levB: 'B 腿槓桿', speed: '執行速度', slip: '滑點', single: '單回合', reduceOnly: '只減倉', stop: '止損', ladder: '倉位梯度' };
+/** 已啟用的高級設置，逐項列出；默認值不顯示。 */
+function a2Extras(s, d) {
+  const v = (x) => fmtVal(s, x, d.basis), t = [];
+  if (d.single) t.push(['單回合', '建倉並平倉一次後自動暫停']);
+  if (d.reduceOnly) t.push(['只減倉', '不再開新倉']);
+  if (d.disOpen) t.push(['禁開', '整組禁止開倉']);
+  if (d.disClose) t.push(['禁清', '整組禁止清倉']);
+  if (d.stop != null) t.push([`止損 ${v(d.stop)}`, '價差觸及此值時止損平倉']);
+  if (d.vr != null && d.vr !== 1) t.push([`價值比例 ${d.vr}`, '兩腿名義價值之比']);
+  if (d.regress != null) t.push([`迴歸比例 ${d.regress}`, '']);
+  if (d.rateMul != null && d.rateMul !== 1) t.push([`顯示倍數 ×${d.rateMul}`, '']);
+  if (d.mmrOpen > 0) t.push([`MMR ≥ ${d.mmrOpen}% 禁開`, '風控']);
+  if (d.mmrReduce > 0) t.push([`MMR ≥ ${d.mmrReduce}% 強減`, '風控']);
+  if (d.liqOpen > 0) t.push([`強平距 < ${d.liqOpen}% 禁開`, '風控']);
+  if (d.liqReduce > 0) t.push([`強平距 < ${d.liqReduce}% 強減`, '風控']);
+  if (d.ab && d.ab !== 'auto') t.push([`先下 ${d.ab.toUpperCase()} 腿`, '首腿偏好']);
+  if (d.start) t.push([`${d.start} 開始`, '開始時間']);
+  if (d.transfer && d.transfer !== 'none') t.push([`移倉 ${d.transfer === 'a2b' ? 'A → B' : 'B → A'}`, '']);
+  if (d.noRevClose) t.push(['禁止反向平倉', '']);
+  if (d.adjOn) t.push([`定時調倉${d.adjAt ? ` ${d.adjAt}` : ''}`, '']);
+  if (d.alertPct != null || d.alertHi != null || d.alertLo != null) t.push(['價差提醒', [d.alertPct != null ? `漲跌 ${d.alertPct}%` : '', d.alertHi != null ? `高於 ${v(d.alertHi)}` : '', d.alertLo != null ? `低於 ${v(d.alertLo)}` : ''].filter(Boolean).join('　')]);
+  if (d.name) t.push([`名稱：${d.name}`, '']);
+  return t;
+}
+function a2SummaryHTML(s, d) {
+  const saved = draftOf(s), q = quoteLabel(s), base = a2Base(s, d);
+  const chg = (...ks) => ks.some((k) => JSON.stringify(d[k]) !== JSON.stringify(saved[k]));
+  const was = (k, f) => (chg(k) ? `<s class="was">${f(saved[k])}</s>` : '');
+  const v = (x) => fmtVal(s, x, d.basis), lad = d.trig === 'ladder';
+  const lev = (m, k) => (isContract(m) ? `${d[k] ?? 1}x` : '現貨 1x');
+  const row = (l, val, keys = [], tip = '') => `<div class="sm-r ${keys.length && chg(...keys) ? 'chg' : ''}" ${tip ? `data-tip="${esc(tip)}"` : ''}><span>${l}</span><span class="num">${val}</span></div>`;
+  const ex = a2Extras(s, d);
+  const diffs = [...new Set(Object.keys(A2_DIFF_LABEL).filter((k) => chg(k)).map((k) => A2_DIFF_LABEL[k]))];
+  const other = Object.keys(d).some((k) => !(k in A2_DIFF_LABEL) && chg(k));
+  return `<div class="rp-head"><div class="rp-tt"><b>策略規則</b><span class="rp-st" id="a2-stline"></span></div>${toggleHTML(s)}</div>
+    <div class="rp-body sm-body">
+      <div class="position-summary" id="a2-possum"><div class="pos-metrics" id="a2-position"></div><div class="pos-acts" id="a2-pos-acts"></div></div>
+      <div class="sm-lines">
+        <div class="sm-line en ${chg('entry') ? 'chg' : ''}" data-tip="${lad ? '首個開倉檔' : '可建倉價差（A 賣一 / B 買一）高於此值時建倉'}"><small>${lad ? '開倉首檔' : d.basis === 'ratio' ? '入場偏離' : '入場線'}</small><b class="num">${v(d.entry)}</b>${was('entry', v)}</div>
+        <div class="sm-line ex ${chg('exit') ? 'chg' : ''}" data-tip="${lad ? '首個清倉檔' : '可平倉價差（A 買一 / B 賣一）低於此值時平倉'}"><small>${lad ? '清倉首檔' : d.basis === 'ratio' ? '出場偏離' : '出場線'}</small><b class="num">${v(d.exit)}</b>${was('exit', v)}</div>
+      </div>
+      <div class="sm-list">
+        ${row('開平依據', `${d.basis === 'ratio' ? `比值 · R ${fmt(d.R, 4)}` : '差價'} · ${lad ? `梯度 ${d.ladder.open.length} 開 / ${d.ladder.close.length} 清` : '兩條線'}`, ['basis', 'trig', 'R', 'ladder'])}
+        ${row('規模上限', `${fmt(d.max, 0)} ${q}${base ? `<span class="mute"> · 可用的 ${clamp(Math.round((d.max / base) * 100), 0, 999)}%</span>` : ''}`, ['max'], '每腿名義價值，只限制建倉')}
+        ${row('單筆金額', `${fmt(d.omin, 0)} – ${fmt(d.omax, 0)} ${q}`, ['omin', 'omax'])}
+        ${row('槓桿', `${a2Vb(s.a.venue, 'xs')}${lev(s.a, 'levA')}<span class="mute"> · </span>${a2Vb(s.b.venue, 'xs')}${lev(s.b, 'levB')}`, ['levA', 'levB'])}
+        ${row('執行', `${A2_SPEED[d.speed] ?? d.speed} · 滑點 ${d.slip} tick`, ['speed', 'slip'])}
+      </div>
+      <div class="sm-tags">${ex.length ? ex.map(([l, tip]) => `<span class="sm-tag" ${tip ? `data-tip="${esc(tip)}"` : ''}>${esc(l)}</span>`).join('') : '<span class="mute">沒有啟用高級設置</span>'}</div>
+      <div class="rp-margin" id="a2-margin"></div>
+    </div>
+    <div class="rp-foot sm-foot">
+      <div class="sm-diff" ${diffs.length || other ? '' : 'hidden'}>未保存：${esc([...diffs, ...(other ? ['其他設置'] : [])].join('、'))}</div>
+      <button class="btn primary xl" data-act="save" id="r-save">保存規則</button>
+      <div class="rp-sub"><span class="rstate" id="r-state"></span><span class="rp-sub-r"><button class="btn ghost sm" data-act="revert" id="r-revert">撤銷修改</button><button class="btn sm" data-act="a2-edit">編輯規則</button></span></div>
+      <span id="r-more-n" hidden></span>
     </div>`;
 }
 function watchBarHTML(s) {
   const missing = [s.a, s.b].filter((m) => !wallet(m));
   return `<div class="rp-head"><div class="rp-tt"><b>策略規則</b><span class="rp-st">只看行情，還沒有規則</span></div></div>
     <div class="rp-body rp-intro">
+      <div class="position-summary" id="a2-possum"><div class="pos-metrics" id="a2-position"></div><div class="pos-acts" id="a2-pos-acts"></div></div>
       <div class="rp-steps">
         <div><i>1</i><span><b>設兩條線</b>價差升到入場線以上建倉，回落到出場線以下平倉。</span></div>
         <div><i>2</i><span><b>定規模</b>規模上限限制最多持有多少，單筆金額決定每批下多少。</span></div>
@@ -304,32 +418,48 @@ renderRule = function () {
   const s = current();
   if (s) a2Live(s);
 };
-/** 每秒刷新：一句話狀態、觸發進度條與每腿保證金摘要。 */
+/** 沒有改動時底部只留一行「已保存」，有改動或錯誤時才出現大號保存按鈕。 */
+const a2UpdateRuleStateA = updateRuleState;
+updateRuleState = function () {
+  a2UpdateRuleStateA();
+  const foot = $('#rulebar .rp-foot'), save = $('#r-save');
+  if (foot && save) foot.classList.toggle('clean', !state.draftNew && save.disabled && !$('#r-state')?.classList.contains('bad'));
+};
+/** 屏幕不高時圖表優先：用戶沒手動收起 / 展開過底部面板，就默認收起。 */
+if (localStorage.getItem(`${LAYOUT_KEY}:term-min`) == null && innerHeight < 900) state.termMin = true;
+/** 每秒刷新：一句話狀態、倉位操作與每腿保證金摘要。 */
 function a2Live(s) {
   const st = $('#a2-stline');
   if (st && s.rule) { const [k, t] = stateLine(s); st.className = `rp-st ${k}`; st.textContent = t; }
-  const g = $('#a2-gauge');
-  if (g) {
-    const r = chartRule(s);
-    g.innerHTML = r && s.rule && !s.rule.oneClick ? gaugeHTML({ ...s, rule: { ...s.rule, entry: r.entry, exit: r.exit } }) : '';
+  const pos = $('#a2-position');
+  if (pos) { pos.innerHTML = a2PositionHTML(s); $('#a2-possum').classList.toggle('flat', !s.pos); }
+  const acts = $('#a2-pos-acts');
+  if (acts) {
+    const html = a2ActsHTML(s);
+    if (acts.dataset.h !== html) { acts.innerHTML = html; acts.dataset.h = html; }
   }
   const m = $('#a2-margin');
   if (m) m.innerHTML = a2MarginHTML(s);
 }
+/** 倉位操作放在持倉條右側，與規則表單分開，避免改參數時誤點。 */
+function a2ActsHTML(s) {
+  const r = s.rule;
+  if (!r) return '';
+  const oc = r.oneClick, ob = openBlock(s), canClose = s.pos && !s.closing;
+  return `${oc ? '<button class="btn sm" data-act="a2-oc-restore" data-tip="恢復進入一鍵狀態前的入場 / 出場設置">恢復原設置</button>'
+    : `<span data-tip="${esc(ob || '按單筆金額分批建倉，直到規模上限；每批都按正常流程確認')}"><button class="btn sm" data-act="a2-oc-open" ${ob ? 'disabled' : ''}>一鍵開倉</button></span>`}
+    <span data-tip="${canClose ? '兩腿按已確認倉位分別只減倉' : s.closing ? '平倉已提交，等待確認' : '沒有已確認的持倉'}"><button class="btn danger sm" data-act="close-all" ${canClose ? '' : 'disabled'}>平倉</button></span>`;
+}
 function a2MarginHTML(s) {
   const px = prices(s);
-  const col = (k) => {
+  const row = (k) => {
     const m = s[k], P = s.pos?.[k], a = a2Avail(m), mid = px[k].mid, ld = P ? liqDist(P, mid) : null;
-    const row = (l, v, tip = '') => `<div class="kv" ${tip ? `data-tip="${tip}"` : ''}><span>${l}</span><span class="num">${v}</span></div>`;
-    return `<div class="mc"><div class="mch">${a2Vb(m.venue, 'xs')}<b>${esc(VENUES[m.venue].name)}</b><span class="mute">${esc(wallet(m) || '未添加錢包')}</span></div>
-      ${row('可用保證金', a == null ? '—' : fmt(a, 2))}
-      ${row('持倉數量', P ? `<span class="${P.side === 'long' ? 'up' : 'down'}">${P.side === 'long' ? '+' : '−'}${fmt(P.qty, qtyDec(P.qty))}</span>` : '—')}
-      ${row('名義價值', P ? fmt(P.qty * mid, 2) : '—')}
-      ${row('開倉均價', P ? fmtPx(P.entry) : '—')}
-      ${row('未實現盈虧', P ? `<span class="${sign(legPnl(P, mid))}">${fmtS(legPnl(P, mid), 2)}</span>` : '—')}
-      ${row('距強平', ld == null ? '—' : `<span class="${ld < 20 ? 'warn' : ''}">${fmt(ld, 1)}%</span>`, P?.liq ? `強平價 ${fmtPx(P.liq)}` : m.product === 'spot' ? '現貨沒有強平價' : '')}</div>`;
+    const liqTip = P?.liq ? `強平價 ${fmtPx(P.liq)}` : m.product === 'spot' ? '現貨沒有強平價' : '沒有持倉';
+    return `<div class="mrow"><span class="mch">${a2Vb(m.venue, 'xs')}<b>${esc(VENUES[m.venue].name)}</b>${wallet(m) ? `<span class="mute" data-tip="錢包">${esc(wallet(m))}</span>` : '<span class="warn">未添加錢包</span>'}</span>
+      <span class="num" data-tip="可用保證金">${a == null ? '—' : fmt(a, 0)}</span>
+      <span class="num" data-tip="${esc(liqTip)}">${ld == null ? '<span class="mute">—</span>' : `<span class="${ld < 20 ? 'warn' : ''}">${fmt(ld, 1)}%</span>`}</span></div>`;
   };
-  return `<div class="mhd"><span>保證金與倉位</span>${s.imb ? '<span class="pill warn">兩腿不平衡</span>' : s.pos ? '<span class="pill ok">兩腿平衡</span>' : ''}</div><div class="mcs">${col('a')}${col('b')}</div>`;
+  return `<div class="mrow mh"><span>保證金 ${s.imb ? '<span class="pill warn">兩腿不平衡</span>' : s.pos ? '<span class="pill ok">兩腿平衡</span>' : ''}</span><span>可用</span><span>距強平</span></div>${row('a')}${row('b')}`;
 }
 
 /* ---------- 圖表 ---------- */
@@ -437,6 +567,7 @@ function drawChart() {
   const C = a2css();
   if (state.ctab === 'funding') a2DrawFunding(g, W, H, s, C);
   else if (state.ctab === 'legs') a2DrawLegs(g, W, H, s, C);
+  else if (state.ctab === 'vol') a2DrawVol(g, W, H, s, C);
   else a2DrawSpread(g, W, H, s, C, state.ctab === 'inout');
 }
 /** 歷史價差 / 開平倉價差：琥珀色主線；入場 / 出場虛線與區域；建 / 平標記；入場 / 出場線可拖動（寫入規則草稿）。 */
@@ -494,10 +625,9 @@ function a2DrawSpread(g, W, H, s, C, inout) {
   a2Hover(g, X, padT, ph, C, (i) => lines.map((L, k) => [Y(L[i]), k ? C.series2 : main]));
   const lv = (v) => fmtVal(s, v);
   a2Legend([
-    ...(inout ? [['sw am', '可建倉價差', lv(openOf(s)), 'A 賣一 / B 買一：高於入場線時建倉'], ['sw gy', '可平倉價差', lv(closeOf(s)), 'A 買一 / B 賣一：低於出場線時平倉']]
-      : [['sw am', '中位價差', lv(s.live), '兩腿中間價的價差，只用於顯示；規則按可成交價觸發'],
-        ['', `<span class="mute">${s.pos ? '可平倉' : '可建倉'}</span>`, lv(s.pos ? closeOf(s) : openOf(s)), s.pos ? 'A 買一 / B 賣一：低於出場線時平倉' : 'A 賣一 / B 買一：高於入場線時建倉']]),
-    ...(rule ? [['dash en', '入場線', lv(rule.entry)], ['dash ex', '出場線', lv(rule.exit)], ['dotm en', '建倉'], ['dotm ex', '平倉']] : [['', '<span class="mute">沒有規則：保存規則後顯示入場 / 出場線與成交標記</span>']]),
+    ...(inout ? [['sw am', '可建倉價差', null, 'A 賣一 / B 買一：高於入場線時建倉'], ['sw gy', '可平倉價差', null, 'A 買一 / B 賣一：低於出場線時平倉']]
+      : [['sw am', '中位價差', null, '兩腿中間價的價差，只用於顯示；規則按可成交價觸發']]),
+    ...(rule ? [['dash en', '入場線'], ['dash ex', '出場線'], ['dotm en', '建倉'], ['dotm ex', '平倉']] : [['', '<span class="mute">沒有規則：保存規則後顯示入場 / 出場線與成交標記</span>']]),
   ]);
 }
 /** 資金費率差：左軸為兩腿費率（虛點線），右軸為差值（琥珀主線）；週期不同的兩腿不相減。 */
@@ -569,6 +699,42 @@ function a2DrawLegs(g, W, H, s, C) {
     <div class="r"><span>中位價差</span><span class="num">${fmtVal(s, pts[i].x)}</span></div>`);
   a2Legend([['sw am', `B ${esc(a2Leg(s.b))}`, fmtPx(L[n - 1].b), '右軸'], ['sw ga', `A ${esc(a2Leg(s.a))}`, fmtPx(L[n - 1].a), '左軸']]);
 }
+/** 每腿每個週期的成交額（示意）：按 24h 成交額均分到週期，帶日內起伏與隨機波動；末根隨行情增長。 */
+function a2VolSeries(s, k) {
+  const m = s[k], key = `v|${m.id}|${state.tf}`;
+  if (A2_SERIES.has(key)) return A2_SERIES.get(key);
+  const r = rng(hash(key)), step = TFS.find((t) => t[0] === state.tf)[1], per = a2Mkt(m).vol * Math.min(step, 86400) / 86400;
+  const pts = series(s, state.tf);
+  const out = pts.map((p) => {
+    const hr = new Date(p.t).getUTCHours(), wave = 0.75 + 0.5 * Math.sin(((hr - 8) / 24) * Math.PI * 2) ** 2;
+    return per * wave * Math.exp(gauss(r) * 0.28 - 0.04);
+  });
+  A2_SERIES.set(key, out);
+  return out;
+}
+/** 成交量：A / B 兩腿並排柱，左軸成交額（計價幣）。 */
+function a2DrawVol(g, W, H, s, C) {
+  const pts = series(s, state.tf), A = a2VolSeries(s, 'a'), B = a2VolSeries(s, 'b'), n = pts.length, stale = isStale(s);
+  const padL = 84, padR = 24, padT = 16, padB = 28, pw = W - padL - padR, ph = H - padT - padB;
+  const X = (i) => padL + ((i + 0.5) / n) * pw, bw = Math.max(1, (pw / n) * 0.36);
+  geom = null;
+  const hi = Math.max(...A, ...B) * 1.12, Y = (v) => padT + ((hi - v) / hi) * ph;
+  const t = niceTicks(0, hi, Math.max(3, Math.floor(ph / 54)));
+  a2Grid(g, t.ticks.filter((v) => v <= hi), Y, padL, pw, C, (v) => fmtVol(v), 'left');
+  a2XLabels(g, pts, X, padT + ph + 9, pw, padL, C);
+  const bars = (vals, dx, color) => { g.fillStyle = color; vals.forEach((v, i) => { const y = Y(v); g.fillRect(X(i) + dx - bw / 2, y, bw, padT + ph - y); }); };
+  g.globalAlpha = stale ? 0.4 : 0.85;
+  bars(A, -bw / 2, C.legA); bars(B, bw / 2, C.series);
+  g.globalAlpha = 1;
+  a2Hover(g, X, padT, ph, C, (i) => [[Y(A[i]), C.legA], [Y(B[i]), C.series]], (i) => `
+    <div class="r"><span>A ${esc(a2Leg(s.a))}</span><span class="num">${fmtVol(A[i])}</span></div>
+    <div class="r"><span>B ${esc(a2Leg(s.b))}</span><span class="num">${fmtVol(B[i])}</span></div>`);
+  a2Legend([['sw ga', `A ${esc(a2Leg(s.a))} · 24h`, fmtVol(a2Mkt(s.a).vol)], ['sw am', `B ${esc(a2Leg(s.b))} · 24h`, fmtVol(a2Mkt(s.b).vol)],
+    ['', `<span class="mute">每根 = ${state.tf} 成交額（${esc(quoteLabel(s))}）</span>`]]);
+  /* 圖例第一項默認是琥珀色大字（當前價差），成交量圖裡兩腿同級 */
+  const b0 = $('#a2-legend .li b');
+  if (b0) b0.style.cssText = 'color:var(--text);font-size:inherit';
+}
 /** 懸停：豎線 + 各序列上的圓點；提示內容由各圖提供。 */
 let a2HoverTip = null;
 function a2Hover(g, X, padT, ph, C, dots, tip) {
@@ -617,7 +783,8 @@ function bindChart() {
       if (d.trig === 'ladder') { const st = d.ladder[f === 'entry' ? 'open' : 'close'][0]; if (st) st.th = d[f]; }
       const inp = $(`#f-${f}`);
       if (inp) inp.value = dispVal(d, d[f]);
-      updateRuleState(); drawChart(); a2Live(s);
+      if (inp) updateRuleState(); else renderRule(); /* 摘要模式下直接重繪摘要，改動立即可見 */
+      drawChart(); a2Live(s);
       const t = tipEl();
       t.innerHTML = `<div class="r"><span class="${f === 'entry' ? 'acc2' : 'exi2'}">${f === 'entry' ? '入場線' : '出場線'}</span><span class="num">${fmtVal(s, d[f])}</span></div><div class="mute" style="margin-top:2px">鬆開後點「保存規則」生效</div>`;
       t.style.display = 'block'; place(e);
@@ -666,7 +833,25 @@ Object.assign(ACTIONS, {
     });
   },
   'a2-oc-restore': () => ocRestore(current()),
+  'a2-edit': () => { state.a2Edit = true; renderRule(); $('#f-entry')?.focus(); },
+  'a2-view': () => { state.a2Edit = false; setDrawer(false); renderRule(); },
+  'a2-near': (b) => { if (b.dataset.id) select(b.dataset.id); },
+  'ctx-rule': (b) => select(b.dataset.id, () => {
+    const s = current();
+    if (!s.rule && !state.draft) { startNewRule(); return; }
+    state.a2Edit = true; renderRule();
+    if (isMobile()) setMview('chart');
+    $('#f-entry')?.focus();
+  }),
 });
+const a2DoSelectA = doSelect;
+doSelect = function (id) { state.a2Edit = false; a2DoSelectA(id); };
+const a2SaveRuleA = saveRule;
+saveRule = function () {
+  a2SaveRuleA();
+  if (!state.draftNew && !isDirty() && state.a2Edit) { state.a2Edit = false; setDrawer(false); renderRule(); }
+};
+ACTIONS.save = saveRule;
 function a2SetPct(p) {
   const s = current(), d = state.draft, base = s && d ? a2Base(s, d) : null;
   if (!base) return;
@@ -1122,7 +1307,8 @@ function a2LayoutOverlays() {
     }
   }
   a2ModalState();
-  if (a2Menu) a2Place(a2Menu.el, { anchor: a2Menu.trigger?.isConnected && a2Menu.el.id !== 'ctx' ? a2Menu.trigger.getBoundingClientRect() : a2Menu.anchor, avoid: A2_AVOID });
+  if (a2Menu?.place) a2Menu.place();
+  else if (a2Menu) a2Place(a2Menu.el, { anchor: a2Menu.trigger?.isConnected && a2Menu.el.id !== 'ctx' ? a2Menu.trigger.getBoundingClientRect() : a2Menu.anchor, avoid: A2_AVOID });
   a2PlaceToasts(area);
 }
 function a2PlaceToasts(area) {
@@ -1148,7 +1334,8 @@ document.addEventListener('click', (e) => {
     a2Select(select);
     return;
   }
-  if (a2Menu && !a2Menu.el.contains(e.target) && !e.target.closest('[data-act="ctx"]')) {
+  if (a2Menu && !a2Menu.el.contains(e.target) && !e.target.closest('[data-act="ctx"]')
+    && !(a2Menu.el.id === 'a2-bal' && e.target.closest('[data-act="a2-bal"]'))) {
     a2CloseMenu({ restore: !e.target.closest('button, input, [tabindex]') });
   }
   const dialog = a2Dialog();
@@ -1286,3 +1473,232 @@ document.addEventListener('scroll', (e) => {
     hideXtip();
   }
 }, true);
+
+/* ---------- 只做深色：不提供淺色主題，也不讀取方案 A 記住的主題 ---------- */
+delete ACTIONS.theme;
+const a2PaletteItemsA = paletteItems;
+paletteItems = () => {
+  const q = norm(state.pal.q);
+  const extra = [{ g: '页面', l: '打开设置', run: () => a2OpenSettings() }].filter((it) => !q || norm(it.l).includes(q));
+  return [...a2PaletteItemsA().filter((it) => it.run !== toggleTheme && it.l !== '打开机会').map((it) => (it.l === '打开自选' ? { ...it, l: '打开套利工作台' } : it)), ...extra];
+};
+
+/* ---------- 頂欄：總餘額與交易所賬戶 ---------- */
+/** 接入方式：中心化交易所用 API 密鑰；鏈上永續用 API 錢包（代理私鑰，只能交易、不能提幣）。 */
+const A2_AUTH = { hyperliquid: 'API 錢包' };
+const a2Usd = (n) => `$${fmt(n, 2)}`;
+const a2Connected = () => VENUE_ORDER.filter((v) => EQUITY[v]);
+function a2RenderBalance() {
+  const btn = $('#a2-balbtn');
+  if (!btn) return;
+  const on = a2Connected();
+  const total = on.reduce((n, v) => n + EQUITY[v][0], 0);
+  const shown = on.slice(0, 3);
+  btn.innerHTML = `<span class="a2-vstack" aria-hidden="true">${shown.map((v) => a2Vb(v)).join('')}${on.length > shown.length ? `<i class="num">+${on.length - shown.length}</i>` : ''}</span>
+    <svg class="a2-wal" viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5" width="15" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 5 13 2.8c.8-.2 1.5.4 1.5 1.2V5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="13.8" cy="10.5" r="1.2" fill="currentColor"/></svg>
+    <span class="a2-balv"><small>總餘額</small><b class="num">${a2Usd(total)}</b></span>
+    <svg class="a2-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  btn.setAttribute('aria-label', `總餘額 ${a2Usd(total)}，已連接 ${on.length} 個交易所，查看賬戶`);
+}
+function a2BalPanel() {
+  const on = a2Connected(), off = VENUE_ORDER.filter((v) => !EQUITY[v]);
+  const accounts = (v) => [...new Set(Object.entries(WALLETS).filter(([k]) => k.startsWith(`${v}:`)).map(([, w]) => w))];
+  const row = (v, connected) => {
+    const [eq, used] = EQUITY[v] || [];
+    const side = connected
+      ? `<span class="a2-bal-amt"><b class="num">${a2Usd(eq)}</b><small class="num">可用 ${a2Usd(eq - used)}</small></span>
+         <button class="btn sm" data-act="a2-bal-manage" data-v="${v}">管理</button>`
+      : `<span class="a2-bal-auth">${A2_AUTH[v] || 'API 密鑰'}</span>
+         <button class="btn sm" data-act="a2-bal-connect" data-v="${v}">連接</button>`;
+    return `<div class="a2-bal-row">${a2Vb(v, 'md')}<span class="a2-bal-name"><b>${esc(VENUES[v].name)}</b>${connected ? `<small>${accounts(v).map(esc).join(' · ') || '主賬戶'}</small>` : ''}</span>${side}</div>`;
+  };
+  const el = document.createElement('div');
+  el.id = 'a2-bal';
+  el.className = 'a2-bal';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', '交易所賬戶');
+  el.innerHTML = `<div class="a2-bal-scroll">
+      <div class="a2-bal-total"><small>總餘額</small><b class="num">${a2Usd(on.reduce((n, v) => n + EQUITY[v][0], 0))}</b></div>
+      <div class="a2-bal-h"><span>已連接 <span class="num">${on.length}</span></span><span>權益 · 可用</span></div>
+      ${on.map((v) => row(v, true)).join('')}
+      ${off.length ? `<div class="a2-bal-h"><span>未連接</span></div>${off.map((v) => row(v, false)).join('')}` : ''}
+    </div>
+    <div class="a2-bal-safe">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 3.5 4.6v4.7c0 4 2.8 7.4 6.5 8.7 3.7-1.3 6.5-4.7 6.5-8.7V4.6L10 2Z" fill="currentColor" opacity=".22"/><path d="m7 10 2.1 2.1L13.2 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span><b>密鑰加密保存在你自己的服務器上</b><button class="a2-link" data-act="a2-bal-why">為什麼安全</button></span>
+    </div>`;
+  return el;
+}
+function a2PlaceBal() {
+  const el = $('#a2-bal'), btn = $('#a2-balbtn');
+  if (!el || !btn) return;
+  const r = btn.getBoundingClientRect(), area = a2Bounds();
+  const w = Math.min(400, area.right - area.left);
+  el.style.width = `${w}px`;
+  el.style.left = `${clamp(r.right - w, area.left, area.right - w)}px`;
+  el.style.top = `${r.bottom + 6}px`;
+  el.style.maxHeight = `${area.bottom - r.bottom - 6}px`;
+}
+ACTIONS['a2-bal'] = (b) => {
+  if (a2Menu?.el.id === 'a2-bal') { a2CloseMenu(); return; }
+  a2CloseMenu({ restore: false });
+  hideTip();
+  const el = a2BalPanel();
+  document.body.append(el);
+  a2Menu = { el, trigger: b, place: a2PlaceBal };
+  b.setAttribute('aria-expanded', 'true');
+  a2PlaceBal();
+  el.querySelector('button')?.focus({ preventScroll: true });
+};
+ACTIONS['a2-bal-manage'] = (b) => { a2CloseMenu({ restore: false }); a2OpenSettings(b.dataset.v); };
+ACTIONS['a2-bal-connect'] = ACTIONS['a2-bal-manage'];
+ACTIONS['a2-bal-why'] = () => { a2CloseMenu(); toast('原型：密鑰只保存在本機並加密落盤，只需交易權限、不需提現權限；控制台默認只監聽 127.0.0.1'); };
+a2RenderBalance();
+
+/* ---------- 設置頁：沿用共用的 prototype-settings.js（內容與交互），這裡只換 A2 的外觀並接上入口 ---------- */
+/** 打開設置頁並切到某個交易所；有未保存的修改時沿用共用的確認框。 */
+function a2OpenSettings(v = 'overview') {
+  setPage('settings');
+  setSettingsTab(v);
+  $(`#s-nav [data-v="${v}"]`)?.focus({ preventScroll: true });
+}
+ACTIONS['goto-wallet'] = () => {
+  const s = current();
+  a2OpenSettings([s?.a, s?.b].find((m) => m && !wallet(m))?.venue || 'overview');
+};
+/* A2 自己排版設置頁：總覽是指標卡 + 交易所卡片；單個交易所是頭部 + 設置表單 / 狀態卡兩欄。
+   表單內容、驗證與保存沿用共用模組（SET_VIEWS、setDirty、s-* 操作），這裡只決定佈局與外觀。 */
+const A2_GRID_ICON = '<span class="a2-sico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg></span>';
+/** 連接狀態小標：綠點 + 延遲，或紅點 + 斷開秒數；未添加為灰點。 */
+function a2St(v) {
+  const [cls, txt] = venueState(v);
+  return `<span class="a2s-st ${cls || 'off'}"><i></i>${cls ? txt : '未連接'}</span>`;
+}
+const a2Use = (e, u) => (e ? u / e * 100 : 0);
+const a2Bar = (pct) => `<span class="a2s-bar ${pct >= 60 ? 'hi' : ''}"><i style="width:${clamp(pct, 0, 100).toFixed(1)}%"></i></span>`;
+const a2Tradable = (v) => venueProducts(v).filter((p) => WALLETS[`${v}:${p}`]);
+
+function a2SetNav(k) {
+  const tab = (id, inner, live = true) => `<button class="stab ${k === id ? 'on' : ''}" role="tab" aria-selected="${k === id}" data-act="s-tab" data-v="${id}">${inner}${live ? `<span class="n" data-live="nav:${id}"></span>` : ''}</button>`;
+  const on = VENUE_ORDER.filter(venueWallet), off = VENUE_ORDER.filter((x) => !venueWallet(x));
+  return `<nav class="snav" role="tablist" aria-label="交易所" id="s-nav">
+    ${tab('overview', `${A2_GRID_ICON}<span class="t">全部交易所</span>`, false)}
+    <h5>已連接</h5>${on.map((x) => tab(x, `${a2Vb(x, 'sm')}<span class="t">${VENUES[x].name}</span>`)).join('')}
+    <h5>未連接</h5>${off.map((x) => tab(x, `${a2Vb(x, 'sm')}<span class="t">${VENUES[x].name}</span><span class="n add">連接</span>`, false)).join('')}
+  </nav>`;
+}
+
+function a2SetOverview() {
+  const on = VENUE_ORDER.filter(venueWallet), off = VENUE_ORDER.filter((x) => !venueWallet(x));
+  const eq = on.reduce((n, v) => n + (EQUITY[v]?.[0] || 0), 0), used = on.reduce((n, v) => n + (EQUITY[v]?.[1] || 0), 0);
+  const legs = on.reduce((n, v) => n + venueLegs(v), 0);
+  const card = (v) => {
+    const [e, u] = EQUITY[v] || [0, 0], n = venueLegs(v), down = venueState(v)[0] === 'err';
+    return `<button class="a2s-card ${down ? 'down' : ''}" data-act="s-tab" data-v="${v}">
+      <span class="a2s-ctop">${a2Vb(v, 'lg')}<span class="a2s-cname"><b>${VENUES[v].name}</b><small>${esc(venueWallet(v))} · ${kindLabel(v)}</small></span><span data-live="st:${v}">${a2St(v)}</span></span>
+      <span class="a2s-ceq"><small>權益</small><b class="num">${a2Usd(e)}</b></span>
+      ${a2Bar(a2Use(e, u))}
+      <span class="a2s-cmeta num"><span>已用 ${fmt(a2Use(e, u), 1)}%</span><span>可用 ${fmt(e - u, 0)}</span></span>
+      <span class="a2s-cfoot"><span class="a2s-tags">${a2Tradable(v).map((p) => `<span>${PRODUCTS[p].name}</span>`).join('')}</span><span class="${n ? '' : 'mute'}">${n ? `${n} 條持倉腿` : '無持倉'}</span></span>
+    </button>`;
+  };
+  const addCard = (v) => `<button class="a2s-card add" data-act="s-tab" data-v="${v}">
+      <span class="a2s-ctop">${a2Vb(v, 'lg')}<span class="a2s-cname"><b>${VENUES[v].name}</b><small>${A2_AUTH[v] || 'API 密鑰'} · ${venueProducts(v).map((p) => PRODUCTS[p].name).join(' / ')}</small></span></span>
+      <span class="a2s-addtxt">現在只能看行情。連接帳戶後才能在這個交易所下單。</span>
+      <span class="btn sm a2s-cta">連接 ${VENUES[v].name}</span>
+    </button>`;
+  return `<div class="a2s-wrap">
+    <header class="a2s-head"><div><h2>交易所</h2><p>管理交易所帳戶。價差的入場、出場、規模和槓桿在價差的規則裡設置。</p></div>
+      ${off.length ? `<button class="btn primary" data-act="s-tab" data-v="${off[0]}">+ 連接交易所</button>` : ''}</header>
+    <section class="a2s-stats">
+      <div class="a2s-stat"><small>總權益</small><b class="num">${a2Usd(eq)}</b><span>${on.length} 個帳戶 · USDT 計</span></div>
+      <div class="a2s-stat"><small>可用保證金</small><b class="num">${fmt(eq - used, 2)}</b><span class="num">已用 ${fmt(used, 2)}</span></div>
+      <div class="a2s-stat"><small>保證金使用率</small><b class="num">${fmt(a2Use(eq, used), 1)}%</b>${a2Bar(a2Use(eq, used))}</div>
+      <div class="a2s-stat" data-live="conn">${a2SetConn()}</div>
+    </section>
+    <h3 class="a2s-sec">已連接 <span class="num">${on.length}</span><small>${legs} 條持倉腿 · ${state.spreads.filter((s) => s.pos).length} 組價差有持倉</small></h3>
+    <div class="a2s-grid">${on.map(card).join('')}</div>
+    ${off.length ? `<h3 class="a2s-sec">未連接 <span class="num">${off.length}</span></h3><div class="a2s-grid">${off.map(addCard).join('')}</div>` : ''}
+    <section class="a2s-danger"><div><b>全部平倉並重置</b><small>先停止所有自動下單，再逐個交易所只減倉清理掛單與倉位；完成後清空交易狀態並重啟。帳戶與配置保留，規則全部停用。</small></div>
+      <button class="btn danger sm" data-act="s-reset">全部平倉並重置…</button></section>
+  </div>`;
+}
+function a2SetConn() {
+  const on = VENUE_ORDER.filter(venueWallet), down = on.filter((v) => venueState(v)[0] === 'err');
+  return `<small>連接</small><b class="num">${on.length - down.length}<span> / ${on.length} 正常</span></b>
+    ${down.length ? `<span class="a2s-warn">${down.map((v) => `${VENUES[v].name} ${venueState(v)[1]}`).join('、')}</span>` : '<span>全部已同步</span>'}`;
+}
+
+/** 單個交易所右欄：從交易所讀到的狀態，只讀，每秒重建。 */
+function a2SetSide(v) {
+  const row = (k, val, cls = '') => `<div class="a2s-kv"><span>${k}</span><b class="${cls}">${val}</b></div>`;
+  const card = (title, body, side = '') => `<section class="a2s-box"><h4><span>${title}</span>${side}</h4>${body}</section>`;
+  const [cls, txt] = venueState(v), down = cls === 'err', lat = down ? '—' : txt.replace('ms', ' ms');
+  const feed = row('公共行情', down ? `斷開 ${state.gateDown} 秒` : '正常', down ? 'down' : 'up');
+  if (!venueWallet(v)) {
+    return card('連接', feed + row('私有帳戶流', '未連接') + row('延遲', lat))
+      + card('連接後會讀取', `<ul class="a2s-list">${['權益與保證金', '持倉', '持倉模式與保證金模式', '掛單 / 吃單費率'].map((t) => `<li>${t}</li>`).join('')}</ul>`);
+  }
+  const [e, u] = EQUITY[v] || [0, 0], legs = venueLegList(v);
+  return card('連接', feed + row('私有帳戶流', down ? '斷開' : '正常', down ? 'down' : 'up') + row('延遲', lat) + row('最後同步', down ? `${state.gateDown} 秒前` : `${hms(Date.now())} UTC`))
+    + card('資金', `<div class="a2s-big num">${fmt(e, 2)}<small> USDT</small></div>${a2Bar(a2Use(e, u))}`
+      + row('已用保證金', fmt(u, 0)) + row('可用保證金', fmt(e - u, 0)) + row('使用率', `${fmt(a2Use(e, u), 1)}%`), '<small>帳戶快照</small>')
+    + card('持倉', legs.length ? legs.map(({ s, k, leg }) => `<div class="a2s-leg"><span>${esc(labelOf(s))}</span><span class="legtag ${k}">${k.toUpperCase()}</span><span class="side ${leg.side}">${leg.side === 'long' ? '多' : '空'}</span><b class="num">${fmt(leg.qty, qtyDec(leg.qty))} ${esc(s[k].base)}</b></div>`).join('')
+      : '<p class="a2s-empty">沒有持倉</p>', `<small>${legs.length} 條腿</small>`)
+    + card('交易所側設置', row('帳戶類型', kindLabel(v)) + row('API 權限', '交易（不含提現）') + row('持倉模式', '單向持倉') + row('保證金模式', '全倉'))
+    + card('費率', venueProducts(v).map((p) => row(PRODUCTS[p].name, feeCell(v, p))).join(''), '<small>掛單 / 吃單</small>');
+}
+
+function a2SetVenue(v) {
+  const view = SET_VIEWS.venue(v), w = venueWallet(v), name = VENUES[v].name;
+  const [e, u] = EQUITY[v] || [];
+  const hero = w
+    ? `<header class="a2s-hero">${a2Vb(v, 'xl')}<div class="a2s-htxt"><h2>${name}</h2><p>${esc(w)} · ${kindLabel(v)}</p></div><span data-live="st:${v}">${a2St(v)}</span>
+        <div class="a2s-heq"><small>權益</small><b class="num">${a2Usd(e)}</b><span class="num">可用 ${fmt(e - u, 0)} · 已用 ${fmt(a2Use(e, u), 1)}%</span></div></header>`
+    : `<header class="a2s-hero">${a2Vb(v, 'xl')}<div class="a2s-htxt"><h2>連接 ${name}</h2><p>現在只能看 ${name} 的行情，連接帳戶後才能在這裡下單。</p></div></header>
+       <ol class="a2s-steps"><li><b>${SET_UNIFIED[v] ? `在 ${name} 開通${SET_UNIFIED[v]}並創建 API 密鑰` : `在 ${name} 創建 API 密鑰`}</b><span>只開交易權限，不開提現權限</span></li><li><b>設置 IP 白名單</b><span>填這台服務器的出口 IP</span></li><li><b>粘貼到下面並驗證</b><span>先用只讀接口驗證，通過後才保存</span></li></ol>`;
+  return `<div class="a2s-wrap venue">${hero}
+    <div class="a2s-cols">
+      <div class="a2s-form">${view.body}
+        <div class="sfoot ${w ? '' : 'always'}"><span class="rstate" id="s-state">沒有未保存的修改</span><button class="btn ghost sm" id="s-revert" data-act="s-revert" disabled>撤銷</button><button class="btn primary sm" id="s-save" data-act="s-save" ${w ? 'disabled' : ''}>${view.saveLabel || '保存'}</button></div>
+      </div>
+      <aside class="a2s-side" id="s-side" aria-label="帳戶狀態">${a2SetSide(v)}</aside>
+    </div>
+  </div>`;
+}
+
+renderSettings = function () {
+  const el = $('#spage');
+  if (!el) return;
+  const k = state.setTab;
+  el.dataset.tab = k;
+  state.setDirty = false;
+  el.innerHTML = `${a2SetNav(k)}<div class="sbody a2s-body" role="tabpanel">${k === 'overview' ? a2SetOverview() : a2SetVenue(k)}</div>`;
+  updateSettingsLive();
+};
+/** 每秒只改延遲、連接狀態與右欄，不動表單。 */
+updateSettingsLive = function () {
+  if (state.page !== 'settings' || !$('#s-nav')) return;
+  for (const n of $$('#spage [data-live]')) {
+    const [kind, v] = n.dataset.live.split(':');
+    if (kind === 'nav') { const [cls, txt] = venueState(v); n.className = `n ${cls}`; n.textContent = txt; }
+    else if (kind === 'st') n.innerHTML = a2St(v);
+    else if (kind === 'conn') n.innerHTML = a2SetConn();
+  }
+  const side = $('#s-side');
+  if (side) side.innerHTML = a2SetSide(state.setTab);
+};
+/* ---------- 機會頁暫時移出 A2：以後由插件提供，頂部只留套利工作台與設置 ---------- */
+renderPages = function () {
+  const pages = [['watch', '套利工作台', state.spreads.length], ['settings', '設置', null]];
+  $('#pages').innerHTML = pages.map(([k, l, n]) =>
+    `<button class="page ${state.page === k ? 'on' : ''}" role="tab" aria-selected="${state.page === k}" data-act="page" data-v="${k}">${l}${n == null ? '' : `<span class="n">${fmt(n, 0)}</span>`}</button>`).join('');
+  $('#app').dataset.page = state.page;
+};
+const a2SetPageA = setPage;
+setPage = function (v) {
+  if (v === 'opps') return;
+  const was = state.page;
+  a2SetPageA(v);
+  if (v === 'settings' && was !== 'settings') renderSettings();
+};

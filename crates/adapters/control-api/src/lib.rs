@@ -206,6 +206,9 @@ use accounts_api::{
     update_arbitern_account,
 };
 
+#[path = "control_api_host_metrics.rs"]
+mod host_metrics_api;
+
 #[path = "control_api_auth.rs"]
 mod auth_api;
 mod control_api_plugins;
@@ -215,6 +218,7 @@ mod core_card_commands;
 mod core_event_stream;
 mod core_market_reads;
 mod core_market_stream;
+mod core_mcp;
 
 const CORE_API_PREFIX: &str = "/api/core/v1";
 pub use auth_api::control_bind_address;
@@ -343,7 +347,9 @@ struct ControlApiState {
     hedging_runtime: Arc<HedgingRuntime>,
     exchange_events: Arc<ExchangeEventHub>,
     spread_history: Arc<dyn SpreadHistoryPort>,
+    host_metrics: Arc<host_metrics_api::HostMetrics>,
     ui_preferences: Arc<UiPreferences>,
+    mcp_settings: Arc<core_mcp::McpSettings>,
 }
 
 /// 控制面启动后的生命周期句柄；共享取消后依次等待投影、HTTP 服务与监控投影。
@@ -379,6 +385,8 @@ pub struct ControlApiDependencies {
     pub episode_state: Arc<dyn EpisodeStatePort>,
     pub operator_logs: Arc<dyn OperatorLogStatePort>,
     pub spread_history: Arc<dyn SpreadHistoryPort>,
+    /// 部署机器资源采样的历史存储（每分钟一条，保留 7 天）。
+    pub host_metrics: Arc<dyn arb_ports::host_metrics::HostMetricsStatePort>,
     pub access_tokens: Arc<AccessTokenService>,
     pub event_stream: arb_engine_core::core_events::EventStream,
     pub self_check: Option<Arc<dyn arb_ports::self_check::SelfCheckPort>>,
@@ -538,6 +546,7 @@ pub async fn start_control_api(
         episode_state,
         operator_logs,
         spread_history,
+        host_metrics,
         access_tokens,
         event_stream,
         self_check,
@@ -554,6 +563,13 @@ pub async fn start_control_api(
         &control_directory,
         accounts.account_count().await > 0,
     )?);
+    // 部署机器资源：磁盘取控制目录所在的盘；后台每分钟采样一次存入持久层。
+    let host_metrics = Arc::new(host_metrics_api::HostMetrics::new(
+        host_metrics,
+        control_directory.clone(),
+    ));
+    Arc::clone(&host_metrics).spawn_sampler(shutdown.clone());
+    let mcp_settings = Arc::new(core_mcp::McpSettings::load(&control_directory)?);
     let state = ControlApiState {
         reset_cleanup,
         auth,
@@ -584,7 +600,9 @@ pub async fn start_control_api(
         hedging_runtime,
         exchange_events,
         spread_history,
+        host_metrics: Arc::clone(&host_metrics),
         ui_preferences,
+        mcp_settings,
     };
     // 部署启动即探测公网出口 IP，供添加账户页提示用户填写交易所 API Key 白名单。
     accounts_api::spawn_egress_ip_probe(shutdown.clone());
@@ -690,6 +708,11 @@ fn build_router(
         .route("/api/v1/debug/stores", get(debug_stores))
         .route("/api/v1/account-routes", get(list_account_routes))
         .route("/api/v1/egress-ip", get(get_egress_ip))
+        .route("/api/v1/host-metrics", get(host_metrics_api::host_metrics))
+        .route(
+            "/api/v1/host-metrics/history",
+            get(host_metrics_api::host_metrics_history),
+        )
         .route(
             "/api/v1/accounts",
             get(list_accounts).post(create_arbitern_account),
@@ -910,6 +933,13 @@ fn build_router(
         .route("/api/v1/health", get(health))
         .route("/api/v1/error-reporting", get(error_reporting_status));
     let core = build_core_router(&state, streams);
+    // MCP 只挂在公开 Core v1 入口；工具转发到同一组 Core v1 路由，不进入插件 loopback。
+    let core = core.clone().merge(core_mcp::router(
+        core,
+        state.mcp_settings.clone(),
+        state.access_tokens.clone(),
+    ));
+    let mcp_settings = core_mcp::settings_router(state.mcp_settings.clone());
     let auth = auth_api::ControlAuthState::from(&state);
     let mut api = api
         .layer(middleware::from_fn_with_state(
@@ -917,7 +947,8 @@ fn build_router(
             trading_reset_api::mutation_guard,
         ))
         .layer(DefaultBodyLimit::max(32 * 1_024))
-        .with_state(state);
+        .with_state(state)
+        .merge(mcp_settings);
     if let Some(host) = &plugins {
         // Panel RPC may call back into Core card commands. Apply operator auth here
         // without holding the trading mutation lock across the child pipe.
@@ -927,16 +958,36 @@ fn build_router(
     if let Some(host) = plugins {
         api = api.merge(control_api_plugins::assets(host));
     }
-    api
-        // ServeDir 的 not_found_service 会返回 index 内容但保留 404 状态；显式注册调试页，
-        // 保证直接输入地址、刷新和 PWA 安装后的导航都得到可缓存的 200 响应。
-        .route_service("/debug/adapters", ServeFile::new(index.clone()))
-        .route_service("/debug/adapters/", ServeFile::new(index.clone()))
+    with_console_pages(api, &index)
         .fallback_service(ServeDir::new(ui_directory).not_found_service(ServeFile::new(index)))
         .nest(CORE_API_PREFIX, core)
         // Sentry：每个请求一个事务；直接加在 Router 上时须先加 HTTP 层、后加 Hub 层（外层）。
         .layer(SentryHttpLayer::new().enable_transaction())
         .layer(NewSentryLayer::<Request<Body>>::new_from_top())
+}
+
+/// 控制台页面地址（工作台、利润、设置、插件页、调试页）返回 `index.html` 且状态为 200。
+///
+/// `ServeDir` 的 `not_found_service` 会返回 index 内容但保留 404 状态；这些前端路由显式注册，
+/// 保证直接输入地址、刷新和 PWA 安装后的导航都得到可缓存的 200 响应。其余未知路径仍是 404。
+/// 路径与 `web/control-ui/src/workbench/route.ts` 一致。
+fn with_console_pages(router: Router, index: &std::path::Path) -> Router {
+    const PAGES: [&str; 11] = [
+        "/watch",
+        "/watch/{id}",
+        "/profit",
+        "/settings",
+        "/settings/{section}",
+        "/settings/{section}/{id}",
+        "/plugins/{id}",
+        "/debug/adapters",
+        "/debug/adapters/",
+        "/profit/",
+        "/settings/",
+    ];
+    PAGES.into_iter().fold(router, |router, path| {
+        router.route_service(path, ServeFile::new(index))
+    })
 }
 
 fn build_plugin_core_router(

@@ -21,6 +21,7 @@ import { fillGaps, type ChartPoint, type LegRef } from "./historyFill";
 import { countdownText, fundingDiff, signedText, type LegView } from "./cardModel";
 import { fundingSteps, loadRateHistory, premiumBuckets, type RateHistory, type RateHistoryStatus } from "./rateHistory";
 import { t } from "../i18n";
+import { Sk, SkGroup, SkRows } from "../ui/Skeleton";
 
 export const PERIODS: SpreadHistoryPeriod[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const PERIOD_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
@@ -149,7 +150,8 @@ function hoverRow(label: string, parts: Array<string | [0 | 1, string]>) {
 
 function themeOf(el: HTMLElement) {
   const css = getComputedStyle(el), c = (n: string) => css.getPropertyValue(n).trim();
-  return { up: c("--up"), text: c("--text"), line: c("--line"), line2: c("--line-2"), accent: c("--accent"), exit: c("--exit"), down: c("--down"), zIn: c("--zone-entry"), zOut: c("--zone-exit"), bg: c("--panel"), font: c("--font-num") };
+  // 方案 A2：主线用琥珀色（当前价差），入场线蓝、出场线紫；坐标轴文字用次要灰。旧令牌缺这些变量时回退。
+  return { up: c("--up"), text: c("--text"), axis: c("--text-3") || c("--text"), series: c("--series") || c("--text"), entry: c("--entry") || c("--accent"), line: c("--line"), line2: c("--line-2"), accent: c("--accent"), exit: c("--exit"), down: c("--down"), zIn: c("--zone-entry"), zOut: c("--zone-exit"), bg: c("--panel"), font: c("--font-num") };
 }
 
 type Indicator = "premium" | "funding";
@@ -309,12 +311,12 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
     const paint = () => {
       const C = themeOf(wrap);
       chart.applyOptions({
-        layout: { textColor: C.text, fontFamily: C.font },
+        layout: { textColor: C.axis, fontFamily: C.font },
         grid: { horzLines: { color: C.line } },
         crosshair: { vertLine: { color: C.line2, labelBackgroundColor: C.line2 }, horzLine: { color: C.line2, labelBackgroundColor: C.line2 } },
       });
-      main.applyOptions({ color: C.text });
-      est.applyOptions({ color: C.text + "8c" });
+      main.applyOptions({ color: C.series });
+      est.applyOptions({ color: C.series + "8c" });
       zones.colors = { entry: C.zIn, exit: C.zOut };
     };
     paint();
@@ -414,10 +416,10 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
     const add = (price: number, color: string, title: string, style: LineStyle, label: boolean) =>
       c.priceLines.push(c.main.createPriceLine({ price, color, title, lineStyle: style, lineWidth: 1, axisLabelVisible: label, axisLabelColor: C.bg, axisLabelTextColor: color }));
     const style = lines.preview ? LineStyle.SparseDotted : LineStyle.Dashed;
-    if (lines.entry != null) add(lines.entry, C.accent, t("入"), style, true);
+    if (lines.entry != null) add(lines.entry, C.entry, t("入"), style, true);
     if (lines.exit != null) add(lines.exit, C.exit, t("出"), style, true);
     if (lines.stop != null) add(lines.stop, C.down, t("损"), LineStyle.Dashed, true);
-    lines.steps?.open.forEach((v, i) => add(v, C.accent, t("开{0}", [i + 2]), LineStyle.Dotted, false));
+    lines.steps?.open.forEach((v, i) => add(v, C.entry, t("开{0}", [i + 2]), LineStyle.Dotted, false));
     lines.steps?.close.forEach((v, i) => add(v, C.exit, t("清{0}", [i + 2]), LineStyle.Dotted, false));
     c.zones.colors = { entry: C.zIn, exit: C.zOut };
     c.zones.set(lines.entry, lines.exit, [...(lines.steps?.open ?? []), ...(lines.steps?.close ?? [])], rawRatio);
@@ -433,7 +435,7 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
       const at = Math.floor(m.t / stepMs) * stepMs, key = `${at}:${m.stop ? "stop" : m.open}`;
       if (!have.has(at) || seen.has(key)) continue;
       seen.add(key);
-      list.push(m.stop ? { time: toTime(at), position: "aboveBar", shape: "square", color: C.down, text: t("止损") } : m.open ? { time: toTime(at), position: "belowBar", shape: "arrowUp", color: C.accent, text: t("建") } : { time: toTime(at), position: "aboveBar", shape: "arrowDown", color: C.exit, text: t("平") });
+      list.push(m.stop ? { time: toTime(at), position: "aboveBar", shape: "square", color: C.down, text: t("止损") } : m.open ? { time: toTime(at), position: "belowBar", shape: "arrowUp", color: C.entry, text: t("建") } : { time: toTime(at), position: "aboveBar", shape: "arrowDown", color: C.exit, text: t("平") });
     }
     c.markers.setMarkers(list.sort((a, b) => (a.time as number) - (b.time as number)));
   }, [marks, points, base, isRatio, themeTick]);
@@ -550,7 +552,7 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
     const raw = Math.abs(top - bottom) / 100, mag = 10 ** Math.floor(Math.log10(raw)), step = (raw / mag >= 5 ? 5 : raw / mag >= 2 ? 2 : 1) * mag;
     return Number((Math.round(v / step) * step).toPrecision(8));
   };
-  const empty = points.length < 2 && (liveMid == null || !Number.isFinite(conv(liveMid))) ? (error ?? (history ? t("暂无价差历史") : t("正在读取价差历史…"))) : null;
+  const empty = points.length < 2 && (liveMid == null || !Number.isFinite(conv(liveMid))) ? (error ?? (history ? t("暂无价差历史") : null)) : null;
   return (<>
     {indicators ? <IndicatorBar legs={indicators} shown={shown} since={firstSample()} status={histStatus} onToggle={toggle} /> : null}
     <div className="wb-chart" ref={wrapRef}
@@ -581,7 +583,7 @@ export function SpreadChart({ source = "hedging", id, period, range = null, legs
       onPointerLeave={() => { if (!dragRef.current) setHover(false); }}>
       <div className="lw" ref={hostRef} role="img" aria-label={t("价差走势：中位价差与入场 / 出场线")} />
       {hasEst && !empty ? <div className="note">{t("虚线：本地无数据，按交易所成交价估算，非可成交{0}", [(isRatio ? t("比值") : t("价差")).toLowerCase()])}</div> : null}
-      {empty ? <div className="empty">{empty}</div> : null}
+      {empty ? <div className="empty">{empty}</div> : points.length < 2 && !history && !error ? <SkGroup label={t("正在读取价差历史")} className="sk-chart"><Sk w="100%" h="100%" r={6} /></SkGroup> : null}
       <div className="tip" ref={tipRef} />
       <div className="tip hover" ref={hoverTipRef} />
     </div>

@@ -62,7 +62,7 @@ sudo docker compose --env-file /etc/arbitern/arbitern.env -f /opt/arbitern/docke
 sudo arbitern-update reset-auth
 ```
 
-`reset-auth` 重啓容器、重置 TOTP 綁定並打印新初始化碼，保留認證密鑰。每個正式發布提供 `latest.json`、`install.sh`、`docker-compose.yml`、宿主機更新器與 systemd 單元。標籤必須與控制檯套件版本完全一致。`release/changelog.json` 每個正式版本只保留一筆，首筆須對應發布的基礎版本。候選清單使用帶後綴的版本和該基礎版本的更新內容。鏡像內的 `ARBITERN_VERSION` 由發布工作流注入最終構建階段，默認為 `dev`。控制服務只在設置 `ARBITERN_UPDATE_DIR` 後輪詢發布清單，間隔 10 分鐘，可用 `ARBITERN_RELEASE_MANIFEST_URL` 指定清單來源。主機更新器獨立校驗發布清單和精確鏡像標籤，容器無 Docker socket。
+`reset-auth` 重啓容器、重置 TOTP 綁定並打印新初始化碼，保留認證密鑰。每個正式發布提供 `latest.json`、`install.sh`、`docker-compose.yml`、宿主機更新器與 systemd 單元。標籤必須與控制檯套件版本完全一致。`release/changelog.json` 每個正式版本只保留一筆，首筆須對應發布的基礎版本。候選清單使用帶後綴的版本和該基礎版本的更新內容。鏡像內的 `ARBITERN_VERSION` 由發布工作流注入最終構建階段，默認為 `dev`。控制服務只在設置 `ARBITERN_UPDATE_DIR` 後輪詢發布清單，正式版通道間隔 10 分鐘、候選版（rc）通道間隔 1 分鐘，可用 `ARBITERN_RELEASE_MANIFEST_URL` 指定清單來源。主機更新器獨立校驗發布清單和精確鏡像標籤，容器無 Docker socket。
 
 ### 候選測試頻道
 
@@ -73,6 +73,12 @@ curl -fsSL https://github.com/Arbitern-labs/Arbitern/releases/download/rc-channe
 ```
 
 安裝器將 `ARBITERN_RELEASE_CHANNEL` 寫入環境文件。預設 `stable` 使用 `releases/latest/download/latest.json`，並拒絕候選版本。候選主機以 `rc` 使用 `releases/download/rc-channel/latest-rc.json`，同一基礎版本按候選序號遞增，正式版排在候選版之後。可用 `ARBITERN_RELEASE_MANIFEST_URL` 覆寫頻道的預設清單。重跑安裝器時再次指定 `rc` 以留在測試頻道。
+
+### 開發鏡像與 Dokploy
+
+每次推送到 `dev` 由 `Dev image` 工作流構建 `ghcr.io/arbitern-labs/arbitern:dev` 與 `:sha-<提交>`（公開，匿名可拉）。Cargo 編譯緩存經 Actions 緩存在 dev 的各次構建間複用：只改前端約 1 分鐘，改外圍 crate 約 2 分鐘，改底層 crate 或依賴約 3–5 分鐘。候選版提交先推到 dev，`Release` 工作流直接給同一提交的 dev 鏡像加 `vX.Y.Z-rc.N` 與 `rc` 標籤，不再重新編譯；找不到時（如 main 上的正式版）才自行構建。
+
+在 Dokploy 部署 dev：應用的 Provider 選 Docker，鏡像填 `ghcr.io/arbitern-labs/arbitern:dev`（無需賬號）；環境變量 `ARBITERN_AUTH_MODE=standalone`、`ARBITERN_CONTROL_DATA_DIR=/data`，不設 `ARBITERN_UPDATE_DIR`（由 Dokploy 負責更新，控制檯內的自動更新不生效）；在 Mounts 掛持久卷到 `/data`；域名指向容器端口 `8787` 並開啓 HTTPS。首次啓動在日誌中取初始化碼綁定 TOTP。構建完成後自動重新部署：在倉庫 Actions Secrets 配置 `DOKPLOY_DEPLOY_WEBHOOK`（應用 Deployments 頁的 Webhook URL），或 `DOKPLOY_URL` + `DOKPLOY_API_KEY` + `DOKPLOY_APP_ID`（調用 `application.deploy`）；都未配置時跳過。
 
 ## 從源碼啓動
 
@@ -174,6 +180,8 @@ ports:
 ports:
   - "127.0.0.1:8888:8787"
 ```
+
+MCP：在「設定 → MCP」開啟後，AI 客戶端經 `/api/core/v1/mcp` 連接，使用訪問令牌鑑權。若在入口前使用 Cloudflare Zero Trust（Access）或其他身份網關，須為 `/api/core/v1/*` 設定放行（Bypass）規則，否則網關會攔下非瀏覽器客戶端。見 [Core v1 MCP](./core-api-v1.md#mcp)。
 
 界面語言：全新部署第一次打開控制檯時選擇中文或 English，選擇保存在數據卷的 `control/ui-preferences.json`，之後 Dokploy 自動更新、重建鏡像都會沿用；也可以在部署時設置 `ARBITERN_LANGUAGE=en` 跳過選擇。已有賬戶的舊部署升級後默認保持中文，可在「設置 → 導出與關於」切換。
 

@@ -141,6 +141,27 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 
 網絡超時、斷線或暫時性服務錯誤使結果不明時，在回執窗口內使用原鍵及原請求重試。收到 `stale_card_settings` 後重新讀取卡片，重新評估後以新鍵和新 ETag 提交。超過回執窗口後再次提交可能被視為新命令。
 
+## MCP
+
+`/api/core/v1/mcp` 以 MCP（Model Context Protocol）提供同一組 Core v1 能力，供 Claude Code、Codex、Cursor 等 AI 客戶端使用。傳輸為無狀態 Streamable HTTP，只回 JSON，支援 2026-07-28 及 2025-11-25 等舊版協議。入口預設關閉，在「設定 → MCP」開啟，設定保存在控制目錄的 `mcp-settings.json`，即時生效。關閉時回 `404 mcp_disabled`。
+
+每個請求需要 `Authorization: Bearer <token>`，使用控制台簽發的同一種訪問令牌。缺少或無效令牌回 `401` 並帶 `WWW-Authenticate: Bearer`。帶 `Origin` 的瀏覽器請求一律拒絕。MCP 不增加權限：每個工具在進程內轉發到對應的 Core v1 路由，沿用 scope、卡片授權、`Idempotency-Key`、`If-Match` 和錯誤碼。`tools/list` 只列出令牌具備 scope 的工具。Core v1 的錯誤以工具結果 `isError=true` 回傳，內容為 HTTP 狀態和原錯誤信封。MCP 只掛在公開入口，不在插件 loopback 入口提供。
+
+| 工具 | Scope | 對應路由 |
+| --- | --- | --- |
+| `search_catalog`、`list_catalog_groups` | `read:catalog` | `/catalog`、`/catalog/groups` |
+| `get_market_specs` | `read:catalog` | `/markets/specs` |
+| `get_market_snapshot`、`get_funding` | `read:markets` | `/markets/snapshot`、`/markets/funding` |
+| `get_candles`、`get_rate_history` | `read:markets` | `/markets/candles`、`/markets/rates` |
+| `list_granted_cards` | `read:cards` | 回傳令牌的 `cardIds` 與 `commandCardIds` |
+| `get_card` | `read:cards` | `/cards/{id}`，回應附 `etag` |
+| `card_command` | `cmd:cards` | `/cards/{id}/commands` |
+| `get_self_check`、`run_self_check` | `read:selfcheck`、`run:selfcheck` | `/self-check`、`/self-check/run` |
+
+`card_command` 必須傳入 `get_card` 讀到的 `expected_etag` 和 `idempotency_key`，不接受 `If-Match: *`，避免模型在未讀取卡片時直接平倉。逾時後以同一鍵重試同一命令；收到 `stale_card_settings` 後重新讀取卡片。事件流仍只經 WebSocket 提供。
+
+若控制台域名由 Cloudflare Zero Trust（Access）或其他身份網關保護，AI 客戶端無法完成瀏覽器登錄。須在網關為 `/api/core/v1/*`（至少 `/api/core/v1/mcp`）設定放行（Bypass）規則；該路徑始終校驗訪問令牌。
+
 ## HTTP 錯誤
 
 應用錯誤回傳 `{"error":{"code":"…","message":"…","details":{}}}`。以 HTTP 狀態和 `code` 判斷，`message` 供顯示。框架層拒絕（例如無法解析目錄查詢或 WebSocket 升級）可只回傳 HTTP 狀態和文字。

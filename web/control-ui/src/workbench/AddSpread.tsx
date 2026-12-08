@@ -11,6 +11,7 @@ import { VENUE_LABELS } from "../VenueLogo";
 import { accountRouteOptions, defaultEligibleRouteId, arbiternMarketId } from "../ArbiternPanels";
 import { isAbort, message } from "../hedgingModel";
 import { currentLanguage, t } from "../i18n";
+import { Sk, SkGroup, SkRows } from "../ui/Skeleton";
 
 type Slot = "A" | "B";
 export type Product = "spot" | "perp" | "delivery";
@@ -269,8 +270,8 @@ export function AddSpread({ watches, records, onClose, onCommitted, onOpenExisti
   };
 
   return (
-    <div className="scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={t("添加价差")}>
+    <div className="scrim a2-add-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal a2-add-drawer" role="dialog" aria-modal="true" aria-label={t("添加价差")}>
         <div className="mhead"><h3>{t("添加价差")}</h3><button type="button" className="btn ghost icon" aria-label={t("关闭")} onClick={onClose}>✕</button></div>
         <div className="mbody">
           <div className="slots">{slot("A")}<button type="button" className="btn icon swapb" aria-label={t("交换两腿")} title={t("交换两腿")} onClick={swap}>⇄</button>{slot("B")}</div>
@@ -298,7 +299,8 @@ export function AddSpread({ watches, records, onClose, onCommitted, onOpenExisti
                   <td>{m.quote_asset ?? "—"}</td>
                   <td>{wallet(m) ? <span className="up">{wallet(m)}</span> : <span className="warn">{t("未添加")}</span>}</td></tr>;
               })}</tbody></table>
-              : <div className="tempty">{searching ? t("正在搜索…") : t("没有找到「{0}」。可以输入完整原生品种，或在「设置 → 交易所 → 币名映射」里添加统一名。", [q[active]])}</div>}
+              : searching ? <SkRows rows={5} cols={[12, 8, 22, 8, 10, 10, 10, 8]} rowH={34} label={t("正在搜索")} />
+              : <div className="tempty">{t("没有找到「{0}」。可以输入完整原生品种，或在「设置 → 交易所 → 币名映射」里添加统一名。", [q[active]])}</div>}
           </div>
           <div className="decide">
             {A && B ? <>

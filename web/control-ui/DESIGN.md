@@ -1,18 +1,30 @@
 ---
 name: arbitern Control UI
-description: A compact, dark, tabbed trading console using Ant Design, AG Grid and existing financial charts.
+description: A compact, dark-only trading workbench (A2): graphite canvas, soft rounded panels, amber reserved for the live spread.
 colors:
-  ink: "#e8eaed"
-  surface: "#111214"
-  surface-raised: "#191b1f"
-  muted: "#9ca3af"
-  line: "#2c3038"
-  active: "#252932"
-  danger: "#f87171"
-  success: "#4ade80"
-  warning: "#fbbf24"
-  primary: "#3b82f6"
-  focus: "#60a5fa"
+  bg: "#0f0f11"
+  panel: "#18181b"
+  panel-2: "#212124"
+  raise: "#2a2a2e"
+  line: "rgba(255,255,255,.07)"
+  line-2: "rgba(255,255,255,.12)"
+  text: "#ededf0"
+  text-2: "#b4b4bc"
+  text-3: "#8e8e98"
+  accent: "#f0b35b"
+  accent-weak: "rgba(240,179,91,.12)"
+  on-accent: "#1c1305"
+  entry: "#7fb0ff"
+  exit: "#b59cfa"
+  exit-weak: "rgba(181,156,250,.14)"
+  up: "#46c98d"
+  up-weak: "rgba(70,201,141,.13)"
+  down: "#f0676b"
+  down-weak: "rgba(240,103,107,.13)"
+  warn: "#ff9152"
+  warn-weak: "rgba(255,145,82,.13)"
+  skeleton: "rgba(255,255,255,.07)"
+  qr-tile: "#ffffff"
 ---
 
 # Design System: arbitern Control UI
@@ -25,7 +37,7 @@ colors:
 - 利润页（`ProfitPage` + `profitModel` + `ProfitCurve`）：读取全部回合分页（去重，30 秒或手动刷新），只计已结算回合，净收益沿用 `profit-display` 口径（价差盈亏 + 手续费 + 资金费），按结算时间归入北京时间日期，计价币分开；缺账目 / 计价币 / 结算时间的回合不补零，单独标“缺数未计入”，进行中回合只计数。区间 7 天 / 30 天 / 本月 / 全部（默认全部），曲线从区间首日 0 起累计。左栏为区间净收益大字与累计曲线（lightweight-charts 基线面积图，0 以上涨色、以下跌色，叠加每日净收益柱；曲线按等距时间格重采样，5 分钟到 1 天取点数不超过 800 的一档，使横轴与真实时间成比例），光标在曲线上移动或悬停回合流水时大字回放到该时刻；其下为回合流水（结算时间、价差、两腿、持有时长、价差盈亏 / 手续费 / 资金费 / 净收益，点价差名打开详情，已删除价差不可点）。右栏为收益构成瀑布、统计（胜率、单回合均值、最佳单日、最大回撤、最好 / 最差回合）、最近 16 周每日收益日历（点一天筛选流水）与价差贡献榜（点一行只看该价差，全页联动）。只读显示，不是账本，也不参与下单。
 - 卡片操作按原型：右键或标题“⋯”打开菜单（编辑规则 / 设置规则、暂停 / 启用规则、复制品种代码、平掉全部仓位、从自选移除）；平仓与移除走居中二次确认弹窗，不用浏览器 confirm。方向键切换相邻卡片，数字 1–6 切换底部标签；“需处理”让对应卡片闪一下。行情过期（一腿超过 2 秒没有新盘口）只把价差数值置灰，不显示文字状态。卡片大字价差下单独一行显示入 / 出设置值。详情标题为“交易所:原生品种 ⧉”与比值 / 状态 / 单回合 / 异币 / 同所 / 计价不同标记，其下为提示行（执行异常、两腿数量不一致可补齐 / 减掉、平仓等待确认、缺少钱包可去添加）。
 - 价差图使用 TradingView lightweight-charts：回看范围与周期始终各有一个选中，默认 1d · 5m；本地点与估算点在同一条线上，估算段画虚线。历史在来源 / 周期 / 回看范围变化时加载一次，实时中位价只更新当前周期的点或追加新周期，不整图重建；缩放、平移、十字光标由库提供；主题切换只改颜色。入场 / 出场线为价格线，靠近时暂停平移缩放并可拖动（结果为草稿）；区间底色与纵轴包含阈值线由自定义 primitive 完成。图上 TradingView logo 关闭，按 Apache-2.0 NOTICE 在设置 → 系统设置底部保留署名与链接。
-- 视觉：沿用原型 `docs/ui-redesign` 的设计变量（`.wb` 作用域），深 / 浅两套主题；文字不分主次，统一主文字色，层次只靠字号、字重与留白；数字使用等宽字体。
+- 视觉（A2，2026-12 起为准）：令牌见本文件开头 `colors`，定义在 `workbench.css` 的 `.wb` 与 `proto.css` 的 `.wbp[data-theme=dark]`；只做深色，不提供浅色主题或切换。炭黑底、圆角 14px 面板、无硬网格线；琥珀色 `accent` 只表示当前价差（图表主线、当前值、图例），按钮与选中态用中性色；绿 / 红只表示多空与正负。功能文字不小于 11px，正文对比度不低于 4.5:1（Impeccable 审查后定为底线）。加载一律用预留空间的骨架图，不出现“正在读取”类文字；启动骨架与工作台骨架同一几何（`src/ui/shellSkeletonHtml.ts`）。访问门（初始化、绑定、登录、语言）用 `src/auth` 的外壳，同一套令牌。
 - 卡片墙：不分类、位置固定，顺序由拖动或“整理一次”（按距触发 / 本回合 / 名义价值）决定并存于本浏览器，行情变化不自动重排；顶部汇总条为组数、运行、有持仓、需处理、名义合计、本回合合计、最接近触发；标准 / 紧凑两种密度。卡片包括有规则的策略和只看行情的价差（后端监控组合，虚线边框、“只看行情”标记、没有开关与仓位）；两腿与某条策略相同的监控组合只显示策略卡片。
 - 卡片：上半部为中位价差（开 / 平可成交价差的平均，只用于显示）、一句话状态与入 / 出线；中部为 A / B 两腿对照（持仓、名义、各腿资金费率与结算周期，现货显示不适用）；下部为本回合、成交价差、强平距离、规模上限；底部一键开仓 / 清仓。缺失、过期与不适用一律显示 `--`，不补零。
 - 一键开仓：只通过更新接口临时改写入场 / 出场阈值（下调 10 个百分点，边界写 −9.9999% / −10%）并清空梯度与开始时间，由常规行情触发流程分批开到规模上限；不新增下单路径。进入前的设置存于本浏览器，可“恢复原设置”。比值策略暂不支持。一键清仓调用已有人工全平命令。界面只显示状态，不展示改写后的阈值。确认面板从卡片底部上滑覆盖，确认键与触发键分处两侧，弹出 0.4 秒内点击无效，5 秒自动取消，Esc 取消。
@@ -37,7 +49,7 @@ colors:
 
 ## Direction
 
-A compact trading workspace, with a dark neutral canvas, thin borders, blue primary actions and explicit state labels. The supplied reference informs navigation and density, not new order behaviour.
+A compact trading workspace on a dark graphite canvas with soft rounded panels, neutral primary actions (amber is reserved for the live spread) and explicit state labels. The supplied reference informs navigation and density, not new order behaviour.
 
 Use the existing Ant Design compact theme, AG Grid tables, shadcn Chart/Recharts price/spread plots and ECharts fact-count chart. Only the chart container and tooltip use shadcn composition, styled with existing console tokens; do not replace the base controls with a second component system.
 
@@ -88,9 +100,9 @@ Place each ordinary ladder directly under its opening or closing spread heading,
 
 ## Type, colour and feedback
 
-Use the system sans-serif family, compact 11–14px text and tabular numerals. Identity and labels must remain readable on dark surfaces; long identifiers may truncate only where a full accessible label or detail is available.
+Use Geist with CJK fallbacks, compact 11–14px text (never below 11px for functional text) and tabular numerals. Identity and labels must remain readable on dark surfaces; long identifiers may truncate only where a full accessible label or detail is available.
 
-Blue identifies navigation, focus and primary actions. Green/red identify explicit status or long/short roles, never an invented prediction of profit. Keep text labels alongside colours. A/B chart lines remain blue/orange; the spread is a teal straight-segment line, not candles. The three panes share a time axis, linked hover and a bottom range brush. Each period uses its final price/spread sample; missing samples stay blank, with no zero-fill or interpolation across missing periods. Full names and latest values remain in the header legend; hover shows timestamp and value. Charts and grids use matching dark backgrounds and readable axes.
+(Legacy console section; the A2 workbench rules above take precedence.) Neutral light fills mark primary actions; amber marks only the live spread. Green/red identify explicit status or long/short roles, never an invented prediction of profit. Keep text labels alongside colours. A/B chart lines remain blue/orange; the spread is a teal straight-segment line, not candles. The three panes share a time axis, linked hover and a bottom range brush. Each period uses its final price/spread sample; missing samples stay blank, with no zero-fill or interpolation across missing periods. Full names and latest values remain in the header legend; hover shows timestamp and value. Charts and grids use matching dark backgrounds and readable axes.
 
 Loading, missing data, stale quotes, disconnected APIs and per-account failures remain distinct. Do not substitute sample values or show a failed read as a zero balance. Preserve buy-fill notification deduplication, optional browser permissions and the existing diagnostic access boundaries.
 

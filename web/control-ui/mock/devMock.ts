@@ -213,6 +213,13 @@ function send(res: ServerResponse, status: number, body?: unknown) {
   res.setHeader("Content-Type", "application/json");
   res.end(body === undefined ? "" : JSON.stringify(body));
 }
+let mcpEnabled = false;
+const MCP_TOOLS = [
+  ["search_catalog", "read:catalog", true], ["list_catalog_groups", "read:catalog", true], ["get_market_specs", "read:catalog", true],
+  ["get_market_snapshot", "read:markets", true], ["get_funding", "read:markets", true], ["get_candles", "read:markets", true],
+  ["get_rate_history", "read:markets", true], ["list_granted_cards", "read:cards", true], ["get_card", "read:cards", true],
+  ["card_command", "cmd:cards", false], ["get_self_check", "read:selfcheck", true], ["run_self_check", "run:selfcheck", false],
+].map(([name, scope, readOnly]) => ({ name, scope, readOnly }));
 function readBody(req: IncomingMessage): Promise<Json> {
   return new Promise((resolve) => {
     let data = "";
@@ -220,12 +227,31 @@ function readBody(req: IncomingMessage): Promise<Json> {
     req.on("end", () => { try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); } });
   });
 }
+let enrolled = false, authed = false;
 async function handle(req: IncomingMessage, res: ServerResponse) {
   step();
   const url = new URL(req.url ?? "/", "http://mock");
   const path = url.pathname.replace(BASE, "");
   const method = req.method ?? "GET";
   const hedging = path.match(/^\/hedgings\/([^/]+)(\/[a-z-]+)?$/);
+  // ARBITERN_MOCK_AUTH=setup 走独立模式首次绑定（初始化码 ABCD-EFGH，验证码 123456）；=login 只走登录。
+  const mockAuth = process.env.ARBITERN_MOCK_AUTH;
+  if (mockAuth) {
+    if (path === "/mock/reset-auth") { enrolled = false; authed = false; return send(res, 204); }
+    if (path === "/setup/status") return send(res, 200, { standalone: true, auth_required: !authed, totp_enabled: mockAuth === "login" || enrolled });
+    if (path === "/auth/session") return authed ? send(res, 200, { totp_enabled: true }) : send(res, 401, { error: { code: "totp_required", message: "需要验证" } });
+    if (path === "/setup" && method === "POST") {
+      const body = await readBody(req);
+      if (String(body.setup_code ?? "").toUpperCase().replace(/[-\s]/g, "") !== "ABCDEFGH") return send(res, 400, { error: { code: "invalid_setup_code", message: "初始化码无效" } });
+      return send(res, 200, { secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXQ", otpauth_uri: "otpauth://totp/Arbitern:console?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXQ&issuer=Arbitern" });
+    }
+    if ((path === "/setup/confirm" || path === "/auth/login") && method === "POST") {
+      const body = await readBody(req);
+      if (String(body.code ?? body.totp_code) !== "123456") return send(res, 400, { error: { code: "invalid_totp_code", message: "验证码无效" } });
+      if (path === "/setup/confirm") enrolled = true; else authed = true;
+      return send(res, 200, { totp_enabled: true });
+    }
+  }
   if (path === "/setup/status") return send(res, 200, { totp_enabled: false, auth_required: false });
   if (path === "/auth/session") return send(res, 200, { totp_enabled: false });
   if (path === "/bootstrap") return send(res, 200, bootstrap());
@@ -272,6 +298,34 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const body = await readBody(req), venue = String(body.venue ?? "");
     return send(res, 200, { items: [{ name: "统一账户", markets: ["spot", "futures"], equity: EQUITY[venue] ?? null }] });
   }
+  if (path === "/host-metrics/history") {
+    // 模拟历史：每分钟一点（7 天每 10 分钟），中间留一段停机缺口；CPU 白天高、夜里低，内存缓慢上涨，磁盘逐渐变满。
+    const range = new URL(req.url ?? "", "http://x").searchParams.get("range") ?? "24h";
+    const span = { "1h": 3_600_000, "24h": 86_400_000, "7d": 7 * 86_400_000 }[range] ?? 86_400_000;
+    const step = range === "7d" ? 600_000 : 60_000, gb = 1024 ** 3, now = Date.now();
+    const points = [];
+    for (let at = Math.floor((now - span) / step) * step + step; at <= now; at += step) {
+      const k = (at - (now - span)) / span;
+      if (k > 0.42 && k < 0.47) continue;
+      const h = at / 3_600_000;
+      points.push({
+        at_ms: at,
+        cpu_percent: Math.round(Math.max(2, 22 + 14 * Math.sin(h / 3.8) + 9 * Math.sin(at / 410_000) + (Math.sin(at / 97_000) > 0.97 ? 50 : 0)) * 10) / 10,
+        memory: { used_bytes: Math.round((5.6 + 1.2 * k + 0.25 * Math.sin(at / 900_000)) * gb), total_bytes: 16 * gb },
+        disk: { used_bytes: Math.round((66 + 5.4 * k) * gb), total_bytes: 200 * gb },
+      });
+    }
+    return send(res, 200, { range, step_ms: step, points });
+  }
+  if (path === "/host-metrics") {
+    // 模拟一台 4 核 16 GB、200 GB 磁盘的机器：CPU 在 8–40% 之间缓慢起伏，内存与磁盘基本不变。
+    const s = Date.now() / 1000, gb = 1024 ** 3;
+    return send(res, 200, {
+      cpu_percent: Math.round((24 + 16 * Math.sin(s / 9)) * 10) / 10,
+      memory: { used_bytes: Math.round((6.2 + 0.3 * Math.sin(s / 30)) * gb), total_bytes: 16 * gb },
+      disk: { used_bytes: Math.round(71.4 * gb), total_bytes: 200 * gb },
+    });
+  }
   if (path === "/account-routes" || path === "/market-routes" || path === "/coin-name-mappings" || path === "/log-levels") return send(res, 200, []);
   if (path === "/logs" || path === "/episodes") return send(res, 200, { items: [], cursor: null });
   if (path === "/catalog") {
@@ -297,6 +351,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     })));
   }
   if (path === "/card/settings") return send(res, 200, { settings: { max_hold: "0", mmr_forbid_open: "0", mmr_force_reduce: "0", liq_forbid_open: "0", liq_force_reduce: "0", adl_liq_clean: false }, configured: false, held_cost: "0" });
+  if (path === "/mcp") {
+    if (method === "PUT") mcpEnabled = Boolean(((await readBody(req)) as { enabled?: boolean }).enabled);
+    return send(res, 200, { enabled: mcpEnabled, path: "/api/core/v1/mcp", tools: MCP_TOOLS });
+  }
   if (path === "/trading-reset") return send(res, 200, { phase: "idle", message: "", results: [] });
   if (path === "/markets/minimum-pair-order-amount" || path === "/markets/minimum-order-amount") return send(res, 200, "5");
   if (path === "/markets/leverage-limits") return send(res, 200, { min: "1", max: "50", step: "1" });

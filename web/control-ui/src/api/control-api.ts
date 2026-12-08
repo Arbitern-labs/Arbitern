@@ -63,6 +63,7 @@ import type {
   PluginRegistryEntry,
   SelfCheckResponse,
   SelfCheckSettings,
+  McpSettings,
 } from "./contracts";
 import { t, type Language } from "../i18n";
 
@@ -283,6 +284,44 @@ export async function getEgressIp(signal?: AbortSignal): Promise<string | null> 
   if (!response.ok) throw await responseError(response);
   egressIpCache = ((await response.json()) as { ip: string | null }).ip;
   return egressIpCache;
+}
+
+/** 部署机器的资源占用：CPU 0–100、内存与数据目录磁盘的已用 / 总字节；读不到的项为 null。 */
+export interface HostMetrics {
+  cpu_percent: number | null;
+  memory: { used_bytes: number; total_bytes: number } | null;
+  disk: { used_bytes: number; total_bytes: number } | null;
+}
+
+export async function getHostMetrics(signal?: AbortSignal): Promise<HostMetrics> {
+  const response = await apiFetch(`${API_BASE}/host-metrics`, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) throw await responseError(response);
+  return (await response.json()) as HostMetrics;
+}
+
+export type HostHistoryRange = "1h" | "24h" | "7d";
+
+/** 部署机器资源的一个历史采样点（后端每分钟一条、保留 7 天；7 天范围按 10 分钟降采样）。 */
+export interface HostSample extends HostMetrics {
+  at_ms: number;
+}
+
+export interface HostHistory {
+  range: HostHistoryRange;
+  step_ms: number;
+  points: HostSample[];
+}
+
+export async function getHostMetricsHistory(range: HostHistoryRange, signal?: AbortSignal): Promise<HostHistory> {
+  const response = await apiFetch(`${API_BASE}/host-metrics/history?range=${range}`, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) throw await responseError(response);
+  return (await response.json()) as HostHistory;
 }
 
 export async function listAccountRoutes(signal?: AbortSignal): Promise<AccountRouteView[]> {
@@ -970,6 +1009,15 @@ export async function saveSelfCheckSettings(settings: SelfCheckSettings): Promis
 /** Starts a read-only self-check. The console endpoint acknowledges with HTTP 202 and no body. */
 export async function runSelfCheck(): Promise<void> {
   return writeVoid(`${API_BASE}/self-check/run`, "POST", {});
+}
+
+/** MCP 开关、入口路径与工具清单；入口复用 Core v1 访问令牌。 */
+export function getMcpSettings(signal?: AbortSignal): Promise<McpSettings> {
+  return getJson(`${API_BASE}/mcp`, signal, { cache: "no-store" });
+}
+
+export function saveMcpEnabled(enabled: boolean): Promise<McpSettings> {
+  return writeJson(`${API_BASE}/mcp`, "PUT", { enabled });
 }
 
 /** Read the release manifest and host-updater progress for the standalone installer. */

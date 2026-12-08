@@ -615,7 +615,12 @@ fn build_state(
         hedging_runtime,
         exchange_events,
         spread_history: ports,
+        host_metrics: Arc::new(crate::host_metrics_api::HostMetrics::new(
+            Arc::new(crate::host_metrics_api::MemoryHostMetrics::default()),
+            directory.to_path_buf(),
+        )),
         ui_preferences: Arc::new(UiPreferences::load(directory, false).unwrap()),
+        mcp_settings: Arc::new(crate::core_mcp::McpSettings::load(directory).unwrap()),
     };
     (state, accounts)
 }

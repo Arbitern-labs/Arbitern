@@ -291,8 +291,6 @@ async function run() {
     assert(quoteCalls.length >= 1);
     assert(state.minuteRequests.some((request) => request.interval === "5m"));
 
-    await page.getByRole("button", { name: "切换深浅主题" }).click();
-    await panel.locator('html[data-theme="light"]').waitFor({ state: "attached" });
     await panel.locator('#ivSw button[data-iv="15"]').click();
     state.xsecStale = true;
     await panel.locator('button[data-act="open"]').waitFor();

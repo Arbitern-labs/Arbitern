@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { saveUiLanguage } from "../api/control-api";
 import { LANGUAGES, type Language } from ".";
+import { AuthShell, PrimaryButton } from "../auth/AuthShell";
 
 export function LanguagePicker({ onPick }: { onPick: (language: Language) => void }) {
   const [busy, setBusy] = useState(false);
@@ -20,28 +21,13 @@ export function LanguagePicker({ onPick }: { onPick: (language: Language) => voi
       });
   };
   return (
-    <main className="auth-gate">
-      <div className="auth-gate__panel">
-        <header className="auth-gate__brand">
-          <span className="logo-mark" aria-hidden="true" />
-          <span>
-            <strong className="brand-wordmark">Arbitern</strong>
-            <small>选择界面语言 · Choose language</small>
-          </span>
-        </header>
-        {error ? <div className="auth-gate__error" role="alert">{error}</div> : null}
-        <div className="auth-gate__content">
-          <p>首次部署请选择控制台语言，之后更新会一直沿用；可在「设置 → 导出与关于」中修改。</p>
-          <p>Choose the console language for this deployment. Updates keep using it; you can change it later in Settings → Export and about.</p>
-          <div className="auth-gate__actions">
-            {LANGUAGES.map(({ value, label }) => (
-              <button key={value} className="submit-button auth-gate__submit" type="button" disabled={busy} onClick={() => pick(value)}>
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+    <AuthShell title="选择界面语言 · Choose language" error={error}
+      lead={<>首次部署请选择控制台语言，之后更新会一直沿用；可在「设置 → 导出与关于」中修改。<br />Choose the console language for this deployment. Updates keep using it; you can change it later in Settings → Export and about.</>}>
+      <div className="ag-actions">
+        {LANGUAGES.map(({ value, label }) => (
+          <PrimaryButton key={value} disabled={busy} onClick={() => pick(value)}>{label}</PrimaryButton>
+        ))}
       </div>
-    </main>
+    </AuthShell>
   );
 }

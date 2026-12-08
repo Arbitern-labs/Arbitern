@@ -208,9 +208,6 @@ async function run() {
     assert.deepEqual(JSON.parse(await connectAppearance.innerText()), { theme: "dark", lang: "zh-Hans" });
     await messageAppearance.filter({ hasText: '"theme":"dark"' }).waitFor();
     assert.deepEqual(JSON.parse(await messageAppearance.innerText()), { theme: "dark", lang: "zh-Hans" });
-    await page.getByRole("button", { name: "切换深浅主题" }).click();
-    await messageAppearance.filter({ hasText: '"theme":"light"' }).waitFor();
-    assert.deepEqual(JSON.parse(await messageAppearance.innerText()), { theme: "light", lang: "zh-Hans" });
     assert.equal((await invoke("Send unknown operation", "operation_not_allowed")).ok, false);
     const testWatchStatus = await invoke("Read watch status", '"watched":true');
     assert.equal(testWatchStatus.ok, true);
@@ -314,15 +311,15 @@ async function run() {
 
     await page.getByRole("tab", { name: "Offline panel" }).click();
     await page.getByText("插件暂不可用").waitFor();
-    await page.getByRole("tab", { name: /^自选/ }).click();
+    await page.getByRole("tab", { name: /^套利工作台/ }).click();
     available = false;
     const registry = page.waitForResponse(`${workbench.origin}/api/v1/plugin-registry`);
     await page.reload();
     const offer = page.getByRole("button", { name: "稍后设置" });
-    await offer.or(page.getByRole("tab", { name: /^自选/ })).first().waitFor();
+    await offer.or(page.getByRole("tab", { name: /^套利工作台/ })).first().waitFor();
     if (await offer.isVisible()) await offer.click();
     await registry;
-    await page.getByRole("tab", { name: /^自选/ }).waitFor();
+    await page.getByRole("tab", { name: /^套利工作台/ }).waitFor();
     assert.equal(await tab.count(), 0);
     assert.equal(await page.getByRole("tab", { name: "Offline panel" }).count(), 0);
     assert.deepEqual(errors, [], JSON.stringify(documentRequests));

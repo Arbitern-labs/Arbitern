@@ -29,6 +29,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "./i18n";
+import { SkRows } from "./ui/Skeleton";
 
 export type FormulaResourceKind = "strategy" | "metric" | "threshold";
 type Resource = StrategyDefinition | MetricDefinition | ThresholdDefinition;
@@ -145,7 +146,7 @@ export function FormulaResourcePanel({ kind }: { kind: FormulaResourceKind }) {
           <Plus size={15} />{t("新增")}
         </Button>
       </div>
-      {loading ? <p className="inline-state">{t("正在读取资源…")}</p> : null}
+      {loading ? <SkRows rows={4} cols={[30, 40, 14]} label={t("正在读取资源")} /> : null}
       {error ? <div className="form-error" role="alert">{error}</div> : null}
       {!loading && items.length === 0 ? <p className="inline-state">{t("暂无资源")}</p> : null}
       <ul className="resource-list formula-resource-list">
