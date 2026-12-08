@@ -64,6 +64,9 @@ jobs:
             ${{ steps.meta.outputs.name }}:sha-${{ github.sha }}
           build-args: |
             ARBITERN_VERSION=${{ steps.meta.outputs.version }}
+          # 前端 source map 上传到 Sentry（Dockerfile 里以 BuildKit secret 读取，不进镜像层）。
+          secrets: |
+            sentry_auth_token=${{ secrets.SENTRY_AUTH_TOKEN }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}

@@ -141,6 +141,7 @@ null
 | `ARBITERN_CONTROL_HOST` | `127.0.0.1` | 控制 API 監聽地址；非 loopback 地址只有在 `ARBITERN_AUTH_REQUIRED=true` 時允許 |
 | `ARBITERN_AUTH_REQUIRED` | `false`（源碼運行）/ `true`（Docker） | 是否允許應用內可選 TOTP 並允許非 loopback 監聽；未綁定 TOTP 時僅依賴上游 Cloudflare Access，綁定後才啓用 Session/CSRF Gate |
 | `ARBITERN_AUTH_MASTER_KEY` | 自動生成並保存到控制目錄 | 可選的 32 字節 Base64 主密鑰，用於加密 TOTP secret；生產環境建議由部署平臺注入 |
+| `ARBITERN_ERROR_REPORTING` | 開啓 | 錯誤上報到 Sentry（後端 panic/ERROR 日誌、請求追蹤，前端未捕獲錯誤、追蹤與遮蓋全部文字的 Session Replay）。設爲 `off`（也接受 `false`/`0`/`no`/`disabled`）關閉前後端上報；不收集 IP、Cookie、請求頭和請求體 |
 | `ARBITERN_LANGUAGE` | 未設置 | 可選的控制檯界面語言預設：`zh-CN` 或 `en`（也接受 `zh`/`english` 等別名）。只在數據目錄還沒有 `ui-preferences.json` 時生效；未設置時全新部署首次打開控制檯會要求選擇語言，已有賬戶的舊部署升級後默認中文 |
 | `ARBITERN_CONTROL_UI_DIR` | `web/control-ui/dist` | 覆蓋同源靜態 PWA 目錄 |
 | `ARBITERN_CONTROL_DATA_DIR` | `$XDG_DATA_HOME/arbitern` 或 `$HOME/.local/share/arbitern` | 數據基目錄；程序會追加 `control`，不要把 `control` 本身作爲變量值 |

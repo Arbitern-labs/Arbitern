@@ -80,6 +80,8 @@ jobs:
             ${{ steps.image.outputs.name }}:${{ steps.version.outputs.image_alias }}
           build-args: |
             ARBITERN_VERSION=${{ steps.version.outputs.version }}
+          secrets: |
+            sentry_auth_token=${{ secrets.SENTRY_AUTH_TOKEN }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}

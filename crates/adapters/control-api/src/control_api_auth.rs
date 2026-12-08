@@ -148,6 +148,7 @@ fn is_public_auth_path(path: &str) -> bool {
             | "/api/v1/setup/confirm"
             | "/api/v1/auth/login"
             | "/api/v1/health"
+            | "/api/v1/error-reporting"
             | "/healthz"
     )
 }

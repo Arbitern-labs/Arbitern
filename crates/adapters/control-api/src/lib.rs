@@ -72,6 +72,7 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::future::join_all;
 use rust_decimal::Decimal;
+use sentry::integrations::tower::{NewSentryLayer, SentryHttpLayer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -263,6 +264,28 @@ use errors_api::{
 };
 
 const CONTROL_PORT: u16 = 8_787;
+/// 错误上报开关：默认开启；设为 off/false/0/no/disabled 时前后端都不向 Sentry 上报。
+pub const ERROR_REPORTING_ENV: &str = "ARBITERN_ERROR_REPORTING";
+
+/// 读取 [`ERROR_REPORTING_ENV`]：未设置或其他值都视为开启。
+#[must_use]
+pub fn error_reporting_enabled() -> bool {
+    error_reporting_enabled_from(std::env::var(ERROR_REPORTING_ENV).ok().as_deref())
+}
+
+fn error_reporting_enabled_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "off" | "false" | "0" | "no" | "disabled"
+        )
+    })
+}
+
+/// 浏览器在初始化 Sentry 前读取该开关；登录前也公开，确保登录页错误同样遵循设置。
+async fn error_reporting_status() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "enabled": error_reporting_enabled() }))
+}
 const CONTROL_HOST_ENV: &str = "ARBITERN_CONTROL_HOST";
 const AUTH_REQUIRED_ENV: &str = "ARBITERN_AUTH_REQUIRED";
 const CONTROL_UI_DIR_ENV: &str = "ARBITERN_CONTROL_UI_DIR";
@@ -907,7 +930,8 @@ fn build_router(
             "/api/v1/self-check/settings",
             axum::routing::put(control_api_self_check::settings),
         )
-        .route("/api/v1/health", get(health));
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/error-reporting", get(error_reporting_status));
     let core = build_core_router(&state, streams);
     // MCP 只挂在公开 Core v1 入口；工具转发到同一组 Core v1 路由，不进入插件 loopback。
     let core = core.clone().merge(core_mcp::router(
@@ -937,6 +961,9 @@ fn build_router(
     with_console_pages(api, &index)
         .fallback_service(ServeDir::new(ui_directory).not_found_service(ServeFile::new(index)))
         .nest(CORE_API_PREFIX, core)
+        // Sentry：每个请求一个事务；直接加在 Router 上时须先加 HTTP 层、后加 Hub 层（外层）。
+        .layer(SentryHttpLayer::new().enable_transaction())
+        .layer(NewSentryLayer::<Request<Body>>::new_from_top())
 }
 
 /// 控制台页面地址（工作台、利润、设置、插件页、调试页）返回 `index.html` 且状态为 200。

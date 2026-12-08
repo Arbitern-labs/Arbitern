@@ -1,7 +1,7 @@
 {
   "name": "arbitern-control-ui",
   "private": true,
-  "version": "1.4.0-rc.13",
+  "version": "1.4.0-dev.34",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",
+    "@sentry/react": "^11.24.0",
     "@tailwindcss/vite": "^4.3.3",
     "ag-grid-community": "^36.1.0",
     "ag-grid-react": "^36.1.0",
@@ -27,6 +28,7 @@
     "tailwindcss": "^4.3.3"
   },
   "devDependencies": {
+    "@sentry/vite-plugin": "^11.24.0",
     "@types/node": "^26.4.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
