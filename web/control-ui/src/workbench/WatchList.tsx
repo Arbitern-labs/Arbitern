@@ -101,13 +101,15 @@ const Row = memo(function Row({ item, selected, onSelect, onMenu }: {
       aria-label={t("{0} {1} 对 {2}", [view.name, a.short, b.short])}
       onClick={() => onSelect(item.id)} onContextMenu={(e) => { e.preventDefault(); onMenu(item.id, e.clientX, e.clientY); }}>
       <span className="wav"><PairIcon a={a.base} b={b.base} /><span className={`dot ${st === "reduce" ? "run" : st}`} title={STATUS_TIP[st]} /></span>
-      <div style={{ minWidth: 0 }}>
-        <div className="wname"><span>{view.name}</span>{view.ratio ? <span className="tagm">{t("比值")}</span> : null}{stText}</div>
-        <div className="wlegs"><MarketBadge market={a.market} />{productShort(a.market, true)}<span className="x">⇄</span><MarketBadge market={b.market} />{productShort(b.market, true)}{view.hasPosition ? <span className="wpos">{t("持仓")}</span> : null}</div>
-      </div>
-      <div className="wr num">
-        <div className={`wv ${view.entryHit ? "hit" : view.exitHit ? "hitx" : ""} ${view.stale ? "mute" : ""}`}>{mid}</div>
-        <div className="v2" title={record ? t("入场线 / 出场线") : t("没有规则")}>{lines}</div>
+      <div className="wr">
+        <div className="wl">
+          <div className="wname" title={view.name}><span>{view.name}</span>{view.ratio ? <span className="tagm">{t("比值")}</span> : null}{stText}{view.hasPosition ? <span className="wpos">{t("持仓")}</span> : null}</div>
+          <div className={`num wv ${view.entryHit ? "hit" : view.exitHit ? "hitx" : ""} ${view.stale ? "mute" : ""}`}>{mid}</div>
+        </div>
+        <div className="wl">
+          <div className="wlegs"><MarketBadge market={a.market} /><span className="wp">{productShort(a.market, true)}</span><span className="x">⇄</span><MarketBadge market={b.market} /><span className="wp">{productShort(b.market, true)}</span></div>
+          <div className="num v2" title={record ? t("入场线 / 出场线") : t("没有规则")}>{lines}</div>
+        </div>
       </div>
       <button type="button" className="wmore" aria-label={t("更多操作")} title={t("更多操作")}
         onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); onMenu(item.id, r.left, r.bottom + 2); }}>⋯</button>

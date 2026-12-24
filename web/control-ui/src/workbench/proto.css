@@ -96,11 +96,10 @@
 :where(.wbp) .wname{display:flex;align-items:center;gap:6px;font-weight:500;white-space:nowrap;overflow:hidden}
 :where(.wbp) .wlegs{font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 :where(.wbp) .wlegs .x{opacity:.7;margin:0 2px}
-:where(.wbp) .wr{text-align:right;font-size:12px;line-height:1.38}
 :where(.wbp) .wr .v2{color:var(--text-3);font-size:11px}
 :where(.wbp) .wr .hit{color:var(--accent)}
 :where(.wbp) .wr .hitx{color:var(--exit)}
-:where(.wbp) .wrow.st-stale .wr,:where(.wbp) .wrow.st-stale .wr .hit{color:var(--text-3)}
+:where(.wbp) .wrow.st-stale .wr .hit{color:var(--text-3)}
 :where(.wbp) .wmore{opacity:0;border:0;background:none;color:var(--text-2);cursor:pointer;padding:0;width:18px;height:20px;border-radius:3px;line-height:1}
 :where(.wbp) .wrow:hover .wmore,:where(.wbp) .wrow.sel .wmore{opacity:1}
 :where(.wbp) .wmore:hover{background:var(--line)}
@@ -923,16 +922,21 @@
 :where(.wbp) .chips{border-bottom:0;padding:0 10px 8px;gap:4px}
 :where(.wbp) .whead{border-bottom:0;padding:4px 16px 6px 16px}
 :where(.wbp) .wbody{padding:0 6px 8px}
-:where(.wbp) .wrow{grid-template-columns:30px minmax(0,1fr) auto;gap:8px;padding:8px 10px 8px 10px;border-bottom:0;border-radius:12px;margin-bottom:2px}
+:where(.wbp) .wrow{grid-template-columns:30px minmax(0,1fr);gap:8px;padding:8px 10px 8px 10px;border-bottom:0;border-radius:12px;margin-bottom:2px}
 :where(.wbp) .wrow:hover{background:var(--panel-2)}
 :where(.wbp) .wrow.sel{background:var(--panel-2);box-shadow:inset 0 0 0 1px var(--line-2)}
 :where(.wbp) .wrow.sel::before{left:-6px;top:12px;bottom:12px;width:3px;border-radius:2px;background:var(--text)}
 :where(.wbp) .wr .hit{color:var(--entry)}:where(.wbp) .wr .hitx{color:var(--exit)}
-:where(.wbp) .wname .tagm,:where(.wbp) .wname .wst{min-width:0;overflow:hidden;text-overflow:ellipsis}
-:where(.wbp) .wrow .wmore{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:22px;height:24px;border-radius:7px;opacity:0}
+/* 每行文字與數值各自分配寬度：空間不夠時先省略狀態，再縮名稱，「持倉」始終保留；⋯ 只佔第一行，出現時中位價差讓到預留的空位裏 */
+:where(.wbp) .wr{min-width:0}
+:where(.wbp) .wl{display:flex;align-items:center;gap:8px;line-height:1.35}
+:where(.wbp) .wl>:first-child{flex:1;min-width:0}:where(.wbp) .wl>.num{flex:none;white-space:nowrap}
+:where(.wbp) .wname>*,:where(.wbp) .wlegs>.wp{min-width:0;overflow:hidden;text-overflow:ellipsis}
+:where(.wbp) .wname>.wst{flex-shrink:100000}
+:where(.wbp) .wrow .wmore{position:absolute;right:6px;top:7px;width:22px;height:20px;border-radius:7px;opacity:0}
 :where(.wbp) .wrow:hover .wmore,:where(.wbp) .wrow:focus-within .wmore{opacity:1}
-:where(.wbp) .wr{transition:transform var(--dur-fast) var(--ease-out)}
-:where(.wbp) .wrow:hover .wr,:where(.wbp) .wrow:focus-within .wr{transform:translateX(-24px)}
+:where(.wbp) .wr .wv{margin-left:20px;transition:transform var(--dur-fast) var(--ease-out)}
+:where(.wbp) .wrow:is(:hover,:focus-within,.sel) .wv{transform:translateX(-24px)}
 :where(.wbp) .wav{position:relative;display:inline-flex}
 :where(.wbp) .wav .dot{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border:2px solid var(--panel);box-sizing:content-box;background:var(--panel)}
 :where(.wbp) .wav .dot.run{background:var(--up)}:where(.wbp) .wav .dot.error{background:var(--down);box-shadow:none}:where(.wbp) .wav .dot.stale{background:var(--warn)}
@@ -940,8 +944,7 @@
 :where(.wbp) .wname{font-weight:600;font-size:13.5px;gap:6px}
 :where(.wbp) .wlegs{display:flex;align-items:center;gap:1px;margin-top:3px;font-size:11.5px}
 :where(.wbp) .wlegs .x{margin:0 5px}
-:where(.wbp) .wpos{margin-left:6px;color:var(--text-2);font-size:11px}
-:where(.wbp) .wr{line-height:1.35}
+:where(.wbp) .wname>.wpos{min-width:2.2em;font-weight:400;font-size:11px}
 :where(.wbp) .wr .wv{font-size:13.5px;font-weight:500;padding:0 4px;border-radius:6px;margin-right:-4px}
 :where(.wbp) .wr .v2{font-size:11px;margin-top:2px}
 :where(.wbp) .tagm{border-radius:999px;border-color:transparent;background:var(--exit-weak);padding:0 6px}
@@ -1251,9 +1254,9 @@
 }
 :where(.wbp) .terminal{animation:none}
 @media (max-width:860px){
-  :where(.wbp) .wrow{grid-template-columns:30px minmax(0,1fr) auto 24px}
-  :where(.wbp) .wrow .wmore{position:static;transform:none;opacity:1}
-  :where(.wbp) .wrow:hover .wr,:where(.wbp) .wrow:focus-within .wr{transform:none}
+  :where(.wbp) .wrow{grid-template-columns:30px minmax(0,1fr) 24px}
+  :where(.wbp) .wrow .wmore{position:static;opacity:1}
+  :where(.wbp) .wr .wv{margin-left:0}:where(.wbp) .wrow:is(:hover,:focus-within,.sel) .wv{transform:none}
 }
 @media (min-width:861px) and (max-width:1150px){
   :where(.wbp) .pleg{flex:1}
