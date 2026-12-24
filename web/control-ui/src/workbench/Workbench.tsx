@@ -421,14 +421,18 @@ export function Workbench() {
 
   useEffect(() => installExitAnimations(), []);
 
-  /* 选中的价差不在列表里（刚删除、尚未读到或首次打开）时，默认选中列表第一行 */
+  /* 选中的价差不在列表里（刚删除、地址里的 id 不存在或首次打开）时，默认选中列表第一行。
+     策略与监控组合分别到达：先等策略读到，地址指向监控组合时再等控制流首次连上（或失败），
+     否则先到的那份列表会把地址里的价差冲掉。 */
+  const strategiesPending = loading || (error != null && !items.length);
   useEffect(() => {
-    if (page !== "watch" || !listItems.length) return;
+    if (page !== "watch" || !listItems.length || strategiesPending) return;
+    if (isWatchId(selectedId) && connection === "connecting") return;
     if (selectedId && listItems.some((x) => x.id === selectedId)) return;
     if (selectedId && isWatchId(selectedId) && opportunities.some((o) => watchId(o) === selectedId)) return;
     setSelectedId(orderItems(listItems)[0].id);
     setDraft(null);
-  }, [page, listItems, selectedId, opportunities]);
+  }, [page, listItems, selectedId, opportunities, strategiesPending, connection]);
 
   /* 键盘：⌘K 或 / 打开命令面板，N 添加价差，↑ ↓ 切换自选，Esc 撤销图上拖动的草稿（光标在输入框里时先离开输入框） */
   useEffect(() => {
