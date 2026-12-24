@@ -263,7 +263,7 @@ function PositionMetrics({ record, view }: { record: HedgingRecord | null; view:
   const tone = (v: number | null) => (v == null ? "" : v > 0 ? "up" : v < 0 ? "down" : "");
   return <>
     <div className="position-metric"><small title={t("价差盈亏 + 资金费 + 手续费")}>{t("本回合净收益")}</small><b className={`num ${tone(view.roundProfit)}`}><TickNum value={signedText(view.roundProfit)} /></b></div>
-    <div className="position-metric"><small>{t("持仓名义")}</small><b className="num">{moneyText((a.notional ?? 0) + (b.notional ?? 0), 2)} <span>{view.quote}</span></b></div>
+    <div className="position-metric"><small>{t("持仓名义")}</small><b className="num">{moneyText((a.notional ?? 0) + (b.notional ?? 0), 2)}</b></div>
     <div className="position-metric position-breakdown"><small>{t("未实现")}</small><b className={`num ${tone(upnl)}`}><TickNum value={signedText(upnl)} /></b></div>
     <div className="position-metric position-breakdown"><small>{t("资金费")}</small><b className={`num ${tone(funding)}`}>{signedText(funding)}</b></div>
     <CarryMetric view={view} />
