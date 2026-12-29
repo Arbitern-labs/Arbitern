@@ -85,7 +85,6 @@ pub fn bbo_order_quantity(depth: Decimal, minimum_quantity: Decimal) -> Option<D
 
 #[derive(Debug, Clone, Copy)]
 pub struct SpreadBatchInput {
-    pub transfer: Option<arb_domain::CardTransferMode>,
     pub bbo: PairNotionalBbo,
     pub long_quantity: Decimal,
     pub short_quantity: Decimal,
@@ -156,15 +155,12 @@ pub fn spread_opening_capacity(input: &SpreadBatchInput) -> Option<Decimal> {
     if input.position_reference_price <= Decimal::ZERO || input.scale <= Decimal::ZERO {
         return None;
     }
-    let held = match input.transfer {
-        Some(arb_domain::CardTransferMode::ShortAToB) => input.short_quantity / input.scale,
-        Some(arb_domain::CardTransferMode::LongBToA) => input.long_quantity,
-        None if input.long_kind == arb_domain::PairMarketKind::Contract
-            && input.short_kind == arb_domain::PairMarketKind::Spot =>
-        {
-            input.long_quantity
-        }
-        None => input.long_quantity.max(input.short_quantity / input.scale),
+    let held = if input.long_kind == arb_domain::PairMarketKind::Contract
+        && input.short_kind == arb_domain::PairMarketKind::Spot
+    {
+        input.long_quantity
+    } else {
+        input.long_quantity.max(input.short_quantity / input.scale)
     };
     Some(card_opening_capacity(
         input.position_limit,
@@ -206,9 +202,6 @@ pub fn spread_order_batch(input: &SpreadBatchInput) -> Option<(Decimal, Decimal)
     {
         return None;
     }
-    if !input.opening && input.transfer.is_some() {
-        return None;
-    }
     let minimum = input.range.minimum;
     let mut q = input
         .range
@@ -218,18 +211,7 @@ pub fn spread_order_batch(input: &SpreadBatchInput) -> Option<(Decimal, Decimal)
             q = minimum;
         }
         let available = spread_opening_capacity(input)?;
-        let fits = |quantity| {
-            quantity <= available
-                && match input.transfer {
-                    Some(arb_domain::CardTransferMode::ShortAToB) => {
-                        quantity <= input.long_quantity
-                    }
-                    Some(arb_domain::CardTransferMode::LongBToA) => {
-                        quantity * input.scale <= input.short_quantity
-                    }
-                    None => true,
-                }
-        };
+        let fits = |quantity| quantity <= available;
         if !fits(q) {
             q = minimum;
         }

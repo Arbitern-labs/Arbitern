@@ -237,11 +237,10 @@ impl HedgingStrategyWorker {
         let unresolved = self.unresolved_legs(&record.state.hedging.id).await;
         let Some(long_actual) = self
             .accounts
-            .strategy_position_for_transfer_with_metadata(
+            .strategy_position_with_metadata(
                 &record.state.hedging.id,
                 &record.state.hedging.long,
                 PositionSide::Long,
-                record.execution.card_options.transfer,
                 &long_metadata,
             )
             .await
@@ -250,11 +249,10 @@ impl HedgingStrategyWorker {
         };
         let Some(short_actual) = self
             .accounts
-            .strategy_position_for_transfer_with_metadata(
+            .strategy_position_with_metadata(
                 &record.state.hedging.id,
                 &record.state.hedging.short,
                 PositionSide::Short,
-                record.execution.card_options.transfer,
                 &short_metadata,
             )
             .await
@@ -493,9 +491,6 @@ impl HedgingStrategyWorker {
         may_open: bool,
     ) -> Result<Option<HedgingTickObservation>> {
         let execution = &context.record.execution;
-        if execution.card_options.transfer.is_some() {
-            return Ok(None);
-        }
         let missing = executable_imbalance(context, CardRebalanceMode::Fill);
         let excess = executable_imbalance(context, CardRebalanceMode::Reduce);
         let may_open = may_open && !execution.disable_open && context.fx.allows_opening();
@@ -613,14 +608,7 @@ impl HedgingStrategyWorker {
             return Ok(idle("rebalance-noop"));
         };
         let increase = mode == CardRebalanceMode::Fill;
-        let physical_opening = increase
-            != context
-                .record
-                .execution
-                .card_options
-                .transfer
-                .is_some_and(|transfer| transfer.reduces(leg));
-        if physical_opening {
+        if increase {
             if !self.runtime_hedgings.allows_opening(context.now_ns).await {
                 return Ok(idle("card-max-hold"));
             }
@@ -640,9 +628,7 @@ impl HedgingStrategyWorker {
         } else {
             LegCompletion::Reduce
         };
-        let result = self
-            .move_one_leg(&context, leg, quantity, physical_opening)
-            .await;
+        let result = self.move_one_leg(&context, leg, quantity, increase).await;
         let sent = matches!(result, Ok(HedgingTickObservation::ExecutionRecorded { .. }));
         // Nothing was sent: a refused card must not resume, and a liquidation keeps its mark.
         if !sent && (before.0 || before.1) {
@@ -671,7 +657,6 @@ impl HedgingStrategyWorker {
         let record = &context.record;
         let hedging = &record.state.hedging;
         let ratio_mode = metrics.ratio;
-        let transfer = record.execution.card_options.transfer;
         let Some(settings) = record.execution.notional else {
             return Ok(HedgingTickObservation::NotionalSettingsMissing { stage: "target" });
         };
@@ -733,7 +718,6 @@ impl HedgingStrategyWorker {
             cold: false,
         };
         let spread_input = SpreadBatchInput {
-            transfer,
             bbo: closing_bbo,
             long_quantity: context.long_actual.quantity,
             short_quantity: context.short_actual.quantity,
@@ -875,7 +859,6 @@ impl HedgingStrategyWorker {
             .into_iter()
             .any(|(leg, held)| {
                 first_only(leg)
-                    && !transfer.is_some_and(|transfer| transfer.reduces(leg))
                     && (leg == EpisodeLeg::Long
                         || spread_input.short_kind == PairMarketKind::Contract)
                     && quantity > crate::card_opening_capacity(limit, position_reference, held)
@@ -945,16 +928,16 @@ impl HedgingStrategyWorker {
             }
             return Ok(idle("batch-quantity-unavailable"));
         };
-        let toward = |leg, held: Decimal, quantity| {
-            if opening && !transfer.is_some_and(|transfer| transfer.reduces(leg)) {
+        let toward = |held: Decimal, quantity| {
+            if opening {
                 held + quantity
             } else {
                 held - quantity
             }
         };
         let target = [
-            toward(EpisodeLeg::Long, context.long_actual.quantity, qa),
-            toward(EpisodeLeg::Short, context.short_actual.quantity, qb),
+            toward(context.long_actual.quantity, qa),
+            toward(context.short_actual.quantity, qb),
         ];
         let (mut first, mut second) = plan_order_legs(
             &context,
@@ -1206,7 +1189,6 @@ impl HedgingStrategyWorker {
     ) -> std::result::Result<Option<Decimal>, HedgingTickObservation> {
         let record = &context.record;
         let hedging = &record.state.hedging;
-        let transfer = record.execution.card_options.transfer;
         let mut balance_limit: Option<Decimal> = None;
         let mut margin_pools = Vec::<(
             AccountScope,
@@ -1247,7 +1229,6 @@ impl HedgingStrategyWorker {
                 .execution
                 .ab_first
                 .is_some_and(|selected| selected != side)
-                || transfer.is_some_and(|transfer| transfer.reduces(side))
             {
                 continue;
             }
@@ -2202,11 +2183,6 @@ pub(super) fn plan_order_legs(
                 &context.short_ports,
                 HedgingLegRole::Short,
             )
-        };
-        let role = match execution.card_options.transfer {
-            Some(arb_domain::CardTransferMode::ShortAToB) => HedgingLegRole::Short,
-            Some(arb_domain::CardTransferMode::LongBToA) => HedgingLegRole::Long,
-            None => role,
         };
         let mut decision = gate_stale_account_opening(
             plan_leg(LegPlanningInput {

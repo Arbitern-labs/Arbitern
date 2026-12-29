@@ -320,7 +320,6 @@ fn owned_intent(
         intent_id: client_order_id.into(),
         strategy_id: None,
         ownership: Some(OrderOwnership {
-            transfer: None,
             hedging: hedging.into(),
             long: seed.long.clone(),
             short: seed.short.clone(),

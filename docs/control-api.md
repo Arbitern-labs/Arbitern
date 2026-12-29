@@ -383,7 +383,7 @@ Hedging 兩腿 `position` 返回該卡片訂單歸屬的數量與成本均價；
 
 ## 卡片操作接口（2026-09-23）
 
-創建/更新卡片均接受 `card_options`，讀取時位於 `execution.card_options`。更新省略時保留，傳入時替換整組；前端編輯草稿保存整組。字段爲 `start_time_ms`（Unix 毫秒，默認 0）、`adjustment`（`at_ms/done/entry/exit/min_order_notional/max_order_notional`）、`transfer`（null/`short-a-to-b`/`long-b-to-a`，僅 FF）、`disable_hl_reverse_close`、`price_alert`、`price_alert_only_rise`、`greater_price_alert`、`less_price_alert`、`rate_multiply`（歷史 JSON 兼容字段，默認 1，不參與校驗、顯示、提醒或交易計算；新建、編輯及複製統一提交 1）。Decimal 字段傳十進制字符串；普通閾值使用 bps，比值策略使用原始 A/B 比值。迴歸值複用原有 futures_ratio.regression_ratio，不新增第二份配置。
+創建/更新卡片均接受 `card_options`，讀取時位於 `execution.card_options`。更新省略時保留，傳入時替換整組；前端編輯草稿保存整組。字段爲 `start_time_ms`（Unix 毫秒，默認 0）、`adjustment`（`at_ms/done/entry/exit/min_order_notional/max_order_notional`）、`disable_hl_reverse_close`、`price_alert`、`price_alert_only_rise`、`greater_price_alert`、`less_price_alert`、`rate_multiply`（歷史 JSON 兼容字段，默認 1，不參與校驗、顯示、提醒或交易計算；新建、編輯及複製統一提交 1）。Decimal 字段傳十進制字符串；普通閾值使用 bps，比值策略使用原始 A/B 比值。迴歸值複用原有 futures_ratio.regression_ratio，不新增第二份配置。
 
 | 方法與路徑（共同前綴 `/api/v1/hedgings/{id}`） | 請求 | 效果 |
 |---|---|---|

@@ -82,8 +82,6 @@ pub struct OrderIntentFact {
 /// Original card and trading legs captured before submitting either order.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
 pub struct OrderOwnership {
-    #[serde(default)]
-    pub transfer: Option<crate::CardTransferMode>,
     pub hedging: String,
     pub long: crate::HedgingLeg,
     pub short: crate::HedgingLeg,
@@ -523,7 +521,6 @@ impl LedgerEvent {
                             };
                             !owner.hedging.trim().is_empty()
                                 && !owner.opening
-                                && owner.transfer.is_none()
                                 && owner.scale > Decimal::ZERO
                                 && share.quantity > Decimal::ZERO
                                 && identities.insert((&owner.hedging, owner.leg))

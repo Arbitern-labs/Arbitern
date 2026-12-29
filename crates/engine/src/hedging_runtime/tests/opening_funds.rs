@@ -2178,8 +2178,8 @@ async fn stopped_card_only_shrinks_its_larger_leg_and_waits_after_a_refusal() {
 }
 
 #[tokio::test]
-async fn transfer_plans_use_physical_sides_and_hl_reverse_close_requires_both_permissions() {
-    use arb_domain::{CardTransferMode, OrderSide};
+async fn hl_reverse_close_requires_both_permissions() {
+    use arb_domain::OrderSide;
     let fixture = opening_fixture(
         (100, 100),
         notional(500),
@@ -2192,43 +2192,6 @@ async fn transfer_plans_use_physical_sides_and_hl_reverse_close_requires_both_pe
         false,
     )
     .await;
-    for (transfer, targets, expected) in [
-        (
-            CardTransferMode::ShortAToB,
-            (Decimal::ONE, Decimal::from(3)),
-            [(OrderSide::Buy, true), (OrderSide::Sell, false)],
-        ),
-        (
-            CardTransferMode::LongBToA,
-            (Decimal::from(3), Decimal::ONE),
-            [(OrderSide::Buy, false), (OrderSide::Sell, true)],
-        ),
-    ] {
-        let mut context = fixture.context().await;
-        context.record.execution.card_options.transfer = Some(transfer);
-        context.long_actual.quantity = Decimal::TWO;
-        context.short_actual.quantity = Decimal::TWO;
-        context.long_actual.key.side = transfer.position_side();
-        context.short_actual.key.side = transfer.position_side();
-        let (a, b) = plan_order_legs(
-            &context,
-            LegTargets {
-                target: [targets.0, targets.1],
-                limit: [Decimal::ONE, Decimal::ONE],
-                band: crate::PriceBand::FORCED,
-                close_only: false,
-                market: false,
-            },
-        )
-        .unwrap();
-        for (decision, (side, reduce)) in [a, b].into_iter().zip(expected) {
-            let LegPlanDecision::Ready(plan) = decision else {
-                panic!("transfer leg must be executable")
-            };
-            assert_eq!((plan.order.side, plan.order.reduce_only), (side, reduce));
-            assert_eq!(plan.order.position_side, transfer.position_side());
-        }
-    }
     for (global, forbid, expected_reduce) in [
         (false, false, true),
         (true, true, true),

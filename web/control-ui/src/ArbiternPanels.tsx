@@ -148,7 +148,6 @@ function parseEpisodeLeg(value: FormDataEntryValue | null): EpisodeLeg | null {
 export const DEFAULT_CARD_OPTIONS: CardOptions = {
   start_time_ms: 0,
   adjustment: null,
-  transfer: null,
   disable_hl_reverse_close: false,
   price_alert: null,
   price_alert_only_rise: false,
@@ -179,7 +178,6 @@ function decimalFormValue(value: FormDataEntryValue | null): string | null {
 function readCardOptions(
   data: FormData,
   ratioMode: boolean,
-  transferAllowed: boolean,
 ): CardOptions {
   const startText = String(data.get("start_time_local") ?? "");
   const startTime = datetimeLocalMillis(startText);
@@ -200,14 +198,9 @@ function readCardOptions(
     };
   }
 
-  const transfer = String(data.get("transfer") ?? "");
-  const selectedTransfer = transferAllowed && (transfer === "short-a-to-b" || transfer === "long-b-to-a")
-    ? transfer
-    : null;
   return {
     start_time_ms: startTime ?? 0,
     adjustment,
-    transfer: selectedTransfer,
     disable_hl_reverse_close: data.get("disable_hl_reverse_close") !== null,
     price_alert: decimalFormValue(data.get("price_alert")),
     price_alert_only_rise: data.get("price_alert_only_rise") !== null,
@@ -303,7 +296,7 @@ function StrategyCardFields({ coin, status, type, onType, mode, onMode, entry, e
     {!cardFutures ? <p className="strategy-form-note">{futuresRatio
       ? t("比值策略金额按较大腿原币种名义值；两腿可为不同 USD 稳定币，比值按实时汇率换算。开清条件按当前价格比值判断，数量参考开仓均价与成本差，每批独立按盘口和产品规则定量。")
       : t("金额为逐腿持仓额度，每批按当前信号定量；现货不加杠杆。")}</p> : null}
-    {cardFutures ? <CardOptionsControls defaults={execution} ratioMode transferAllowed={false}
+    {cardFutures ? <CardOptionsControls defaults={execution} ratioMode
       inlineFutures
       afterStart={<>{modeFields}<StopLossField defaults={execution} ratioMode label={t("止损")} /></>} /> : null}
     {cardFutures ? <details className="strategy-card-options"><summary>{t("高级设置")}</summary>
@@ -312,7 +305,7 @@ function StrategyCardFields({ coin, status, type, onType, mode, onMode, entry, e
       </div>
     </details> : <>
       <SlippageControl defaultTicks={slippage} />{executionControls}
-      <CardOptionsControls defaults={execution} ratioMode={futuresRatio} transferAllowed={type === "FF"} />
+      <CardOptionsControls defaults={execution} ratioMode={futuresRatio} />
     </>}
     <StrategyExecutionRuleDetails futuresRatio={futuresRatio} />
   </>;
@@ -380,10 +373,9 @@ function StrategyExecutionControls({ defaults, allowAbFirst, ratioMode, inlineFu
   );
 }
 
-function CardOptionsControls({ defaults, ratioMode, transferAllowed, inlineFutures = false, afterStart }: {
+function CardOptionsControls({ defaults, ratioMode, inlineFutures = false, afterStart }: {
   defaults?: HedgingRecord["execution"];
   ratioMode: boolean;
-  transferAllowed: boolean;
   inlineFutures?: boolean;
   afterStart?: ReactNode;
 }) {
@@ -466,13 +458,6 @@ function CardOptionsControls({ defaults, ratioMode, transferAllowed, inlineFutur
             </StrategyFormRow>
           </div>
         </div>
-        {transferAllowed ? <StrategyFormRow label={t("移仓方向")}>
-          <NativeSelect name="transfer" defaultValue={options.transfer ?? ""}>
-            <option value="">{t("不移仓")}</option>
-            <option value="short-a-to-b">{t("空 A → B")}</option>
-            <option value="long-b-to-a">{t("多 B → A")}</option>
-          </NativeSelect>
-        </StrategyFormRow> : <input type="hidden" name="transfer" value="" />}
         <label className="strategy-form-row strategy-control-toggle">
           <span className="strategy-form-row__label">Hyperliquid</span>
           <span className="strategy-form-row__control"><span className="strategy-checkbox-line">
@@ -2472,7 +2457,7 @@ export function HedgingComposer({
     }
     let cardOptions: CardOptions;
     try {
-      cardOptions = readCardOptions(data, futuresRatio, type === "FF");
+      cardOptions = readCardOptions(data, futuresRatio);
     } catch (reason: unknown) {
       setError(message(reason, t("卡片控制参数无效。")));
       return;

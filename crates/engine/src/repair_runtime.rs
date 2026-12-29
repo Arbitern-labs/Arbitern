@@ -596,13 +596,7 @@ impl RepairCoordinator {
             };
             let Some(actual) = self
                 .accounts
-                .strategy_position_for_transfer_with_metadata(
-                    &h.id,
-                    leg,
-                    role,
-                    record.execution.card_options.transfer,
-                    &metadata,
-                )
+                .strategy_position_with_metadata(&h.id, leg, role, &metadata)
                 .await
             else {
                 return Ok(true);
@@ -2028,7 +2022,6 @@ mod tests {
             intent_id: client_order_id.to_string(),
             strategy_id: None,
             ownership: Some(OrderOwnership {
-                transfer: None,
                 hedging: hedging.id.clone(),
                 long: hedging.long.clone(),
                 short: hedging.short.clone(),

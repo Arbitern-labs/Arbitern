@@ -112,7 +112,6 @@ impl LegPlanDecision {
         if let Self::Ready(plan) = &mut self {
             plan.strategy_id = Some(record.state.hedging.strategy.clone());
             plan.ownership = Some(arb_domain::OrderOwnership {
-                transfer: record.execution.card_options.transfer,
                 hedging: record.state.hedging.id.clone(),
                 long: record.state.hedging.long.clone(),
                 short: record.state.hedging.short.clone(),
@@ -777,14 +776,11 @@ impl<'a> PositionConvergenceExecutor<'a> {
         };
         let spot = arb_domain::PairMarketKind::from_market_type(trading_leg.market_type)
             == arb_domain::PairMarketKind::Spot;
-        let side = owner.transfer.map_or(
-            if owner.leg == arb_domain::EpisodeLeg::Long {
-                arb_domain::PositionSide::Long
-            } else {
-                arb_domain::PositionSide::Short
-            },
-            arb_domain::CardTransferMode::position_side,
-        );
+        let side = if owner.leg == arb_domain::EpisodeLeg::Long {
+            arb_domain::PositionSide::Long
+        } else {
+            arb_domain::PositionSide::Short
+        };
         let account_positions = self
             .mirror
             .authoritative_positions(&plan.position_seed.key.account)
@@ -1144,7 +1140,6 @@ mod tests {
     fn card_owner(id: &str, opening: bool) -> arb_domain::OrderOwnership {
         let leg = card_leg();
         arb_domain::OrderOwnership {
-            transfer: None,
             hedging: id.into(),
             long: leg.clone(),
             short: leg,

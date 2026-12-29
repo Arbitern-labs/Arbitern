@@ -3073,7 +3073,6 @@ mod tests {
                 intent_id: client.into(),
                 strategy_id: None,
                 ownership: Some(OrderOwnership {
-                    transfer: None,
                     hedging: hedging.into(),
                     long: leg("ETHUSDT"),
                     short: leg("BTCUSDT"),

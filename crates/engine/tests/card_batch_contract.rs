@@ -367,7 +367,6 @@ fn ordinary_input() -> arb_engine_core::SpreadBatchInput {
     )
     .unwrap();
     arb_engine_core::SpreadBatchInput {
-        transfer: None,
         bbo: PairNotionalBbo {
             long_price: d("1"),
             short_price: d("1"),
@@ -531,7 +530,6 @@ fn ordinary_ladder_batch(
     )
     .expect("ordinary ladder quantity range");
     SpreadBatchInput {
-        transfer: None,
         bbo: PairNotionalBbo {
             long_price: d("100"),
             long_size: d("15"),
@@ -674,7 +672,6 @@ fn ordinary_retention_batch(
     )
     .unwrap();
     SpreadBatchInput {
-        transfer: None,
         bbo: PairNotionalBbo {
             long_price: d("2"),
             long_size: d("15"),
@@ -739,7 +736,6 @@ fn lsk_batch(
     reduce_notional: Option<Decimal>,
 ) -> SpreadBatchInput {
     SpreadBatchInput {
-        transfer: None,
         bbo: if opening {
             PairNotionalBbo {
                 long_price: d("0.37134"),
@@ -1089,7 +1085,6 @@ fn ordinary_zero_target_preserves_the_legacy_cost_ceiling_and_unequal_tail() {
     .unwrap();
     assert_eq!(range.minimum, d("2"));
     let batch = SpreadBatchInput {
-        transfer: None,
         bbo: PairNotionalBbo {
             long_price: Decimal::ONE,
             long_size: d("20"),

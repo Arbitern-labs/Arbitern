@@ -269,7 +269,6 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
   const tabBad = (t: Tab) => TAB_FIELDS[t].some((f) => errors[f]);
   const hidden = (t: Tab) => tab !== t;
   const lad = draft.trig === "ladder";
-  const transferOK = aContract && bContract && !ratio;
   const status = closing ? "disabled" : live.hedging.status;
   const on = status !== "disabled";
 
@@ -371,7 +370,6 @@ export function StrategyWindow({ theme, record: live, isNew = false, basis: newB
                   {field("slip", t("滑点"), { unit: "tick", hint: t("IOC 限价相对盘口的偏移") })}
                   <div className="field"><span className="lb">{t("首腿偏好")}</span>{seg("ab", [["auto", t("自动")], ["a", t("先 A")], ["b", t("先 B")]])}<div className="fhint">{t("两腿不能同时下单时先下哪一腿")}</div></div>
                   {field("start", t("开始时间"), { ph: t("留空立即生效"), hint: t("本地时间，例如 2026-10-13 09:30") })}
-                  <div className="field"><span className="lb">{t("移仓方向")}</span>{seg("transfer", [["none", t("不移仓")], ["a2b", "A → B", !transferOK, t("只有两腿都是合约的差价策略可以移仓")], ["b2a", "B → A", !transferOK, t("只有两腿都是合约的差价策略可以移仓")]])}</div>
                   {check("noRevClose", t("禁止反向平仓"), false, t("Hyperliquid 腿不做反向平仓"))}
                   <div className="field"><span className="lb">{t("交易所最低")}</span><span className="num">{exMinN == null ? "—" : `${moneyText(exMinN, 2)} ${q}`}</span><div className="fhint">{t("两腿交易所最低开仓金额中较大的一个，只读")}</div></div></div>
                 <div className="rsec" hidden={hidden("调仓与提醒")}><h4>{t("定时调仓")}</h4>

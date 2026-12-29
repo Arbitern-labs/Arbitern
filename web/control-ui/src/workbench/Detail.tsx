@@ -281,7 +281,6 @@ export function DetailSide({ record, view, draft, busy, onClose, onEdit, onToggl
     ex.card_options?.adjustment && t("定时调仓"),
     (ex.card_options?.price_alert || ex.card_options?.greater_price_alert || ex.card_options?.less_price_alert) && t("价格提醒"),
     ex.card_options?.start_time_ms ? t("开始 {0}", [new Date(ex.card_options.start_time_ms).toLocaleString("zh-CN", { hour12: false })]) : null,
-    ex.card_options?.transfer && t("移仓"),
     ex.card_options?.disable_hl_reverse_close && t("禁止反向平仓"),
   ].filter(Boolean) as string[];
   const on = view.status !== "disabled";

@@ -11,7 +11,7 @@ mod card_funding;
 mod card_risk;
 pub use card_controls::{
     CardCheckpoint, CardOptions, CardProfit, CardProfitKind, CardProfitSummary, CardRebalanceMode,
-    CardScheduledAdjustment, CardTransferMode,
+    CardScheduledAdjustment,
 };
 pub use card_funding::{CardFundingCard, CardFundingLeg, CardFundingSnapshot};
 pub use card_risk::CardGlobalSettings;

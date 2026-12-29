@@ -801,13 +801,10 @@ fn validate_ratio_strategy(
 fn validate_card_options(record: &HedgingRecord) -> Result<(), CardSettingsError> {
     let options = record.execution.card_options;
     let h = &record.state.hedging;
-    let ff = !is_ratio_strategy(&h.strategy)
-        && PairMarketKind::from_market_type(h.long.market_type) == PairMarketKind::Contract
-        && PairMarketKind::from_market_type(h.short.market_type) == PairMarketKind::Contract;
-    if !options.is_valid() || (options.transfer.is_some() && !ff) {
+    if !options.is_valid() {
         return Err(CardSettingsError::invalid(
             "card_options_invalid",
-            "定时、价格提醒参数无效，或移仓模式不是普通 FF。",
+            "定时或价格提醒参数无效。",
         ));
     }
     if let Some(adjustment) = options.adjustment {

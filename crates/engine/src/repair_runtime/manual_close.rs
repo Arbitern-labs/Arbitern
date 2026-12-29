@@ -99,13 +99,7 @@ impl RepairCoordinator {
             };
             let Some(actual) = self
                 .accounts
-                .strategy_position_for_transfer_with_metadata(
-                    &h.id,
-                    leg,
-                    side,
-                    record.execution.card_options.transfer,
-                    &metadata,
-                )
+                .strategy_position_with_metadata(&h.id, leg, side, &metadata)
                 .await
             else {
                 keep_lock = true;
@@ -400,14 +394,11 @@ impl RepairCoordinator {
         if arb_domain::PairMarketKind::from_market_type(leg.market_type)
             == arb_domain::PairMarketKind::Contract
         {
-            let side = record.execution.card_options.transfer.map_or(
-                if side == arb_domain::EpisodeLeg::Long {
-                    PositionSide::Long
-                } else {
-                    PositionSide::Short
-                },
-                arb_domain::CardTransferMode::position_side,
-            );
+            let side = if side == arb_domain::EpisodeLeg::Long {
+                PositionSide::Long
+            } else {
+                PositionSide::Short
+            };
             let positions = self
                 .accounts
                 .authoritative_positions(&leg_account(leg))

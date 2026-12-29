@@ -1252,9 +1252,6 @@ impl EpisodeProjector {
         allocation: Option<&str>,
         now_ns: i64,
     ) -> Result<EpisodeObservation, EpisodeProjectorError> {
-        if owner.transfer.is_some() {
-            return Ok(EpisodeObservation::Unmatched);
-        }
         let leg = owner.leg;
         let pair = self
             .catalog
@@ -1848,7 +1845,6 @@ mod tests {
             intent_id: client_order_id.into(),
             strategy_id: None,
             ownership: Some(OrderOwnership {
-                transfer: None,
                 hedging: hedging.state.hedging.id.clone(),
                 long: hedging.state.hedging.long.clone(),
                 short: hedging.state.hedging.short.clone(),

@@ -179,48 +179,34 @@ impl AccountMirror {
         leg: &HedgingLeg,
         side: PositionSide,
     ) -> Option<AccountPosition> {
-        self.strategy_position_for_transfer(id, leg, side, None)
-            .await
-    }
-
-    pub async fn strategy_position_for_transfer(
-        &self,
-        id: &str,
-        leg: &HedgingLeg,
-        side: PositionSide,
-        transfer: Option<arb_domain::CardTransferMode>,
-    ) -> Option<AccountPosition> {
-        self.strategy_position_for_transfer_with_capabilities(id, leg, side, transfer, None)
+        self.strategy_position_with_capabilities(id, leg, side, None)
             .await
     }
 
     /// Maps a strategy leg using the discovered native instrument kind. This matters for products
     /// that share a market type but use a different exchange position mode, such as Bybit dated
     /// linear delivery contracts using one-way positions.
-    pub async fn strategy_position_for_transfer_with_metadata(
+    pub async fn strategy_position_with_metadata(
         &self,
         id: &str,
         leg: &HedgingLeg,
         side: PositionSide,
-        transfer: Option<arb_domain::CardTransferMode>,
         metadata: &InstrumentMetadata,
     ) -> Option<AccountPosition> {
-        self.strategy_position_for_transfer_with_capabilities(
+        self.strategy_position_with_capabilities(
             id,
             leg,
             side,
-            transfer,
             arb_domain::arbitern_market_capabilities_for_instrument(metadata),
         )
         .await
     }
 
-    async fn strategy_position_for_transfer_with_capabilities(
+    async fn strategy_position_with_capabilities(
         &self,
         id: &str,
         leg: &HedgingLeg,
         side: PositionSide,
-        transfer: Option<arb_domain::CardTransferMode>,
         capabilities: Option<arb_domain::MarketCapabilities>,
     ) -> Option<AccountPosition> {
         let account = AccountScope {
@@ -242,7 +228,6 @@ impl AccountMirror {
                 },
             )
             .await;
-        let side = transfer.map_or(side, arb_domain::CardTransferMode::position_side);
         position.key.side = side;
         let requires_hedge = capabilities
             .or_else(|| arb_domain::arbitern_market_capabilities(leg.venue, leg.market_type))

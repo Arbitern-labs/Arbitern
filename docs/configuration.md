@@ -174,4 +174,4 @@ null
 
 ## 卡片擴展配置
 
-卡片 start_time_ms、定時參數、移倉和提醒字段通過控制 API 保存，詳見 [卡片操作接口](control-api.md#卡片操作接口2026-09-23)。`ARB_HL_CLOSE_ALLOW_REVERSE_POSITION` 是部署環境的非敏感布爾值，只接受 `true`/`false`，默認 false；爲 true 且卡片未設置 disable_hl_reverse_close 時，HL 線性合約的邏輯平倉可清除交易所 reduce-only。邏輯平倉歸屬仍保留，其他交易所不使用該開關。
+卡片 start_time_ms、定時參數和提醒字段通過控制 API 保存，詳見 [卡片操作接口](control-api.md#卡片操作接口2026-09-23)。`ARB_HL_CLOSE_ALLOW_REVERSE_POSITION` 是部署環境的非敏感布爾值，只接受 `true`/`false`，默認 false；爲 true 且卡片未設置 disable_hl_reverse_close 時，HL 線性合約的邏輯平倉可清除交易所 reduce-only。邏輯平倉歸屬仍保留，其他交易所不使用該開關。

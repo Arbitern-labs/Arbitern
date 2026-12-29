@@ -1,4 +1,4 @@
-//! 策略卡片的定时配置、移仓与价格提醒值对象。
+//! 策略卡片的定时配置与价格提醒值对象。
 //!
 //! 控制面保存这些配置，Engine 在行情计算时消费；本模块校验单位和范围，不调度任务、
 //! 连接交易所或修改真实成交账本。普通阈值使用 bps，比值阈值和回归基准使用原始 A/B 比值；
@@ -7,30 +7,6 @@
 use crate::{FUTURES_RATIO_STRATEGY_ID, HedgingLeg, PairMarketKind, SPOT_RATIO_STRATEGY_ID};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CardTransferMode {
-    ShortAToB,
-    LongBToA,
-}
-
-impl CardTransferMode {
-    #[must_use]
-    pub fn reduces(self, leg: crate::EpisodeLeg) -> bool {
-        matches!(
-            (self, leg),
-            (Self::ShortAToB, crate::EpisodeLeg::Long) | (Self::LongBToA, crate::EpisodeLeg::Short)
-        )
-    }
-    #[must_use]
-    pub fn position_side(self) -> crate::PositionSide {
-        match self {
-            Self::ShortAToB => crate::PositionSide::Short,
-            Self::LongBToA => crate::PositionSide::Long,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -60,7 +36,6 @@ pub struct CardScheduledAdjustment {
 pub struct CardOptions {
     pub start_time_ms: i64,
     pub adjustment: Option<CardScheduledAdjustment>,
-    pub transfer: Option<CardTransferMode>,
     pub disable_hl_reverse_close: bool,
     #[serde(with = "rust_decimal::serde::str_option")]
     pub price_alert: Option<Decimal>,
@@ -79,7 +54,6 @@ impl Default for CardOptions {
         Self {
             start_time_ms: 0,
             adjustment: None,
-            transfer: None,
             disable_hl_reverse_close: false,
             price_alert: None,
             price_alert_only_rise: false,

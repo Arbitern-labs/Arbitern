@@ -629,7 +629,6 @@ export type HedgingStatus = "disabled" | "reduce-only" | "running";
 
 export type TradingMode = "standard" | "boost" | "slow";
 export type EpisodeLeg = "long" | "short";
-export type CardTransferMode = "short-a-to-b" | "long-b-to-a";
 
 export interface CardScheduledAdjustment {
   at_ms: number;
@@ -643,7 +642,6 @@ export interface CardScheduledAdjustment {
 export interface CardOptions {
   start_time_ms: number;
   adjustment: CardScheduledAdjustment | null;
-  transfer: CardTransferMode | null;
   disable_hl_reverse_close: boolean;
   price_alert: DecimalString | null;
   price_alert_only_rise: boolean;

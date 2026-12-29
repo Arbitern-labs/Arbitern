@@ -549,8 +549,6 @@ impl HedgingRuntime {
             let card = self.runtime_hedgings.card(id).await;
             card.lock().await.completion = crate::LegCompletion::Reduce;
             Ok(())
-        } else if record.execution.card_options.transfer.is_some() {
-            Err(anyhow!("移仓卡片不进行普通利润结算"))
         } else if self
             .accounts
             .strategy_positions
@@ -643,7 +641,6 @@ impl HedgingRuntime {
         if pending.is_empty()
             && let Some(record) = self.runtime_hedgings.current(id).await
             && record.state.hedging.strategy == arb_domain::SPREAD_THRESHOLD_POSITION_STRATEGY_ID
-            && record.execution.card_options.transfer.is_none()
             && record.execution.ab_first.is_none()
         {
             let h = &record.state.hedging;

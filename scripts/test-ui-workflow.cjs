@@ -272,7 +272,6 @@ function hedgingFromRequest(request, id) {
       card_options: request.card_options ?? {
         start_time_ms: 0,
         adjustment: null,
-        transfer: null,
         disable_hl_reverse_close: false,
         price_alert: null,
         price_alert_only_rise: false,

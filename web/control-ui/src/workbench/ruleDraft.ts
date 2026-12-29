@@ -55,7 +55,6 @@ export interface RuleDraft {
   start: string;
   /** 已保存的开始时间（毫秒）；文本未改动时原样提交，避免按分钟取整改掉秒。 */
   startMs: number;
-  transfer: "none" | "a2b" | "b2a";
   noRevClose: boolean;
   adjOn: boolean;
   adjAt: string;
@@ -71,7 +70,7 @@ export interface RuleDraft {
   alertLo: string;
 }
 
-/** 两腿与持仓的上下文：决定比值是否可选、杠杆是否适用、移仓是否可用。 */
+/** 两腿与持仓的上下文：决定比值是否可选、杠杆是否适用。 */
 export interface RuleContext {
   aContract: boolean;
   bContract: boolean;
@@ -99,7 +98,7 @@ export const FIELD_LABELS: Partial<Record<keyof RuleDraft, string>> = {
   reduceOnly: t("只减仓"), single: t("单回合"), basis: t("开平依据"), R: t("回归比例"), trig: t("触发方式"), entry: t("入场线"), exit: t("出场线"), ladder: t("仓位梯度"),
   disOpen: t("禁开"), disClose: t("禁清"), max: t("规模上限"), omin: t("单笔下限"), omax: t("单笔上限"), stop: t("止损"), vr: t("价值比例"),
   levA: t("A 杠杆"), levB: t("B 杠杆"), fullStop: t("满限额禁开"), mmrOpen: t("MMR 禁开"), mmrReduce: t("MMR 强减"), liqOpen: t("强平距禁开"),
-  liqReduce: t("强平距强减"), speed: t("执行速度"), slip: t("滑点"), ab: t("首腿偏好"), start: t("开始时间"), transfer: t("移仓方向"),
+  liqReduce: t("强平距强减"), speed: t("执行速度"), slip: t("滑点"), ab: t("首腿偏好"), start: t("开始时间"),
   noRevClose: t("禁止反向平仓"), adjOn: t("定时调仓"), adjAt: t("调仓时间"), adjEntry: t("调仓开仓线"), adjExit: t("调仓出场线"),
   adjMin: t("调仓最小金额"), adjMax: t("调仓最大金额"), alertPct: t("涨跌幅提醒"), alertUp: t("只提醒上涨"), alertHi: t("价差高于提醒"), alertLo: t("价差低于提醒"),
 };
@@ -108,7 +107,7 @@ export const FIELD_LABELS: Partial<Record<keyof RuleDraft, string>> = {
 export const TAB_FIELDS: Record<string, Array<keyof RuleDraft>> = {
   常用: ["basis", "R", "trig", "entry", "exit", "ladder", "max", "omin", "omax", "reduceOnly", "single", "vr", "stop", "levA", "levB"],
   风控: ["fullStop", "mmrOpen", "mmrReduce", "liqOpen", "liqReduce"],
-  执行: ["speed", "slip", "ab", "start", "transfer", "noRevClose"],
+  执行: ["speed", "slip", "ab", "start", "noRevClose"],
   调仓与提醒: ["adjOn", "adjAt", "adjEntry", "adjExit", "adjMin", "adjMax", "alertPct", "alertUp", "alertHi", "alertLo"],
   仓位: [],
 };
@@ -176,7 +175,6 @@ export function draftFromRecord(record: HedgingRecord, unit: SpreadUnit): RuleDr
   const thr = (v: unknown) => (ratio ? fromRatio(text(v), R) : sv(v));
   const lad = record.hedging.positionLadder;
   const rows = (side: LadderSide) => (lad?.[side] ?? []).map((s) => ({ th: thr(s.threshold), amt: text(s.target_notional) }));
-  const transfer = opts?.transfer === "short-a-to-b" ? "a2b" : opts?.transfer === "long-b-to-a" ? "b2a" : "none";
   // 梯度卡片的入场 / 出场线以首档为准；保存的基础出场线可能为满足后端方向而微调过。
   return syncLadder({
     reduceOnly: record.hedging.status === "reduce-only",
@@ -206,7 +204,6 @@ export function draftFromRecord(record: HedgingRecord, unit: SpreadUnit): RuleDr
     ab: ex.ab_first === "long" ? "a" : ex.ab_first === "short" ? "b" : "auto",
     start: localTimeText(opts?.start_time_ms),
     startMs: opts?.start_time_ms ?? 0,
-    transfer,
     noRevClose: opts?.disable_hl_reverse_close ?? false,
     adjOn: Boolean(opts?.adjustment),
     adjAt: localTimeText(opts?.adjustment?.at_ms),
@@ -381,7 +378,6 @@ export function updateRequestFromDraft(record: HedgingRecord, raw: RuleDraft, ct
       min_order_notional: d.adjMin.trim() || null,
       max_order_notional: d.adjMax.trim() || null,
     } : null,
-    transfer: ctx.aContract && ctx.bContract && !ratio ? (d.transfer === "a2b" ? "short-a-to-b" : d.transfer === "b2a" ? "long-b-to-a" : null) : null,
     disable_hl_reverse_close: d.noRevClose,
     price_alert: d.alertPct.trim() || null,
     price_alert_only_rise: d.alertUp,
@@ -430,7 +426,6 @@ function fieldText(d: RuleDraft, k: keyof RuleDraft, unit: SpreadUnit): string {
   if (k === "basis") return v === "ratio" ? t("比值") : t("差价");
   if (k === "trig") return v === "ladder" ? t("仓位梯度") : t("入场 / 出场线");
   if (k === "ab") return v === "a" ? t("先 A") : v === "b" ? t("先 B") : t("自动");
-  if (k === "transfer") return v === "a2b" ? "A → B" : v === "b2a" ? "B → A" : t("不移仓");
   if (v === "") return "—";
   if ((SPREAD_FIELDS as readonly string[]).includes(k)) return d.basis === "ratio" ? (d.R.trim() ? `${v}%` : String(v)) : `${v}${unit === "bps" ? "bp" : "%"}`;
   return String(v);

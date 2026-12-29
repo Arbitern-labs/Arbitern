@@ -60,7 +60,6 @@ function controlRecord(id = CARD_ID, name = CARD_NAME, ratioMode = false) {
   record.execution.card_options = {
     start_time_ms: 0,
     adjustment: null,
-    transfer: null,
     disable_hl_reverse_close: false,
     price_alert: null,
     price_alert_only_rise: false,
@@ -274,7 +273,6 @@ async function run() {
     const editor = page.getByRole("dialog", { name: "策略设置" });
     await assertVisible(editor, "strategy card editor");
     await editor.getByRole("button", { name: "执行", exact: true }).click();
-    await editor.getByRole("button", { name: "A → B", exact: true }).click();
     await editor.getByLabel("禁止反向平仓").check();
     await editor.getByRole("button", { name: "调仓与提醒" }).click();
     await editor.getByLabel("到时间后改用下面的参数").check();
@@ -302,7 +300,6 @@ async function run() {
     }, {
       done: false, entry: "50", exit: "20", min_order_notional: "12.5", max_order_notional: "25",
     });
-    assert.equal(optionsBody.transfer, "short-a-to-b");
     assert.equal(optionsBody.disable_hl_reverse_close, true);
     assert.equal(optionsBody.price_alert, "5");
     assert.equal(optionsBody.price_alert_only_rise, true);

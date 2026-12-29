@@ -50,7 +50,7 @@ interface Strategy {
 const leg = (market: string, pair: string, base: string): Leg => ({ market, pair, base });
 function execution(over: Json = {}): Json {
   return {
-    card_options: { start_time_ms: 0, adjustment: null, transfer: null, disable_hl_reverse_close: false, price_alert: null, price_alert_only_rise: false, greater_price_alert: null, less_price_alert: null, rate_multiply: "1" },
+    card_options: { start_time_ms: 0, adjustment: null, disable_hl_reverse_close: false, price_alert: null, price_alert_only_rise: false, greater_price_alert: null, less_price_alert: null, rate_multiply: "1" },
     disable_open: false, disable_close: false, stop_loss: null, full_to_disable_open: false, ab_first: null,
     max_position_notional: "20000", min_order_notional: "12", max_order_notional: "30", slippage_ticks: 5, mode: "standard",
     long_leverage: null, short_leverage: 3, mmr_forbid_open: "0", mmr_force_reduce: "0", liq_forbid_open: "0", liq_force_reduce: "0", ...over,

@@ -46,7 +46,6 @@ fn ownership_for(
     market_type: MarketType,
 ) -> OrderOwnership {
     OrderOwnership {
-        transfer: None,
         hedging: id.into(),
         long: leg_for("main", market_type),
         short: leg_for("main", market_type),

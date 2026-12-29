@@ -242,9 +242,9 @@ impl StrategyPositions {
 
     /// Returns the card's cumulative opening/closing averages and display profit.
     ///
-    /// This is a read-only projection of attributed order facts. Transfers never contribute to
-    /// `realized_profit`; incomplete prices or fees leave that field unknown instead of inventing
-    /// a zero. The caller owns persistence and presentation of the returned value.
+    /// This is a read-only projection of attributed order facts. Incomplete prices or fees leave
+    /// `realized_profit` unknown instead of inventing a zero. The caller owns persistence and
+    /// presentation of the returned value.
     pub async fn card_profit_summary(
         &self,
         hedging: &arb_domain::Hedging,
@@ -949,7 +949,6 @@ struct CardAccounting {
     close_fees: Option<Decimal>,
     first_opening_ns: Option<i64>,
     strategy_id: Option<String>,
-    has_transfer: bool,
 }
 
 /// Rebuilds the card's cumulative averages and fee conversions from the same order facts used by
@@ -992,10 +991,6 @@ fn card_accounting(state: &State, id: &str, legs: [&HedgingLeg; 2]) -> CardAccou
             let Some(owner) = order.intent.ownership.as_ref() else {
                 continue;
             };
-            if owner.transfer.is_some() {
-                accounting.has_transfer = true;
-                continue;
-            }
             if accounting.strategy_id.is_none() {
                 accounting.strategy_id.clone_from(&order.intent.strategy_id);
             }
@@ -1096,9 +1091,6 @@ fn average(quantity: Decimal, notional: Decimal, known: bool) -> Option<Decimal>
 }
 
 fn display_realized_profit(accounting: &CardAccounting) -> Option<Decimal> {
-    if accounting.has_transfer {
-        return None;
-    }
     let long = accounting.legs[0];
     let short = accounting.legs[1];
     let long_open = average(
@@ -1175,9 +1167,7 @@ fn card_profit(
     now_ns: i64,
 ) -> Option<arb_domain::CardProfit> {
     let accounting = card_accounting(state, id, legs);
-    if accounting.has_transfer || accounting.all_fees.is_none() {
-        return None;
-    }
+    accounting.all_fees?;
     let long = accounting.legs[0];
     let short = accounting.legs[1];
     let long_open = average(
@@ -1580,7 +1570,7 @@ fn apply(state: &mut State, fact: &LedgerFact, now_ns: i64) -> bool {
     if progressed {
         if owner.opening {
             state.open_times.insert(owner.hedging.clone(), now_ns);
-        } else if owner.transfer.is_none() {
+        } else {
             let fs = arb_domain::PairMarketKind::from_market_type(owner.long.market_type)
                 == arb_domain::PairMarketKind::Contract
                 && arb_domain::PairMarketKind::from_market_type(owner.short.market_type)
@@ -1659,8 +1649,8 @@ fn rebuild(state: &mut State, owner: &OrderOwnership) {
     let mut opening_price_known = seed_quantity.is_zero() || seed_price.is_some();
     for order in orders {
         let (effective, price) = filled_amount(order);
-        // Per-card A/B accounting follows its logical opening flag, independently of a transfer's
-        // physical long/short side. The immutable order and fill keep the actual wire direction.
+        // Per-card A/B accounting follows its logical opening flag. The immutable
+        // order and fill keep the actual wire direction.
         let order_owner = order.intent.ownership.as_ref().expect("owned order");
         let signed = if order_owner.opening == (order_owner.leg == EpisodeLeg::Long) {
             effective
@@ -1827,7 +1817,6 @@ mod tests {
 
     fn owner(side: EpisodeLeg, opening: bool) -> OrderOwnership {
         OrderOwnership {
-            transfer: None,
             hedging: "fs-card".into(),
             long: leg("contract", MarketType::UsdmFutures),
             short: leg("spot", MarketType::Spot),

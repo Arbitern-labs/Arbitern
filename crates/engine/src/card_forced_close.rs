@@ -104,7 +104,6 @@ impl CardForcedCloses {
                 // Forced-close cleanup handles SF/FF/SR/FR. Spot targets may only be sold; FS has no
                 // borrowed spot position in this application and SS has no liquidation leg.
                 if remaining.is_zero()
-                    || record.execution.card_options.transfer.is_some()
                     || PairMarketKind::from_market_type(h.short.market_type)
                         != PairMarketKind::Contract
                     || owner
@@ -161,7 +160,6 @@ impl CardForcedCloses {
                 }
                 shares.push(ForcedFillShare {
                     ownership: OrderOwnership {
-                        transfer: None,
                         hedging: h.id.clone(),
                         long: h.long.clone(),
                         short: h.short.clone(),
@@ -199,9 +197,8 @@ impl CardForcedCloses {
             if liquidation {
                 for record in &records {
                     let h = &record.state.hedging;
-                    if record.execution.card_options.transfer.is_some()
-                        || PairMarketKind::from_market_type(h.short.market_type)
-                            != PairMarketKind::Contract
+                    if PairMarketKind::from_market_type(h.short.market_type)
+                        != PairMarketKind::Contract
                     {
                         continue;
                     }

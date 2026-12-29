@@ -18,9 +18,6 @@ pub async fn card_funding_snapshot(
 ) -> CardFundingSnapshot {
     let mut cards = Vec::new();
     for record in records {
-        if record.execution.card_options.transfer.is_some() {
-            continue;
-        }
         let h = &record.state.hedging;
         let mut legs = Vec::new();
         for (leg, side, sign) in [

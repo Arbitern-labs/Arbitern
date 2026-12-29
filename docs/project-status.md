@@ -1,5 +1,7 @@
 # 項目狀態
 
+移除移倉（2026-12-29 用戶決定）。卡片設置 `card_options.transfer`、執行器分支和界面選項已刪除，下文提到移倉的條目是歷史記錄。
+
 Gate Stock 公共 BBO 例外（2026-12-04，用戶批准）：`stock.orderbooks` 同幀只提供雙邊價格；只有現有 `/stock/symbols/detail` instrument metadata 已緩存正 `max_order_volume` 時，才同時作爲 bid/ask size 建立/保留 WS 訂閱，metadata 不可用或無效時撤銷/不建立訂閱並 fail closed。該 size 是下單容量假設，不是實測流動性；freshness、plausibility 與部分成交後的正常 pending/repair 語義保持不變。Core v1 的四字段 BBO schema 不變，消費者不得把這些 size 當作盤口深度；UI 和 debug tick 表標示爲「假定量」/`assumed`。
 
 插件改造第 5 步完成過渡清理。公開 Core v1 使用工作臺簽發的操作者令牌，受管插件使用 Core 簽發的短期實例令牌。面板清單來自 SQLite 安裝記錄，刪除跨重啓保留，操作者可顯式重裝內置套件。見[插件運行時](plugin-runtime.md)。

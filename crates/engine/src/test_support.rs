@@ -57,7 +57,6 @@ pub(crate) async fn seed_owned_position(
                 intent_id: client.to_string(),
                 strategy_id: None,
                 ownership: Some(OrderOwnership {
-                    transfer: None,
                     hedging: hedging.id.clone(),
                     long: hedging.long.clone(),
                     short: hedging.short.clone(),
