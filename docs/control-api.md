@@ -213,7 +213,7 @@ PWA 運行中歷史圖顯式傳 `from/to`，默認最近 6 小時；用戶可選
 
 目錄頁返回 `version`、當前篩選條件下的完整 `total`、`items` 和下一頁 `cursor`。每個 item 包含 `venue`、`market_type`、交易所原生 `instrument`、可讀 `name`、`base_asset` 與 `quote_asset`；`limit` 被限制爲 1–100。`total` 用於顯示本地目錄覆蓋規模，是否漏採必須再運行官方集合差分審計。
 
-Hedging 列表/詳情的只讀記錄增加可選 `execution_diagnostic: {code, message} | null`，來自當前 Worker 最近一次 Tick 的類型化結果；查詢時才生成安全中文文案，不從日誌推斷執行狀態。`opening-balance-unavailable` 表示現金產品缺少餘額數據，`opening-balance-below-minimum` 表示現金真實可用額不足，`order-quantity-rounded-to-zero` 包含本批可用金額、共同步長及開倉時滿足兩腿 minQuantity/minNotional 的最低預算，而非僅一個步長的金額。`opening-amount-below-minimum` 表示計劃數量非零但原有數量/金額過濾器未通過，並給出每腿最低預算。`opening-block-above-capacity` 僅在普通策略兩腿空倉時出現，表示最小開倉塊（含兩腿最小數量、minNotional 與共同步長）超過規模上限扣 0.618 預留後的容量，給出最小塊數量、約合金額、規模上限與可容納金額。恢復/無需下單時爲空；已有平衡持倉且剩餘開倉額度不足一批時同樣返回空診斷，不要求用戶調整額度。停用或重建 Worker 不保留舊診斷。該字段不是新的執行開關、持久化狀態或下單觸發源。
+Hedging 列表/詳情的只讀記錄增加可選 `execution_diagnostic: {code, message} | null`，來自當前 Worker 最近一次 Tick 的類型化結果；查詢時才生成安全中文文案，不從日誌推斷執行狀態。`opening-balance-unavailable` 表示現金產品缺少餘額數據，`opening-balance-below-minimum` 表示現金真實可用額不足，`order-quantity-rounded-to-zero` 包含本批可用金額、共同步長及開倉時滿足兩腿 minQuantity/minNotional 的最低預算，而非僅一個步長的金額。`opening-amount-below-minimum` 表示計劃數量非零但原有數量/金額過濾器未通過，並給出每腿最低預算。`opening-block-above-capacity` 僅在普通策略兩腿空倉時出現，表示最小開倉塊（含兩腿最小數量、minNotional 與共同步長）超過規模上限扣 0.618 預留後的容量，給出最小塊數量、約合金額、規模上限與可容納金額。`funds-opening-disabled` 表示交易所因資金不足拒單後已自動禁開，說明哪一腿不足、多出的倉位處理進度和恢復方式，直到更新請求以 `disable_open: false` 關閉禁開。恢復/無需下單時爲空；已有平衡持倉且剩餘開倉額度不足一批時同樣返回空診斷，不要求用戶調整額度。停用或重建 Worker 不保留舊診斷。該字段不是新的執行開關、持久化狀態或下單觸發源。
 
 ### 策略每腿槓桿
 
@@ -379,7 +379,7 @@ Hedging 兩腿 `position` 返回該卡片訂單歸屬的數量與成本均價；
 
 風險閾值爲 0 時禁用；普通止損使用 bps，FR/SR 使用 A/B 比值；`runtime_state.stop_loss_closing` 表示止損已觸發、仍在只減倉平倉到持平，`runtime_state.stop_loss_at_ms` 爲最近一次有倉位時止損觸發的毫秒時間（價差圖標“止損”）；更新省略保留，止損或 AB 顯式 `null` 清除。AB 僅 SF/SS；滿倉禁開僅普通策略。SR 使用 A 現貨/B 合約和固定價值比例 1，FR 使用兩條合約腿。
 
-333ms 掃描器按原身份查詢，發送年齡和重查間隔爲 4.8 秒，Gate CrossEx 爲 600ms。Tick 發現 pending 超過 8 秒時，普通最多總計 2 次調用、風險減倉最多 12 次，重調保留原數量並使用新 ID；兩個 pending 或次數耗盡停止卡片。舊 ID 仍可查詢；active/update 不清除 stopTrade，風險一次恢復可清除。啓動從賬本恢復未決原身份供確認，卡片 stop/AB/重調次數不持久化。
+333ms 掃描器按原身份查詢，發送年齡和重查間隔爲 4.8 秒，Gate CrossEx 爲 600ms。同一卡片有未查清訂單時不下新單，也不換 ID 重發。舊 ID 仍可查詢；active/update 不清除 stopTrade，顯式再平衡可清除。啓動從賬本恢復未決原身份供確認，卡片 stopTrade 不持久化。
 
 ## 卡片操作接口（2026-09-23）
 
@@ -396,7 +396,7 @@ Hedging 兩腿 `position` 返回該卡片訂單歸屬的數量與成本均價；
 | POST `/profits` | `{ "amount": "-1.25", "remark": "修正" }` | 新增手工收益，返回數組；不改成交賬本 |
 | DELETE `/profits/{profit_id}` | 無 | 204，僅刪除本卡片的該收益 |
 
-卡片列表/詳情另返回 `runtime_state`：`worker_running/stopped/single_leg/disable_open/risk_reduction/risk_recovery_used`、`ab_pending`、`rebalance`、pending 的 client ID/次數/年齡，以及 `close_ladder`：有平倉階梯時爲最近一次信號 Tick 實際比較的平倉檔 `{index, threshold, unexecutable}`，`unexecutable` 列出持倉已到、但按原生定量（如單腿最小數量單位）無法下單而被跳過的保留檔下標；無平倉階梯、強減或一鍵開倉 Tick 時爲 null。該字段只讀展示，不參與下單。`disabled` 不表示風險強減 Worker 已退出；維護暫停才 join 所有下單者。卡片賬務和不可變審計是兩套明確標註的查詢，收益列表不會僞裝成真實資金費賬單。
+卡片列表/詳情另返回 `runtime_state`：`worker_running/stopped/single_leg/disable_open/risk_reduction`、`rebalance`、pending 的 client ID/年齡，以及 `close_ladder`：有平倉階梯時爲最近一次信號 Tick 實際比較的平倉檔 `{index, threshold, unexecutable}`，`unexecutable` 列出持倉已到、但按原生定量（如單腿最小數量單位）無法下單而被跳過的保留檔下標；無平倉階梯、強減或一鍵開倉 Tick 時爲 null。該字段只讀展示，不參與下單。`disabled` 不表示風險強減 Worker 已退出；維護暫停才 join 所有下單者。卡片賬務和不可變審計是兩套明確標註的查詢，收益列表不會僞裝成真實資金費賬單。
 
 最大參考塊缺省 100、合約槓桿缺省 1；普通止損可爲零或負數。FR 的請求價值比例不在 [0.1,10] 時規範化爲 1，存量讀取和編輯也使用同一回退。
 

@@ -82,9 +82,8 @@ pub struct PendingOrder {
     not_found_streak: u32,
     pub resolved: bool,
     resolved_at: Option<Instant>,
-    /// Submission attempts include the original order. Superseded identities remain
-    /// queryable for audit, but no longer own the card's active pending descriptor.
-    pub attempts: u32,
+    /// An operator rebalance superseded this order. It stays queryable for audit, but no longer
+    /// blocks the card.
     pub superseded: bool,
 }
 
@@ -294,7 +293,7 @@ impl AccountMirror {
                 observed_at_ns: 0,
                 source: "restored-order-ownership".into(),
             };
-            if let Some(token) = self.begin_order_intent(seed, delta, order, None).await
+            if let Some(token) = self.begin_order_intent(seed, delta, order).await
                 && let Some(pending) = pending_order_mut(&mut *self.state.write().await, &token)
             {
                 pending.locator.venue_order_id = venue_order_id;
@@ -655,32 +654,14 @@ impl AccountMirror {
             .collect()
     }
 
-    /// Registers before submission. A card retry replaces the active descriptor while keeping
-    /// the previous identity queryable; late facts still reconcile the original order.
+    /// Registers before submission, so late facts always reconcile the original order.
     pub async fn begin_order_intent(
         &self,
         seed: AccountPosition,
         delta: Decimal,
         order: SubmitOrder,
-        retry: Option<&PositionIntentToken>,
     ) -> Option<PositionIntentToken> {
         let mut state = self.state.write().await;
-        let attempts = if let Some(previous) = retry {
-            if previous.key != seed.key {
-                return None;
-            }
-            let pending = pending_order_mut(&mut state, previous)?;
-            if pending.resolved
-                || pending.superseded
-                || pending.order.client_order_id == order.client_order_id
-            {
-                return None;
-            }
-            pending.superseded = true;
-            pending.attempts.saturating_add(1)
-        } else {
-            1
-        };
         state.clock = state.clock.saturating_add(1);
         state.next_intent_id = state.next_intent_id.saturating_add(1);
         let token = PositionIntentToken {
@@ -712,7 +693,6 @@ impl AccountMirror {
                 not_found_streak: 0,
                 resolved: false,
                 resolved_at: None,
-                attempts,
                 superseded: false,
             },
         });
@@ -1322,13 +1302,7 @@ impl AccountMirror {
         if matching_intents.iter().any(|(_, accepted, _)| !accepted) {
             return;
         }
-        let terminal = (order.status.is_terminal()
-            && !retains_zero_fill_terminal(
-                order.key.account.venue,
-                order.key.market_type,
-                order.filled_quantity,
-            ))
-        .then(|| {
+        let terminal = order.status.is_terminal().then(|| {
             matching_intents
                 .into_iter()
                 .filter_map(|(token, _, resolved)| (!resolved).then_some(token))
@@ -1348,16 +1322,6 @@ impl AccountMirror {
             settle_intent(&mut state, &token, filled, version);
         }
     }
-}
-
-// Preserve terminal zero-fill orders on Binance Spot so retry callbacks can observe them.
-fn retains_zero_fill_terminal(
-    venue: arb_domain::Venue,
-    market: MarketType,
-    filled: Decimal,
-) -> bool {
-    arb_domain::product_execution_policy(venue, market).retain_zero_fill_terminal
-        && filled <= Decimal::ZERO
 }
 
 fn spot_position_key(leg: &HedgingLeg) -> PositionKey {
@@ -1958,9 +1922,7 @@ mod tests {
             order.instrument.clone_from(&seed.key.instrument);
             order.position_side = seed.key.side;
             order.quantity = delta.abs();
-            self.begin_order_intent(seed, delta, order, None)
-                .await
-                .unwrap()
+            self.begin_order_intent(seed, delta, order).await.unwrap()
         }
     }
 
@@ -1989,12 +1951,7 @@ mod tests {
             submitted.order_type = arb_domain::OrderType::Market;
             submitted.quote_quantity = Some(Decimal::from(300));
             let token = mirror
-                .begin_order_intent(
-                    position(0, None),
-                    submitted.quantity,
-                    submitted.clone(),
-                    None,
-                )
+                .begin_order_intent(position(0, None), submitted.quantity, submitted.clone())
                 .await
                 .unwrap();
             let filled = Decimal::new(301, 2);
@@ -2051,7 +2008,6 @@ mod tests {
                 position(0, Some(1)),
                 Decimal::from(3),
                 submitted_order("client-order-1"),
-                None,
             )
             .await
             .unwrap();
@@ -2094,12 +2050,7 @@ mod tests {
         mirror.apply_position_frame(position(0, Some(1))).await;
         let original = submitted_order("client-order-1");
         let token = mirror
-            .begin_order_intent(
-                position(0, Some(1)),
-                Decimal::from(3),
-                original.clone(),
-                None,
-            )
+            .begin_order_intent(position(0, Some(1)), Decimal::from(3), original.clone())
             .await
             .unwrap();
         let checkpoint = mirror.begin_reconcile(&account()).await;
@@ -2144,17 +2095,6 @@ mod tests {
             mirror.position(&token.key).await.unwrap().quantity,
             Decimal::ONE
         );
-        assert!(
-            mirror
-                .begin_order_intent(
-                    position(0, None),
-                    Decimal::from(3),
-                    submitted_order("retry"),
-                    Some(&token)
-                )
-                .await
-                .is_none()
-        );
         let checkpoint = mirror.begin_reconcile(&account()).await;
         mirror
             .reconcile_snapshot(checkpoint, snapshot(vec![position(1, None)]))
@@ -2168,50 +2108,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retry_replaces_active_descriptor_and_late_original_fill_stays_accounted() {
+    async fn superseded_order_frees_the_card_and_its_late_fill_stays_accounted() {
         let mirror = mirror();
         let token = mirror
             .begin_order_intent(
                 position(0, None),
                 Decimal::from(3),
                 submitted_order("client-order-1"),
-                None,
-            )
-            .await
-            .unwrap();
-        let replacement = mirror
-            .begin_order_intent(
-                position(0, None),
-                Decimal::from(3),
-                submitted_order("retry"),
-                Some(&token),
             )
             .await
             .unwrap();
         let pending = mirror
             .pending_orders(&account(), MarketType::UsdmFutures, "BTCUSDT")
             .await;
-        assert_eq!(pending.len(), 2);
-        assert!(pending[0].superseded);
-        assert_eq!(pending[1].attempts, 2);
-        assert_eq!(
-            mirror.position(&token.key).await.unwrap().quantity,
-            Decimal::from(3)
-        );
+        mirror.supersede_strategy_orders(&pending).await;
+        let pending = mirror
+            .pending_orders(&account(), MarketType::UsdmFutures, "BTCUSDT")
+            .await;
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].superseded && !pending[0].resolved);
         mirror
             .apply_order_frame(order(OrderStatus::Cancelled, 1, 2))
             .await;
-        let pending = mirror
-            .pending_orders(&account(), MarketType::UsdmFutures, "BTCUSDT")
-            .await;
-        assert!(
-            pending
-                .iter()
-                .any(|p| p.token == replacement && !p.resolved)
-        );
         assert_eq!(
             mirror.position(&token.key).await.unwrap().quantity,
-            Decimal::from(4)
+            Decimal::ONE
         );
     }
 
@@ -2223,7 +2144,6 @@ mod tests {
                 position(0, None),
                 Decimal::from(3),
                 submitted_order("client-order-1"),
-                None,
             )
             .await
             .unwrap();
@@ -2240,7 +2160,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn binance_spot_ws_zero_fill_terminal_retains_pending_intent() {
+    async fn binance_spot_ws_zero_fill_terminal_releases_the_order() {
         let mirror = mirror();
         let mut seed = position(0, None);
         seed.key.market_type = MarketType::Spot;
@@ -2249,8 +2169,8 @@ mod tests {
         submitted.market_type = MarketType::Spot;
         submitted.side = OrderSide::Sell;
         submitted.position_side = PositionSide::OneWay;
-        let token = mirror
-            .begin_order_intent(seed, Decimal::from(3), submitted, None)
+        mirror
+            .begin_order_intent(seed, Decimal::from(3), submitted)
             .await
             .unwrap();
 
@@ -2258,12 +2178,12 @@ mod tests {
             .apply_order_frame(spot_order(OrderStatus::Cancelled, 0, 2))
             .await;
 
-        let pending = mirror
-            .pending_orders(&account(), MarketType::Spot, "BTCUSDT")
-            .await;
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].token, token);
-        assert!(!pending[0].resolved);
+        assert!(
+            mirror
+                .pending_orders(&account(), MarketType::Spot, "BTCUSDT")
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -2277,7 +2197,7 @@ mod tests {
         submitted.side = OrderSide::Sell;
         submitted.position_side = PositionSide::OneWay;
         let token = mirror
-            .begin_order_intent(seed, Decimal::from(3), submitted, None)
+            .begin_order_intent(seed, Decimal::from(3), submitted)
             .await
             .unwrap();
         let locator = mirror
@@ -2322,7 +2242,7 @@ mod tests {
             let mut order = submitted_order("query-delay");
             order.market_type = market;
             let token = mirror
-                .begin_order_intent(seed, Decimal::ONE, order, None)
+                .begin_order_intent(seed, Decimal::ONE, order)
                 .await
                 .unwrap();
             assert!(mirror.claim_order_query(&token, false).await);
@@ -2341,7 +2261,6 @@ mod tests {
                 position(0, None),
                 Decimal::from(3),
                 submitted_order("client-order-1"),
-                None,
             )
             .await
             .unwrap();
@@ -2390,7 +2309,6 @@ mod tests {
                 position(0, None),
                 Decimal::from(3),
                 submitted_order("client-order-1"),
-                None,
             )
             .await
             .unwrap();
@@ -2431,7 +2349,6 @@ mod tests {
                 position(0, Some(1)),
                 Decimal::from(3),
                 submitted_order("client-order-1"),
-                None,
             )
             .await
             .unwrap();
@@ -2465,7 +2382,6 @@ mod tests {
                 position(0, None),
                 Decimal::from(3),
                 submitted_order("client-order-1"),
-                None,
             )
             .await
             .unwrap();
@@ -2713,7 +2629,6 @@ mod tests {
                 position(0, Some(1)),
                 Decimal::from(3),
                 submitted_order("client-order-1"),
-                None,
             )
             .await
             .unwrap();

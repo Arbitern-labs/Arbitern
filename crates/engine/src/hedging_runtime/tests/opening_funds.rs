@@ -7,6 +7,12 @@
 //! 盘口按源时间 freshness 准入；有限阶梯平仓可低于开仓最小块且仍走双腿计划，零档保持全平，
 //! 异常停单、停用与风险强减有独立顺序。
 
+mod leg_completion;
+
+use super::super::executor::{
+    self, LegTargets, PlannedPairBatch, TargetExecutionContext, TargetExecutionSize,
+    leg_available_opening_balance, plan_order_legs,
+};
 use super::*;
 use crate::{AccountExecutionPorts, OpeningBalancePolicy};
 use crate::{ExchangeEventHub, MarketChangeHub, MarketStore, RuntimeHedgingStore, TickStore};
@@ -135,7 +141,6 @@ async fn opening_fixture(
     let runtime_store = Arc::new(RuntimeHedgingStore::new());
     let runtime = Arc::new(RuntimeHedgingState {
         record: runtime_store.install(record).await,
-        spread_cycle_phase: Mutex::new(None),
         ratio_ranges: Mutex::new((None, None)),
         card: runtime_store.card("opening-funds").await,
         observation: Mutex::new(None),
@@ -295,17 +300,6 @@ impl OpeningFixture {
             .unwrap();
     }
 
-    // These checks exercise the shared amount/prepare planner directly. The former fixed-target
-    // strategy is no longer a production trigger; Tick tests below use ordinary/FR signals.
-    async fn evaluate_target_plan(&self) {
-        let result = self
-            .worker
-            .execute_resolved_target(self.context().await)
-            .await
-            .unwrap();
-        *self.runtime.observation.lock().await = Some(result);
-    }
-
     async fn balance(&self, leg: &HedgingLeg, available: Decimal) {
         accounts_apply_balance(&self.accounts, leg, available).await;
     }
@@ -389,6 +383,7 @@ impl OpeningFixture {
                 .resolve(&hedging_account_scope(&self.short), self.short.market_type)
                 .await
                 .unwrap(),
+            unresolved: self.worker.unresolved_legs("opening-funds").await,
             now_ns: unix_timestamp_ns().unwrap(),
         }
     }
@@ -533,20 +528,9 @@ async fn both_exchange_margin_legs_place_without_cash_balances() {
         false,
     )
     .await;
-    let context = fixture.context().await;
-    assert_eq!(
-        fixture
-            .worker
-            .resolve_opening_balance_limit(&context, Decimal::from(10), true)
-            .await
-            .unwrap()
-            .unwrap(),
-        None,
-        "margin exemption must not fabricate an unlimited Decimal cash balance"
-    );
     fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate_target_plan().await;
-    assert_pair_orders(&fixture.submissions(), Decimal::TWO, false);
+    fixture.evaluate().await;
+    assert_pair_orders(&fixture.submissions(), Decimal::new(121, 2), false);
 }
 
 #[tokio::test]
@@ -568,7 +552,7 @@ async fn missing_or_zero_cash_on_one_cash_leg_blocks_both_orders() {
             fixture.balance(&fixture.long.clone(), available).await;
         }
         fixture.publish_bbo(10, 10, 0).await;
-        fixture.evaluate_target_plan().await;
+        fixture.evaluate().await;
         assert!(fixture.submissions().is_empty());
         assert!(matches!(
             fixture.observation().await,
@@ -595,9 +579,21 @@ async fn one_cash_leg_caps_pair_while_margin_peer_has_no_cash_row() {
     fixture
         .balance(&fixture.long.clone(), Decimal::from(12))
         .await;
+    // 12 cannot carry the smallest block at its worst price; 13 can.
     fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate_target_plan().await;
-    assert_pair_orders(&fixture.submissions(), Decimal::new(118, 2), false);
+    fixture.evaluate().await;
+    assert!(fixture.submissions().is_empty());
+    assert!(matches!(
+        fixture.observation().await,
+        HedgingTickObservation::OpeningBalanceInsufficient { role: "long", .. }
+    ));
+    assert_running_untouched(&fixture).await;
+    fixture
+        .balance(&fixture.long.clone(), Decimal::from(13))
+        .await;
+    fixture.publish_bbo(10, 10, 0).await;
+    fixture.evaluate().await;
+    assert_pair_orders(&fixture.submissions(), Decimal::new(121, 2), false);
 }
 
 #[tokio::test]
@@ -618,11 +614,23 @@ async fn two_cash_legs_use_the_smaller_available_balance() {
         .balance(&fixture.long.clone(), Decimal::from(100))
         .await;
     fixture
-        .balance(&fixture.short.clone(), Decimal::from(12))
+        .balance(&fixture.short.clone(), Decimal::from(11))
+        .await;
+    // 11 cannot carry the smallest block at its worst price; 13 can.
+    fixture.publish_bbo(10, 10, 0).await;
+    fixture.evaluate().await;
+    assert!(fixture.submissions().is_empty());
+    assert!(matches!(
+        fixture.observation().await,
+        HedgingTickObservation::OpeningBalanceInsufficient { role: "short", .. }
+    ));
+    assert_running_untouched(&fixture).await;
+    fixture
+        .balance(&fixture.short.clone(), Decimal::from(13))
         .await;
     fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate_target_plan().await;
-    assert_pair_orders(&fixture.submissions(), Decimal::new(118, 2), false);
+    fixture.evaluate().await;
+    assert_pair_orders(&fixture.submissions(), Decimal::new(121, 2), false);
 }
 
 #[tokio::test]
@@ -647,14 +655,14 @@ async fn closing_ignores_cash_balance_gate() {
     // opening cash gates for reductions.
     fixture.evaluate().await;
     assert!(fixture.submissions().is_empty());
-    let mut context = fixture.context().await;
-    context.long_actual.quantity = Decimal::new(1, 2);
-    context.short_actual.quantity = Decimal::new(1, 2);
-    fixture
-        .worker
-        .execute_resolved_target(context)
-        .await
-        .unwrap();
+    {
+        let mut record = fixture.runtime.record.write().await;
+        record.state.hedging.status = HedgingStatus::Running;
+        record.state.hedging.params[1] = Some(Decimal::from(20_000));
+        record.state.hedging.params[2] = Some(Decimal::from(10_000));
+    }
+    fixture.publish_bbo(10, 10, 0).await;
+    fixture.evaluate().await;
     assert_pair_orders(&fixture.submissions(), Decimal::new(1, 2), true);
 }
 
@@ -673,17 +681,14 @@ async fn zero_point_zero_one_step_reports_pair_minimum_and_does_not_place() {
     )
     .await;
     fixture.publish_bbo(1929, 1953, 0).await;
-    fixture.evaluate_target_plan().await;
+    fixture.evaluate().await;
     assert!(fixture.submissions().is_empty());
     assert!(matches!(
         fixture.observation().await,
-        HedgingTickObservation::OrderQuantityZero {
-            selected_notional,
-            common_step,
-            minimum_opening_notional: Some(minimum_opening_notional),
-        } if selected_notional == Decimal::ZERO
-            && common_step == Decimal::new(1, 2)
-            && minimum_opening_notional == Decimal::new(39058, 3)
+        HedgingTickObservation::OpeningBlockAboveCapacity {
+            minimum_quantity,
+            ..
+        } if minimum_quantity == Decimal::new(1, 2)
     ));
 }
 
@@ -844,13 +849,24 @@ async fn prepare_rejection_stops_both_openings_and_reports_the_error() {
     );
 }
 
+/// A shortage seen only in the local cache sends nothing and leaves no trace on the card.
+async fn assert_running_untouched(fixture: &OpeningFixture) {
+    assert_eq!(
+        fixture.runtime.record.read().await.state.hedging.status,
+        HedgingStatus::Running
+    );
+    let card = fixture.runtime.card.lock().await;
+    assert!(!card.stopped && !card.disable_open && !card.pause_to_persist);
+    assert!(card.execution_error.is_none() && card.funds_shortage.is_none());
+}
+
 #[tokio::test]
-async fn opening_cash_shortage_disables_the_card_once_instead_of_repeating() {
+async fn cached_margin_shortage_does_not_use_up_the_order_rate_of_other_cards() {
     let mut fixture = opening_fixture(
         (10, 10),
         notional(50),
         (
-            OpeningBalancePolicy::CashAvailable,
+            OpeningBalancePolicy::ExchangeMargin,
             OpeningBalancePolicy::ExchangeMargin,
         ),
         HedgingStatus::Running,
@@ -858,76 +874,53 @@ async fn opening_cash_shortage_disables_the_card_once_instead_of_repeating() {
         false,
     )
     .await;
-    fixture.balance(&fixture.long.clone(), Decimal::ZERO).await;
-    fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate().await;
-    assert!(fixture.submissions().is_empty());
-    assert_eq!(
-        fixture.runtime.record.read().await.state.hedging.status,
-        HedgingStatus::Disabled
-    );
-    {
-        let card = fixture.runtime.card.lock().await;
-        assert!(card.stopped && card.funds_paused && card.pause_to_persist);
-        assert!(
-            card.execution_error
-                .as_ref()
-                .unwrap()
-                .contains("可用余额 0")
-        );
+    let now_ns = unix_timestamp_ns().unwrap();
+    fixture
+        .runtime
+        .record
+        .write()
+        .await
+        .execution
+        .short_leverage = Some(Decimal::ONE);
+    fixture
+        .accounts
+        .apply_risk_frame(arb_domain::AccountRisk {
+            account: hedging_account_scope(&fixture.short),
+            market_type: fixture.short.market_type,
+            liquidation_probability: None,
+            risk_metrics: vec![arb_domain::RiskMetric::available_margin(
+                Some(Decimal::ONE),
+                "USDT",
+                now_ns,
+                "test",
+            )],
+            source_version: Some(1),
+            observed_at_ns: now_ns,
+            source: "test".into(),
+        })
+        .await;
+    for _ in 0..12 {
+        fixture.publish_bbo(10, 10, 0).await;
+        fixture.evaluate().await;
+        assert!(matches!(
+            fixture.observation().await,
+            HedgingTickObservation::ExecutionResult {
+                second: "margin-insufficient",
+                ..
+            }
+        ));
     }
-    // A later signal Tick neither re-evaluates the shortage nor replaces the kept reason.
-    fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate().await;
     assert!(fixture.submissions().is_empty());
+    assert_running_untouched(&fixture).await;
     assert!(
         fixture
-            .runtime
-            .card
-            .lock()
+            .worker
+            .runtime_hedgings
+            .allows_trades(
+                &[&fixture.long, &fixture.short],
+                unix_timestamp_ns().unwrap()
+            )
             .await
-            .execution_error
-            .as_ref()
-            .unwrap()
-            .contains("可用余额 0")
-    );
-}
-
-#[tokio::test]
-async fn exchange_funds_rejection_disables_the_card_instead_of_stop_trade() {
-    let fixture = opening_fixture(
-        (10, 10),
-        notional(50),
-        (
-            OpeningBalancePolicy::ExchangeMargin,
-            OpeningBalancePolicy::ExchangeMargin,
-        ),
-        HedgingStatus::Running,
-        Decimal::ONE,
-        false,
-    )
-    .await;
-    let failed = LegExecutionResult::PreparationFailed(
-        OrderExecutionError::insufficient_funds("-2019", "Margin is insufficient.")
-            .during("设置杠杆 2x"),
-    );
-    record_execution_errors(
-        &fixture.worker.runtime_hedgings,
-        &fixture.worker.id,
-        &[(&fixture.short, &failed)],
-    )
-    .await;
-    assert_eq!(
-        fixture.runtime.record.read().await.state.hedging.status,
-        HedgingStatus::Disabled
-    );
-    let card = fixture.runtime.card.lock().await;
-    assert!(card.funds_paused && card.stopped);
-    assert!(
-        card.execution_error
-            .as_ref()
-            .unwrap()
-            .contains("code -2019")
     );
 }
 
@@ -1018,8 +1011,8 @@ async fn automatic_close_uses_selected_mode_and_directional_taker_depth() {
                     ]
                 };
             }
-            *fixture.runtime.spread_cycle_phase.lock().await =
-                Some(SpreadThresholdCyclePhase::Holding);
+            // The seeded ratio legs differ in cost; keep this test on pair sizing.
+            fixture.runtime.card.lock().await.single_leg = strategy == FUTURES_RATIO_STRATEGY_ID;
             let mut revision = None;
             let mut observation = TickLogState::default();
             if mode != arb_domain::TradingMode::Boost {
@@ -1084,9 +1077,14 @@ async fn automatic_close_uses_selected_mode_and_directional_taker_depth() {
                 )
                 .await
                 .unwrap();
+                let orders = fixture.submissions();
                 assert!(
-                    fixture.submissions().is_empty(),
-                    "a disappeared exit must not latch zero"
+                    orders.is_empty(),
+                    "a disappeared exit must not latch zero: {strategy} {mode:?} {:?}",
+                    orders
+                        .iter()
+                        .map(|o| (o.label, o.order.side, o.order.quantity))
+                        .collect::<Vec<_>>()
                 );
                 assert_eq!(
                     fixture.runtime.record.read().await.state.hedging.quantity,
@@ -1096,38 +1094,48 @@ async fn automatic_close_uses_selected_mode_and_directional_taker_depth() {
             // FR evaluates at most once per 20ms.
             tokio::time::sleep(Duration::from_millis(21)).await;
             // Closing consumes long bid size 2 / short ask size 3, not opening's 7 / 9.
-            let now_ns = unix_timestamp_ns().unwrap();
-            for (leg, bid, ask, bid_size, ask_size) in [
-                (&fixture.long, 109, 111, 2, 7),
-                (&fixture.short, 99, 101, 9, 3),
-            ] {
-                fixture
-                    .ticks
-                    .apply(
-                        MarketFrame::new(
-                            hedging_pair_id(leg),
-                            None,
-                            now_ns,
-                            0,
-                            [
-                                (TickType::BidPrice, Decimal::new(bid, 1)),
-                                (TickType::AskPrice, Decimal::new(ask, 1)),
-                                (TickType::BidSize, Decimal::from(bid_size)),
-                                (TickType::AskSize, Decimal::from(ask_size)),
-                            ],
+            // The reappeared exit has to hold for the whole wait again.
+            let waits: &[u64] = if mode == arb_domain::TradingMode::Boost {
+                &[0]
+            } else {
+                &[0, 310]
+            };
+            for wait_ms in waits {
+                assert!(fixture.submissions().is_empty());
+                tokio::time::sleep(Duration::from_millis(*wait_ms)).await;
+                let now_ns = unix_timestamp_ns().unwrap();
+                for (leg, bid, ask, bid_size, ask_size) in [
+                    (&fixture.long, 109, 111, 2, 7),
+                    (&fixture.short, 99, 101, 9, 3),
+                ] {
+                    fixture
+                        .ticks
+                        .apply(
+                            MarketFrame::new(
+                                hedging_pair_id(leg),
+                                None,
+                                now_ns,
+                                0,
+                                [
+                                    (TickType::BidPrice, Decimal::new(bid, 1)),
+                                    (TickType::AskPrice, Decimal::new(ask, 1)),
+                                    (TickType::BidSize, Decimal::from(bid_size)),
+                                    (TickType::AskSize, Decimal::from(ask_size)),
+                                ],
+                            )
+                            .unwrap(),
                         )
-                        .unwrap(),
-                    )
-                    .await
-                    .unwrap();
+                        .await
+                        .unwrap();
+                }
+                Box::pin(
+                    fixture
+                        .worker
+                        .evaluate_tick(&mut revision, &mut observation),
+                )
+                .await
+                .unwrap();
             }
-            Box::pin(
-                fixture
-                    .worker
-                    .evaluate_tick(&mut revision, &mut observation),
-            )
-            .await
-            .unwrap();
             let orders = fixture.submissions();
             assert_eq!(orders.len(), 2);
             let long_quantity = if strategy == FUTURES_RATIO_STRATEGY_ID {
@@ -1163,7 +1171,8 @@ async fn automatic_close_uses_selected_mode_and_directional_taker_depth() {
                 };
                 assert_eq!(submission.order.side, side);
                 assert_eq!(submission.order.limit_price, price);
-                assert_eq!(submission.order.order_type, arb_domain::OrderType::Market);
+                assert_eq!(submission.order.order_type, arb_domain::OrderType::Limit);
+                assert_eq!(submission.order.time_in_force, arb_domain::TimeInForce::Ioc);
             }
         }
     }
@@ -1404,11 +1413,13 @@ async fn unfillable_opening_remainder_is_silent_and_still_closes_on_exit_tick() 
     fixture
         .set_positions(Decimal::new(53, 2), Decimal::new(53, 2))
         .await;
-    *fixture.runtime.observation.lock().await = Some(HedgingTickObservation::OrderQuantityZero {
-        selected_notional: Decimal::ZERO,
-        common_step: Decimal::new(1, 2),
-        minimum_opening_notional: Some(Decimal::TEN),
-    });
+    *fixture.runtime.observation.lock().await =
+        Some(HedgingTickObservation::OpeningBlockAboveCapacity {
+            minimum_quantity: Decimal::ONE,
+            minimum_notional: Decimal::TEN,
+            capacity_notional: Decimal::ZERO,
+            position_limit: Decimal::TEN,
+        });
     fixture.evaluate().await;
     assert!(fixture.submissions().is_empty());
     assert!(matches!(
@@ -1475,7 +1486,6 @@ async fn standard_wait_requires_a_new_tick_and_does_not_latch_a_disappeared_sign
             reason: "mode-signal-wait"
         }
     ));
-    assert!(fixture.runtime.spread_cycle_phase.lock().await.is_none());
     assert!(
         !fixture
             .worker
@@ -1507,15 +1517,19 @@ async fn standard_wait_requires_a_new_tick_and_does_not_latch_a_disappeared_sign
         fixture.submissions().is_empty(),
         "the disappeared entry signal must be recalculated"
     );
-    fixture.publish_bbo(10, 11, 0).await;
-    Box::pin(
-        fixture
-            .worker
-            .evaluate_tick(&mut revision, &mut observation),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fixture.submissions().len(), 2);
+    // The wait starts over once the signal is back.
+    for (wait_ms, orders) in [(0, 0), (120, 2)] {
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        fixture.publish_bbo(10, 11, 0).await;
+        Box::pin(
+            fixture
+                .worker
+                .evaluate_tick(&mut revision, &mut observation),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fixture.submissions().len(), orders);
+    }
 }
 
 #[tokio::test]
@@ -1586,10 +1600,11 @@ async fn normal_batches_follow_thinner_depth_and_live_exchange_minimum() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One leveraged-margin scenario table keeps the boundary visible.
-async fn contract_margin_uses_leverage_and_shrinks_to_the_minimum_block_before_pausing() {
+async fn contract_margin_uses_leverage_and_shrinks_to_the_minimum_block_without_changing_the_card()
+{
     // Depth allows two 0.51 blocks (~10.2 per leg). At 5x the short account needs ~2.06 margin
     // for 1.02 and ~1.03 for 0.51: 3 carries the full batch, 1.5 only the minimum block, and
-    // 0.5 not even that, which pauses the card through the pooled executor admission.
+    // 0.5 not even that, which sends nothing and leaves the card as it was.
     for (available, expected) in [(30, Some(102)), (15, Some(51)), (5, None)] {
         let mut fixture = opening_fixture(
             (10, 10),
@@ -1680,11 +1695,7 @@ async fn contract_margin_uses_leverage_and_shrinks_to_the_minimum_block_before_p
             );
         } else {
             assert!(orders.is_empty(), "available {available}");
-            assert_eq!(
-                fixture.runtime.record.read().await.state.hedging.status,
-                HedgingStatus::Disabled
-            );
-            assert!(fixture.runtime.card.lock().await.funds_paused);
+            assert_running_untouched(&fixture).await;
         }
     }
 }
@@ -1703,41 +1714,36 @@ async fn slow_mode_groups_ss_with_sf_ff_and_keeps_fs_fr_timing() {
         false,
     )
     .await;
-    for (strategy, long, short, delay, expiry) in [
+    for (strategy, long, short, delay) in [
         (
             SPREAD_THRESHOLD_POSITION_STRATEGY_ID,
             MarketType::Spot,
             MarketType::UsdmFutures,
             288,
-            20_000,
         ),
         (
             SPREAD_THRESHOLD_POSITION_STRATEGY_ID,
             MarketType::UsdmFutures,
             MarketType::UsdmFutures,
             288,
-            20_000,
         ),
         (
             SPREAD_THRESHOLD_POSITION_STRATEGY_ID,
             MarketType::Spot,
             MarketType::Spot,
             288,
-            20_000,
         ),
         (
             SPREAD_THRESHOLD_POSITION_STRATEGY_ID,
             MarketType::UsdmFutures,
             MarketType::Spot,
             222,
-            60_000,
         ),
         (
             FUTURES_RATIO_STRATEGY_ID,
             MarketType::UsdmFutures,
             MarketType::UsdmFutures,
             222,
-            60_000,
         ),
     ] {
         let mut record = fixture.runtime.record.read().await.clone();
@@ -1745,26 +1751,7 @@ async fn slow_mode_groups_ss_with_sf_ff_and_keeps_fs_fr_timing() {
         record.state.hedging.long.market_type = long;
         record.state.hedging.short.market_type = short;
         record.execution.mode = arb_domain::TradingMode::Slow;
-        fixture.runtime.card.lock().await.trading_mode = crate::TradingModeState::default();
-        assert!(!fixture.worker.mode_signal_ready(&record, 0).await);
-        assert!(
-            !fixture
-                .worker
-                .mode_signal_ready(&record, delay * 1_000_000 - 1)
-                .await
-        );
-        assert!(
-            fixture
-                .worker
-                .mode_signal_ready(&record, delay * 1_000_000)
-                .await
-        );
-        assert!(
-            !fixture
-                .worker
-                .mode_signal_ready(&record, (expiry + 1) * 1_000_000)
-                .await
-        );
+        assert_eq!(executor::card_steady_delay_ns(&record), delay * 1_000_000);
     }
 }
 
@@ -1797,7 +1784,7 @@ async fn ordinary_cash_limit_cannot_shrink_the_shared_minimum_block() {
     assert!(fixture.submissions().is_empty());
     assert!(matches!(fixture.observation().await,
         HedgingTickObservation::OpeningBalanceInsufficient { role: "long", minimum_per_leg, .. }
-            if minimum_per_leg == Decimal::new(13013, 3)));
+            if minimum_per_leg > Decimal::new(13013, 3) && minimum_per_leg < Decimal::new(1308, 2)));
 }
 
 #[tokio::test]
@@ -1849,44 +1836,16 @@ async fn legacy_strategies_cannot_submit_or_update_targets_even_when_imbalanced(
     }
 }
 
-#[tokio::test]
-async fn one_pending_retries_original_quantity_with_new_id_then_stops_at_two_calls() {
-    let mut fixture = opening_fixture(
-        (10, 10),
-        notional(50),
-        (
-            OpeningBalancePolicy::ExchangeMargin,
-            OpeningBalancePolicy::ExchangeMargin,
-        ),
-        HedgingStatus::Running,
-        Decimal::ZERO,
-        false,
-    )
-    .await;
-    fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate().await;
-    let original = fixture
-        .submissions()
-        .into_iter()
-        .find(|order| order.label == "long")
-        .unwrap()
-        .order;
-    let peer = fixture
-        .accounts
-        .active_strategy_orders("opening-funds")
-        .await
-        .into_iter()
-        .find(|pending| pending.order.venue == fixture.short.venue)
-        .unwrap();
+async fn cancel_unfilled(fixture: &OpeningFixture, pending: &crate::PendingOrder) {
     fixture
         .accounts
         .confirm_order(
-            &peer.token,
+            &pending.token,
             &arb_domain::OrderState {
-                locator: peer.locator.clone(),
-                venue_order_id: peer.locator.venue_order_id.clone(),
+                locator: pending.locator.clone(),
+                venue_order_id: pending.locator.venue_order_id.clone(),
                 status: arb_domain::OrderStatus::Cancelled,
-                requested_quantity: peer.order.quantity,
+                requested_quantity: pending.order.quantity,
                 filled_quantity: Decimal::ZERO,
                 average_fill_price: None,
                 source_version: None,
@@ -1894,29 +1853,10 @@ async fn one_pending_retries_original_quantity_with_new_id_then_stops_at_two_cal
             },
         )
         .await;
-    fixture.runtime.card.lock().await.last_trade_ns =
-        Some(unix_timestamp_ns().unwrap() - 9_000_000_000);
-    fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate().await;
-    let retry = fixture.submissions().pop().unwrap().order;
-    assert_eq!(retry.quantity, original.quantity);
-    assert_ne!(retry.client_order_id, original.client_order_id);
-    let active = fixture
-        .accounts
-        .active_strategy_orders("opening-funds")
-        .await;
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0].attempts, 2);
-    fixture.runtime.card.lock().await.last_trade_ns =
-        Some(unix_timestamp_ns().unwrap() - 9_000_000_000);
-    fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate().await;
-    assert!(fixture.submissions().is_empty());
-    assert!(fixture.runtime.card.lock().await.stopped);
 }
 
 #[tokio::test]
-async fn two_pending_orders_stop_after_timeout_without_resubmitting() {
+async fn unresolved_orders_block_new_ones_until_both_results_are_known() {
     let mut fixture = opening_fixture(
         (10, 10),
         notional(50),
@@ -1932,54 +1872,33 @@ async fn two_pending_orders_stop_after_timeout_without_resubmitting() {
     fixture.publish_bbo(10, 10, 0).await;
     fixture.evaluate().await;
     assert_eq!(fixture.submissions().len(), 2);
-    fixture.runtime.card.lock().await.last_trade_ns =
-        Some(unix_timestamp_ns().unwrap() - 9_000_000_000);
-    fixture.publish_bbo(10, 10, 0).await;
-    fixture.evaluate().await;
-    assert!(fixture.submissions().is_empty());
-    assert!(fixture.runtime.card.lock().await.stopped);
-    assert_eq!(
-        fixture
-            .accounts
-            .active_strategy_orders("opening-funds")
-            .await
-            .len(),
-        2
-    );
-    let active = fixture
+    let pending = fixture
         .accounts
         .active_strategy_orders("opening-funds")
         .await;
-    fixture
-        .accounts
-        .confirm_order(
-            &active[0].token,
-            &arb_domain::OrderState {
-                locator: active[0].locator.clone(),
-                venue_order_id: active[0].locator.venue_order_id.clone(),
-                status: arb_domain::OrderStatus::Cancelled,
-                requested_quantity: active[0].order.quantity,
-                filled_quantity: Decimal::ZERO,
-                average_fill_price: None,
-                source_version: None,
-                observed_at_ns: unix_timestamp_ns().unwrap(),
-            },
-        )
-        .await;
-    assert_eq!(
-        fixture
-            .accounts
-            .active_strategy_orders("opening-funds")
-            .await
-            .len(),
-        1
-    );
+    // Age never turns an unknown order into a resubmission or a stopped card.
+    fixture.runtime.card.lock().await.last_trade_ns =
+        Some(unix_timestamp_ns().unwrap() - 9_000_000_000);
+    for order in &pending {
+        fixture.publish_bbo(10, 10, 0).await;
+        fixture.evaluate().await;
+        assert!(fixture.submissions().is_empty());
+        assert!(!fixture.runtime.card.lock().await.stopped);
+        assert!(matches!(
+            fixture.observation().await,
+            HedgingTickObservation::PendingIntent
+        ));
+        cancel_unfilled(&fixture, order).await;
+    }
     fixture.publish_bbo(10, 10, 0).await;
     fixture.evaluate().await;
-    assert!(
-        fixture.submissions().is_empty(),
-        "late terminal must not restart the stopped peer"
-    );
+    let next = fixture.submissions();
+    assert_eq!(next.len(), 2);
+    assert!(next.iter().all(|submission| {
+        pending
+            .iter()
+            .all(|old| old.order.client_order_id != submission.order.client_order_id)
+    }));
 }
 
 #[tokio::test]
@@ -2010,7 +1929,7 @@ async fn full_to_disable_open_latches_when_planned_block_falls_back_to_minimum()
 }
 
 #[tokio::test]
-async fn risk_recovers_stopped_card_once_and_retains_old_order_facts() {
+async fn risk_reduction_closes_a_stopped_card_despite_unresolved_openings() {
     let mut fixture = opening_fixture(
         (10, 10),
         notional(50),
@@ -2035,6 +1954,7 @@ async fn risk_recovers_stopped_card_once_and_retains_old_order_facts() {
     fixture.evaluate().await;
     assert_eq!(fixture.submissions().len(), 2);
     fixture.runtime.card.lock().await.stopped = true;
+    fixture.set_positions(Decimal::TWO, Decimal::TWO).await;
     fixture
         .runtime
         .record
@@ -2061,37 +1981,27 @@ async fn risk_recovers_stopped_card_once_and_retains_old_order_facts() {
         .await;
     fixture.publish_bbo(10, 10, 0).await;
     fixture.evaluate().await;
+    let reductions = fixture.submissions();
+    assert_eq!(reductions.len(), 2, "{:?}", fixture.observation().await);
+    assert!(reductions.iter().all(|order| order.order.reduce_only));
+    // Both closes are unknown now, so another round must not double them.
+    fixture.publish_bbo(10, 10, 0).await;
+    fixture.evaluate().await;
     assert!(fixture.submissions().is_empty());
-    assert!(!fixture.runtime.card.lock().await.stopped);
-    assert!(
+    assert_eq!(
         fixture
             .accounts
             .active_strategy_orders("opening-funds")
             .await
-            .is_empty()
+            .len(),
+        4,
+        "original openings stay queryable"
     );
-    let old = fixture
-        .accounts
-        .pending_orders(
-            &hedging_account_scope(&fixture.long),
-            fixture.long.market_type,
-            &fixture.long.instrument,
-        )
-        .await;
-    assert_eq!(old.len(), 1);
-    assert!(old[0].superseded && !old[0].resolved);
     assert!(matches!(
         next_test_event(&mut subscription).await.judgement,
         Judgement::Risk {
             force_reduce: true,
             ..
-        }
-    ));
-    assert!(matches!(
-        next_test_event(&mut subscription).await.judgement,
-        Judgement::StopTrade {
-            stopped: false,
-            reason_code: "risk_recovery"
         }
     ));
     shutdown.cancel();
@@ -2195,7 +2105,7 @@ async fn disabled_card_pauses_normal_pending_but_allows_account_risk_reduction()
 }
 
 #[tokio::test]
-async fn stopped_card_cannot_submit_a_remembered_ab_peer_after_late_confirmation() {
+async fn stopped_card_only_shrinks_its_larger_leg_and_waits_after_a_refusal() {
     let mut fixture = opening_fixture(
         (10, 10),
         notional(50),
@@ -2208,22 +2118,61 @@ async fn stopped_card_cannot_submit_a_remembered_ab_peer_after_late_confirmation
         false,
     )
     .await;
-    {
-        let mut card = fixture.runtime.card.lock().await;
-        card.stopped = true;
-        card.ab_pending = Some(crate::CardAbPending {
-            leg: arb_domain::EpisodeLeg::Short,
-            opening: true,
-            quantity: Decimal::ONE,
-        });
-    }
+    fixture.runtime.card.lock().await.stopped = true;
     fixture.publish_bbo(10, 10, 0).await;
     fixture.evaluate().await;
-    assert!(fixture.submissions().is_empty());
+    assert!(fixture.submissions().is_empty(), "even legs need no order");
     assert!(matches!(
         fixture.observation().await,
         HedgingTickObservation::BatchIdle {
             reason: "card-stop-trade"
+        }
+    ));
+
+    fixture.set_positions(Decimal::from(3), Decimal::ONE).await;
+    fixture.runtime.card.lock().await.completion = crate::LegCompletion::Fill;
+    fixture.publish_bbo(10, 10, 0).await;
+    fixture.evaluate().await;
+    let orders = fixture.submissions();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].label, "long");
+    assert_eq!(orders[0].order.quantity, Decimal::TWO);
+    assert!(orders[0].order.reduce_only);
+    let pending = fixture
+        .accounts
+        .active_strategy_orders("opening-funds")
+        .await;
+    cancel_unfilled(&fixture, &pending[0]).await;
+
+    let rejecting = Arc::new(FundsRejectingPort);
+    fixture
+        .worker
+        .execution
+        .register(
+            hedging_account_scope(&fixture.long),
+            fixture.long.market_type,
+            AccountExecutionPorts {
+                order_latency: Arc::default(),
+                preparation: rejecting.clone(),
+                execution: rejecting,
+                recovery: None,
+                supervisor: None,
+                history: None,
+                health: None,
+                managed_instruments: None,
+                opening_balance_policy: OpeningBalancePolicy::ExchangeMargin,
+            },
+        )
+        .await;
+    fixture.publish_bbo(10, 10, 0).await;
+    fixture.evaluate().await;
+    assert!(!fixture.runtime.card.lock().await.single_leg);
+    fixture.publish_bbo(10, 10, 0).await;
+    fixture.evaluate().await;
+    assert!(matches!(
+        fixture.observation().await,
+        HedgingTickObservation::BatchIdle {
+            reason: "refused-order-cooldown"
         }
     ));
 }
@@ -2263,11 +2212,13 @@ async fn transfer_plans_use_physical_sides_and_hl_reverse_close_requires_both_pe
         context.short_actual.key.side = transfer.position_side();
         let (a, b) = plan_order_legs(
             &context,
-            targets.0,
-            targets.1,
-            Decimal::ONE,
-            Decimal::ONE,
-            false,
+            LegTargets {
+                target: [targets.0, targets.1],
+                limit: [Decimal::ONE, Decimal::ONE],
+                band: crate::PriceBand::FORCED,
+                close_only: false,
+                market: false,
+            },
         )
         .unwrap();
         for (decision, (side, reduce)) in [a, b].into_iter().zip(expected) {
@@ -2305,11 +2256,13 @@ async fn transfer_plans_use_physical_sides_and_hl_reverse_close_requires_both_pe
         );
         let (decision, _) = plan_order_legs(
             &context,
-            Decimal::ONE,
-            Decimal::ZERO,
-            Decimal::ONE,
-            Decimal::ZERO,
-            true,
+            LegTargets {
+                target: [Decimal::ONE, Decimal::ZERO],
+                limit: [Decimal::ONE, Decimal::ZERO],
+                band: crate::PriceBand::FORCED,
+                close_only: true,
+                market: false,
+            },
         )
         .unwrap();
         let LegPlanDecision::Ready(plan) = decision else {
@@ -2452,11 +2405,13 @@ async fn explicit_rebalance_uses_native_scale_and_rechecks_ratio_capacity() {
 }
 
 #[tokio::test]
-async fn restored_single_leg_skips_gate_and_bitget_sf_ss_pretrade_rebalance() {
+#[allow(clippy::too_many_lines)] // One table of venues, directions and ownership.
+async fn uneven_legs_are_evened_before_a_batch_unless_the_operator_owns_them() {
     async fn run_case(
         venue: Venue,
         short_spot: bool,
         single_leg: bool,
+        completion: crate::LegCompletion,
     ) -> (HedgingTickObservation, Vec<PaperSubmission>) {
         let mut fixture = opening_fixture(
             (10, 30),
@@ -2504,40 +2459,68 @@ async fn restored_single_leg_skips_gate_and_bitget_sf_ss_pretrade_rebalance() {
             let mut card = fixture.runtime.card.lock().await;
             card.stopped = false;
             card.single_leg = single_leg;
+            card.completion = completion;
         }
-        let observation = fixture.worker.execute_signal_batch(context).await.unwrap();
+        for actual in [&context.long_actual, &context.short_actual] {
+            let mut held = actual.clone();
+            held.source_version = Some(2);
+            fixture.accounts.apply_position_frame(held).await;
+        }
+        for (market_leg, held) in [(&long_leg, 2), (&short_leg, 1)] {
+            fixture
+                .accounts
+                .apply_balance_frame(AccountBalance {
+                    key: BalanceKey {
+                        account: hedging_account_scope(market_leg),
+                        market_type: market_leg.market_type,
+                        asset: context.long_metadata.base_asset.clone(),
+                    },
+                    total: Decimal::from(held),
+                    available: Decimal::from(held),
+                    source_version: Some(2),
+                    observed_at_ns: unix_timestamp_ns().unwrap(),
+                    source: "fixture".into(),
+                })
+                .await;
+        }
+        let observation = fixture.worker.execute_card(context).await.unwrap();
         (observation, fixture.submissions())
     }
 
-    for venue in [Venue::Gate, Venue::Bitget] {
+    for venue in [Venue::Gate, Venue::Bitget, Venue::Okx] {
         for short_spot in [false, true] {
-            let (pretrade_observation, pretrade_orders) = run_case(venue, short_spot, false).await;
-            assert_eq!(
-                pretrade_orders.len(),
-                1,
-                "{venue:?} short_spot={short_spot}"
-            );
-            assert_eq!(pretrade_orders[0].label, "short");
-            assert!(
-                !matches!(
-                    pretrade_observation,
-                    HedgingTickObservation::BatchIdle { .. }
-                ),
-                "{pretrade_observation:?}"
-            );
+            let (observation, filled) = Box::pin(run_case(
+                venue,
+                short_spot,
+                false,
+                crate::LegCompletion::Fill,
+            ))
+            .await;
+            assert_eq!(filled.len(), 1, "{venue:?} {short_spot}: {observation:?}");
+            assert_eq!(filled[0].label, "short");
+            assert_eq!(filled[0].order.quantity, Decimal::ONE);
 
-            let (restored_observation, restored_orders) = run_case(venue, short_spot, true).await;
-            assert_eq!(
-                restored_orders.len(),
-                2,
-                "restored {venue:?} SF/SS must not use the one-leg pre-trade path"
-            );
-            assert!(!matches!(
-                restored_observation,
-                HedgingTickObservation::BatchIdle {
-                    reason: "pretrade-capacity"
-                }
-            ));
+            // The leg left behind by a close is sold, never bought back.
+            let (observation, reduced) = Box::pin(run_case(
+                venue,
+                short_spot,
+                false,
+                crate::LegCompletion::Reduce,
+            ))
+            .await;
+            assert_eq!(reduced.len(), 1, "{venue:?} {short_spot}: {observation:?}");
+            assert_eq!(reduced[0].label, "long");
+            assert_eq!(reduced[0].order.side, arb_domain::OrderSide::Sell);
+            assert_eq!(reduced[0].order.quantity, Decimal::ONE);
+
+            let (observation, owned) = Box::pin(run_case(
+                venue,
+                short_spot,
+                true,
+                crate::LegCompletion::Fill,
+            ))
+            .await;
+            assert_eq!(owned.len(), 2, "{venue:?} {short_spot}: {observation:?}");
         }
     }
 }
@@ -2610,8 +2593,17 @@ async fn asymmetric_opening_minimum_blocks_both_legs_and_reaches_card_diagnostic
         Arc::make_mut(&mut context.long_metadata).min_notional = Some(Decimal::ZERO);
         Arc::make_mut(&mut context.short_metadata).min_notional = Some(Decimal::from(5));
         let quantity = Decimal::new(128, 1);
-        let (first, second) =
-            plan_order_legs(&context, quantity, quantity, quantity, quantity, false).unwrap();
+        let (first, second) = plan_order_legs(
+            &context,
+            LegTargets {
+                target: [quantity, quantity],
+                limit: [quantity, quantity],
+                band: crate::PriceBand::FORCED,
+                close_only: false,
+                market: false,
+            },
+        )
+        .unwrap();
         assert!(matches!(first, LegPlanDecision::Ready(_)));
         assert!(matches!(
             second,
@@ -2627,12 +2619,11 @@ async fn asymmetric_opening_minimum_blocks_both_legs_and_reaches_card_diagnostic
                     long_target: quantity,
                     short_target: quantity,
                     size: TargetExecutionSize {
-                        quantity,
                         selected_notional: Decimal::new(9_828_992, 6),
-                        common_step: Decimal::new(1, 1),
                         opening_balance_limit: None,
                     },
                     closing_rate: None,
+                    completes_leg: false,
                 },
             )
             .await
@@ -2841,7 +2832,15 @@ async fn lsk_finite_ladder_close_uses_larger_close_value_and_native_reduce_exemp
     context.short_actual.entry_price = Some(Decimal::from_str_exact("0.3451353025477707").unwrap());
     context.now_ns = now_ns;
 
-    let observation = fixture.worker.execute_signal_batch(context).await.unwrap();
+    for pending in fixture
+        .accounts
+        .active_strategy_orders("opening-funds")
+        .await
+    {
+        cancel_unfilled(&fixture, &pending).await;
+    }
+    context.unresolved = Default::default();
+    let observation = fixture.worker.execute_card(context).await.unwrap();
     let orders = fixture.submissions();
     assert_eq!(
         orders.len(),
@@ -2878,6 +2877,8 @@ async fn lsk_finite_ladder_close_uses_larger_close_value_and_native_reduce_exemp
         Decimal::from_str_exact("19.988019").unwrap()
     );
 
+    // Pair sizing alone cannot trade a sub-lot peer; evening is exercised separately.
+    fixture.runtime.card.lock().await.single_leg = true;
     let sub_lot_short = Decimal::new(5, 2);
     fixture.set_positions(long_quantity, sub_lot_short).await;
     let now_ns = unix_timestamp_ns().unwrap();
@@ -2888,7 +2889,15 @@ async fn lsk_finite_ladder_close_uses_larger_close_value_and_native_reduce_exemp
     context.short_actual.quantity = sub_lot_short;
     context.short_actual.entry_price = Some(Decimal::from_str_exact("0.3451353025477707").unwrap());
     context.now_ns = now_ns;
-    let sub_lot_observation = fixture.worker.execute_signal_batch(context).await.unwrap();
+    for pending in fixture
+        .accounts
+        .active_strategy_orders("opening-funds")
+        .await
+    {
+        cancel_unfilled(&fixture, &pending).await;
+    }
+    context.unresolved = Default::default();
+    let sub_lot_observation = fixture.worker.execute_card(context).await.unwrap();
     assert!(
         matches!(
             sub_lot_observation,
@@ -3033,6 +3042,7 @@ async fn gate_bitget_finite_ladder_close_keeps_both_legs_and_zero_tier_still_ful
         fixture
             .set_positions(Decimal::from(32), Decimal::from(10))
             .await;
+        fixture.runtime.card.lock().await.single_leg = true;
         fixture.runtime.card.lock().await.last_trade_ns = Some(now_ns);
         let mut context = fixture.context().await;
         context.long_actual.quantity = Decimal::from(32);
@@ -3040,7 +3050,15 @@ async fn gate_bitget_finite_ladder_close_keeps_both_legs_and_zero_tier_still_ful
         context.short_actual.quantity = Decimal::from(10);
         context.short_actual.entry_price = Some(Decimal::ONE);
         context.now_ns = now_ns;
-        let finite_observation = fixture.worker.execute_signal_batch(context).await.unwrap();
+        for pending in fixture
+            .accounts
+            .active_strategy_orders("opening-funds")
+            .await
+        {
+            cancel_unfilled(&fixture, &pending).await;
+        }
+        context.unresolved = Default::default();
+        let finite_observation = fixture.worker.execute_card(context).await.unwrap();
         let finite_orders = fixture.submissions();
         assert_eq!(finite_orders.len(), 2, "{venue:?}: {finite_observation:?}");
         let finite_long = finite_orders
@@ -3069,7 +3087,15 @@ async fn gate_bitget_finite_ladder_close_keeps_both_legs_and_zero_tier_still_ful
         context.short_actual.quantity = Decimal::from(3);
         context.short_actual.entry_price = Some(Decimal::ONE);
         context.now_ns = now_ns;
-        let full_observation = fixture.worker.execute_signal_batch(context).await.unwrap();
+        for pending in fixture
+            .accounts
+            .active_strategy_orders("opening-funds")
+            .await
+        {
+            cancel_unfilled(&fixture, &pending).await;
+        }
+        context.unresolved = Default::default();
+        let full_observation = fixture.worker.execute_card(context).await.unwrap();
         let full_orders = fixture.submissions();
         assert_eq!(full_orders.len(), 2, "{venue:?}: {full_observation:?}");
         assert!(
@@ -3147,13 +3173,8 @@ async fn ab_first_leg_definite_rejection_never_remembers_the_back_leg() {
         .await;
     fixture.publish_bbo(10, 10, 0).await;
     fixture.evaluate().await;
-    assert!(
-        fixture.runtime.card.lock().await.ab_pending.is_none(),
-        "a refused front leg has no back leg to complete"
-    );
-    // The operator tops up and re-enables the card; no entry signal exists at this price.
-    fixture.runtime.record.write().await.state.hedging.status = HedgingStatus::Running;
-    assert!(fixture.runtime.card.lock().await.resume_after_funds_pause());
+    // The operator tops up and allows opening again; no entry signal exists at this price.
+    fixture.runtime.card.lock().await.allow_opening();
     fixture.runtime.record.write().await.state.hedging.params[1] = Some(Decimal::from(10_000));
     fixture.publish_bbo(10, 10, 0).await;
     fixture.evaluate().await;
@@ -3198,20 +3219,11 @@ async fn blocked_ab_back_leg_does_not_preempt_stop_loss() {
         record.execution.notional = Some(notional(5));
         record.execution.stop_loss = Some(Decimal::from(-1_000));
     }
-    fixture.runtime.card.lock().await.ab_pending = Some(crate::CardAbPending {
-        leg: arb_domain::EpisodeLeg::Short,
-        opening: true,
-        quantity: Decimal::new(121, 2),
-    });
     fixture.publish_bbo(10, 10, 0).await;
     fixture.evaluate().await;
     {
         let card = fixture.runtime.card.lock().await;
         assert!(card.stop_loss_closing && card.disable_open);
-        assert!(
-            card.ab_pending.is_none_or(|pending| !pending.opening),
-            "the opening back leg is dropped; only a closing back leg may remain"
-        );
     }
     let submissions = fixture.submissions();
     assert!(!submissions.is_empty(), "{:?}", fixture.observation().await);
@@ -3343,7 +3355,6 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
             .unwrap()
     );
     let first = runtime.tasks.lock().await[id].runtime_state.clone();
-    *first.spread_cycle_phase.lock().await = Some(SpreadThresholdCyclePhase::Holding);
     let range = RatioQuantityRange::refresh(
         None,
         Decimal::from(100),
@@ -3363,7 +3374,6 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
     runtime.sync(id, "control-update").await.unwrap();
     let next = runtime.tasks.lock().await[id].runtime_state.clone();
     assert!(Arc::ptr_eq(&first.card, &next.card));
-    assert!(next.spread_cycle_phase.lock().await.is_none());
     let ranges = next.ratio_ranges.lock().await;
     assert!(ranges.0.is_none() && ranges.1.is_none());
     drop(ranges);
@@ -3373,13 +3383,9 @@ async fn card_commands_commit_before_handoff_and_join_the_previous_worker() {
             .as_bool()
             .unwrap()
     );
-    runtime
-        .runtime_hedgings
-        .pause_for_funds(id, "funds".into())
-        .await;
     runtime.execute_card_command(enable, false).await.unwrap();
     assert!(
-        !runtime.runtime_state(id).await["stopped"]
+        runtime.runtime_state(id).await["stopped"]
             .as_bool()
             .unwrap()
     );

@@ -40,9 +40,9 @@ v0.1.94 修復清理中的 Binance Stock `REST snapshot has no positive last pri
 
 原單確認由獨立 333ms 掃描器推進。submit 前登記精確賬戶產品、client ID、原始方向、數量和卡片歸屬。請求已發出後的 Transport、Protocol、Rejected、Indeterminate 保留 pending；僅確認未受理的 InvalidOrder、Authentication、UnsupportedMarket 才撤銷 Intent；包括 Adapter 按官方協議確認的參數或認證拒絕，查詢報錯不能據此清除已有 pending。
 
-原單發送年齡和重查間隔一般至少 4.8 秒，Gate CrossEx 爲 600ms；查詢始終使用原身份。Tick 超過 8 秒的 pending 重調使用原數量和新 ID，普通包含原調用在內最多 2 次、風險減倉最多 12 次；兩個 pending 或次數耗盡停止卡片。匹配終態或完整成交 ACK 可結束原單，Binance Spot WS 的零成交終態保留 pending，REST 同終態可結束。正成交 delta 等權威倉位覆蓋，倉位幀不能單獨清除未知訂單。
+原單發送年齡和重查間隔一般至少 4.8 秒，Gate CrossEx 爲 600ms；查詢始終使用原身份。同一卡片有未查清訂單時不下新單，也不換 ID 重發。匹配終態或完整成交 ACK 可結束原單。正成交 delta 等權威倉位覆蓋，倉位幀不能單獨清除未知訂單。
 
-看到 stopTrade/原單確認提示時，按原 client ID 或 venue order ID 覈對交易所訂單和成交。停用或編輯卡片不會清除 stopTrade；一次風險恢復可清除停止狀態並將舊 pending 標爲 superseded，但舊身份仍可查詢和記賬。啓動從賬本恢復有歸屬的未決原單身份供確認，卡片 stop/AB/調用次數不持久化；跨重啓的真實狀態仍需交易所事實覈對。
+看到 stopTrade/原單確認提示時，按原 client ID 或 venue order ID 覈對交易所訂單和成交。停用或編輯卡片不會清除 stopTrade；顯式再平衡可清除停止狀態並將舊 pending 標爲 superseded，但舊身份仍可查詢和記賬。啓動從賬本恢復有歸屬的未決原單身份供確認，卡片 stopTrade 不持久化；跨重啓的真實狀態仍需交易所事實覈對。
 
 顯式“全部平倉並重置”先停止並 join 所有下單者，再按交易所當前完整掛單、倉位和餘額清理；不恢復歷史本地 pending 或舊非法 ID。本次新提交結果未知仍確認本次原單，全部成功才清除歷史交易狀態，詳見[維護例外](./strategy-consumption.md#顯式開發清理2026-09-22)。
 
@@ -54,9 +54,9 @@ v0.1.94 修復清理中的 Binance Stock `REST snapshot has no positive last pri
 
 先查看策略卡片/詳情的執行提示，再覈對運行日誌的 `hedging.tick.blocked`。`運行` 只代表策略啓用，不保證每個 Tick 都能下單；目標非零也不代表已經成交。
 
-- `opening-balance-unavailable` / `opening-balance-below-minimum`：只針對採用現金檢查的現貨類產品，分別表示數據缺失與實際可用額不足。合約產品不按訂單全額檢查現金，而是按「名義金額 ÷ 槓桿」檢查緩存可用保證金：額度不夠整批時先縮到最小開倉塊，最小塊也不夠才顯示「可用保證金不足，未開倉」（`margin-insufficient`）並停用卡片，具體規則見[策略消費合同](./strategy-consumption.md)。
+- `opening-balance-unavailable` / `opening-balance-below-minimum`：只針對採用現金檢查的現貨類產品，分別表示數據缺失與實際可用額不足。合約產品不按訂單全額檢查現金，而是按「名義金額 ÷ 槓桿」檢查緩存可用保證金：額度不夠整批時先縮到最小開倉塊，最小塊也不夠才顯示「可用保證金不足，未開倉」（`margin-insufficient`），本次不下單，卡片狀態不變，具體規則見[策略消費合同](./strategy-consumption.md)。
 - `order-quantity-rounded-to-zero` 表示無法按產品步長得到可執行數量，`opening-amount-below-minimum` 表示未通過產品數量/金額規則，`opening-block-above-capacity` 表示空倉卡片的規模上限放不下一個最小開倉塊（日誌 outcome 同名，帶 minimum_quantity/minimum_notional/capacity_notional/position_limit），需調高規模上限。普通倉位限額和最低預覽均按逐腿口徑，FR/SR 按較大腿；可編輯參考金額塊不保證等於實際成交額，尾量和成本修正按策略規則處理，系統不自動抬高倉位限額。
-- `account-not-ready`、過期 BBO、pending Intent、prepare/place 錯誤仍會阻止或延後提交；本地保證金估算之外的不足（手續費、掛單價與標記價差、其他卡片同時佔用）仍可能由交易所拒單，並按資金停用處理。不要通過放寬 TTL、僞造餘額或手動補單來驗證程序。
+- `account-not-ready`、過期 BBO、pending Intent、prepare/place 錯誤仍會阻止或延後提交；本地保證金估算之外的不足（手續費、掛單價與標記價差、其他卡片同時佔用）仍可能由交易所拒單。此時卡片不停，只減掉多出的一腿並打開“禁開”；補足餘額後在卡片設定裏取消勾選。不要通過放寬 TTL、僞造餘額或手動補單來驗證程序。
 
 ## 關鍵文件
 

@@ -9,6 +9,7 @@
 use arb_domain::{CardRebalanceMode, EpisodeLeg, PairMarketKind};
 use rust_decimal::Decimal;
 
+const UNCAPPED_NOTIONAL: Decimal = Decimal::from_parts(1_000_000_000, 0, 0, false, 0);
 const DEFAULT_MAX_NOTIONAL: Decimal = Decimal::from_parts(100, 0, 0, false, 0);
 
 /// The six card strategy families. The explicit family is required because SF/SR and FF/FR
@@ -40,6 +41,9 @@ pub struct CardRebalanceInput {
     pub max_notional: Option<Decimal>,
     pub minimum: [Decimal; 2],
     pub step: [Decimal; 2],
+    /// Automatic evening moves the whole difference in one order, because a capped order could
+    /// leave a remainder too small to trade. It ignores a difference below one minimum block.
+    pub exact: bool,
 }
 
 /// Return the selected leg and quantity for one explicit card rebalance action.
@@ -97,6 +101,9 @@ fn matches_expected_kinds(input: CardRebalanceInput) -> bool {
 }
 
 fn max_notional(input: CardRebalanceInput) -> Decimal {
+    if input.exact {
+        return UNCAPPED_NOTIONAL;
+    }
     input
         .max_notional
         .filter(|value| !value.is_zero())
@@ -146,7 +153,7 @@ fn plan_sr(input: CardRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
         quantity = quantity.min(input.quantities[index]);
     }
     quantity = to_step_quantity(quantity, input.step[index], input.minimum[index]);
-    if quantity <= Decimal::ZERO {
+    if quantity <= Decimal::ZERO && !input.exact {
         quantity = input.minimum[index];
     }
     (quantity > Decimal::ZERO).then_some((leg(index), quantity))
@@ -187,7 +194,7 @@ fn plan_fr(input: CardRebalanceInput) -> Option<(EpisodeLeg, Decimal)> {
         quantity = quantity.min(input.quantities[index]);
     }
     quantity = to_step_quantity(quantity, input.step[index], input.minimum[index]);
-    if quantity <= Decimal::ZERO {
+    if quantity <= Decimal::ZERO && !input.exact {
         quantity = input.minimum[index];
     }
     (quantity > Decimal::ZERO).then_some((leg(index), quantity))
@@ -242,6 +249,7 @@ mod tests {
             max_notional: Some(Decimal::new(100, 0)),
             minimum: [Decimal::new(1, 0), Decimal::new(1, 0)],
             step: [Decimal::ONE, Decimal::ONE],
+            exact: false,
         }
     }
 
@@ -338,5 +346,32 @@ mod tests {
                 Some((EpisodeLeg::Long, Decimal::TWO))
             );
         }
+    }
+
+    #[test]
+    fn exact_evening_moves_the_whole_difference_and_skips_dust() {
+        let mut value = input(CardRebalancePair::Ff, CardRebalanceMode::Fill);
+        value.scale = Decimal::ONE;
+        value.quantities = [Decimal::from(5), Decimal::from(2)];
+        value.order_prices = [Decimal::from(100); 2];
+        value.max_notional = Some(Decimal::from(50));
+        assert_eq!(
+            plan_card_rebalance(value),
+            Some((EpisodeLeg::Short, Decimal::new(5, 1)))
+        );
+        value.exact = true;
+        assert_eq!(
+            plan_card_rebalance(value),
+            Some((EpisodeLeg::Short, Decimal::from(3)))
+        );
+
+        let mut value = input(CardRebalancePair::Fr, CardRebalanceMode::Reduce);
+        value.prices = [Decimal::from(100); 2];
+        value.order_prices = value.prices;
+        value.quantities = [Decimal::new(21, 1), Decimal::TWO];
+        value.minimum = [Decimal::ONE; 2];
+        assert!(plan_card_rebalance(value).is_some());
+        value.exact = true;
+        assert_eq!(plan_card_rebalance(value), None);
     }
 }

@@ -4,7 +4,7 @@
 //! 普通、AB、比例改善和显式减仓复用同一执行器；开仓共用内存保证金额度与 prepare 屏障，减仓独立执行。
 //! 真实开仓不足原生最小数量或名义量时阻塞对腿开仓；减仓 dust 与明确不下单的腿保留 Noop。
 //! 数量不超过调用方批准的差额；报价预算市价买入的实际 base 成交由交易所事实记账。
-//! 提交前登记内存身份和审计事件，回调重试保留旧身份供迟到事实归账。
+//! 提交前登记内存身份和审计事件；结果未知的订单保留原身份供迟到事实归账，不换号重发。
 //! 不负责信号、pending 次数、组合锁、后台查询、订阅或 SQLite/日志写入。
 
 use crate::{AccountMirror, PairBalance, PairRepairMode, PairRepairTarget};
@@ -620,12 +620,26 @@ pub struct PairExecutionReport {
 /// executor never starts another strategy tranche to hide a missing leg.
 pub struct PositionConvergenceExecutor<'a> {
     mirror: &'a AccountMirror,
+    venue_decides_funds: bool,
 }
 
 impl<'a> PositionConvergenceExecutor<'a> {
     #[must_use]
     pub const fn new(mirror: &'a AccountMirror) -> Self {
-        Self { mirror }
+        Self {
+            mirror,
+            venue_decides_funds: false,
+        }
+    }
+
+    /// Sends an opening even when the cached margin looks too small. A leg that is already naked
+    /// must get a definite answer: a cached shortage would only leave it waiting.
+    #[must_use]
+    pub const fn venue_decides_funds(self, venue_decides_funds: bool) -> Self {
+        Self {
+            venue_decides_funds,
+            ..self
+        }
     }
 
     pub async fn execute_pair(
@@ -684,21 +698,6 @@ impl<'a> PositionConvergenceExecutor<'a> {
         submit_after_preparation(self.mirror, leg.execution, leg.decision, prepared).await
     }
 
-    /// Re-enters one venue submission with its original approved quantity and a new identity.
-    /// `AccountMirror` keeps superseded identities for late facts without blocking the card.
-    pub async fn execute_retry(
-        &self,
-        leg: ExecutionLeg<'_>,
-        original: &crate::PositionIntentToken,
-    ) -> LegExecutionResult {
-        let mut leg = self.check_account_availability(leg).await;
-        self.check_opening_margin(&mut [&mut leg]).await;
-        if let Err(error) = prepare_decision(leg.preparation, &leg.decision, leg.leverage).await {
-            return LegExecutionResult::PreparationFailed(error);
-        }
-        submit_decision(self.mirror, leg.execution, leg.decision, Some(original)).await
-    }
-
     /// Admission uses the existing periodically refreshed account mirror only. Never query
     /// an exchange here. The same account/currency pool must cover both approved opening legs.
     async fn check_opening_margin(&self, legs: &mut [&mut ExecutionLeg<'_>]) {
@@ -755,7 +754,7 @@ impl<'a> PositionConvergenceExecutor<'a> {
             }
         }
         for (_, _, available, required, indices) in pools {
-            if required > available {
+            if required > available && !self.venue_decides_funds {
                 for index in indices {
                     legs[index].decision =
                         LegPlanDecision::Blocked(PlanBlockReason::OpeningMarginInsufficient);
@@ -914,7 +913,7 @@ async fn submit_after_preparation(
         LegPlanDecision::Ready(_) if preparation.is_err() => {
             LegExecutionResult::PreparationFailed(preparation.unwrap_err())
         }
-        decision @ LegPlanDecision::Ready(_) => submit_decision(mirror, port, decision, None).await,
+        decision @ LegPlanDecision::Ready(_) => submit_decision(mirror, port, decision).await,
     }
 }
 
@@ -923,7 +922,6 @@ async fn submit_decision(
     mirror: &AccountMirror,
     port: &dyn OrderExecutionPort,
     decision: LegPlanDecision,
-    retry: Option<&crate::PositionIntentToken>,
 ) -> LegExecutionResult {
     let LegPlanDecision::Ready(plan) = decision else {
         return match decision {
@@ -952,7 +950,6 @@ async fn submit_decision(
                 .unwrap_or_else(|| plan.position_seed.clone()),
             account_delta,
             plan.order.clone(),
-            retry,
         )
         .await
     else {
@@ -1021,7 +1018,7 @@ async fn submit_decision(
         }
         Err(error) => {
             // Execution retains sent requests, including rejection/transport/protocol failures, for
-            // asynchronous confirmation and its bounded single-leg retry policy.
+            // asynchronous confirmation; no new order replaces it before that.
             LegExecutionResult::SubmitFailed(error)
         }
     }
@@ -1543,7 +1540,7 @@ mod tests {
                     let mut fact = plan.position_seed.clone();
                     let key = fact.key.clone();
                     let token = mirror
-                        .begin_order_intent(plan.position_seed, plan.signed_delta, plan.order, None)
+                        .begin_order_intent(plan.position_seed, plan.signed_delta, plan.order)
                         .await
                         .unwrap();
                     mirror

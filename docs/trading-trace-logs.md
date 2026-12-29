@@ -31,7 +31,7 @@
 - `hedging.diagnostic` 是卡片執行診斷的出現（`warn`，`data.state=start`）與消失（`info`，`data.state=end`）記錄，`trace` 爲卡片 ID，`data.code` 爲診斷碼。後臺每秒只讀內存診斷投影、只在變化時記錄：出現及 code 或 message 變化立即記錄，消失需連續缺席 10 秒才記 `end`，期間以相同 code+message 重新出現視爲持續、不再記 `start`，避免信號貼着閾值時來回刷屏；不進入 Tick→place 熱路徑；組合鎖忙碌與行情暫缺不記錄。該事件單獨保留 30 天，其餘日誌按常規保留期清理。PWA 詳情右欄「錯誤記錄」按卡片讀取並配對顯示。
 - `trade.open.completed`、`trade.close.completed`、`trade.adjust.completed` 表示當前正常批次執行返回；它們不表示成交已收斂。
 - `trade.*.converged` 只在賬戶權威事實覆蓋成交比例殘量或合法 dust 後產生。
-- `order.confirmation.pending` 表示原單仍按原 ID 等待確認；重調產生新 ID 時仍保留舊身份關聯。
+- `order.confirmation.pending` 表示原單仍按原 ID 等待確認。
 - `hedging.tick.waiting`、`hedging.tick.blocked`、`hedging.tick.execution_skipped` 只在分類變化時記錄，並在組合鎖釋放後生成；預熱、FR 20ms 限算、盤口新鮮度、下單限頻以及組合鎖忙（同腿正反卡在同一 Tick 競爭精確組合鎖）這類逐 Tick 瞬時閘門不記錄，也不參與分類變化判斷。兩腿計劃都未提交時，`execution_skipped` 的 `first_result`/`second_result` 寫入具體攔截碼（`PlanBlockReason::code()`，如 `stale-account`、`insufficient-account-position`），卡片提示同樣顯示該碼。
 - `hedging.tick.persistent_gate` 記錄瞬時閘門的持續阻塞：組合鎖忙或盤口新鮮度未通過連續命中滿 30 秒記一條 `warn`（`state=start`），離開後記一條 `info`（`state=end`），`elapsed_ms` 爲已持續時長；交替命中（如同腿正反卡逐 Tick 爭鎖）會重置計時，不記錄。它與其他 Tick 觀測一樣在組合鎖釋放後生成。
 - `log.dropped`（`data.count`）表示有界隊列滿時丟棄的日誌條數；`log.persist_failed`（`data.count`、`data.error`）表示 SQLite 寫入失敗而丟棄的條數，在下一次寫入成功時補記。兩者由日誌消費者生成，不經過業務路徑。

@@ -208,8 +208,7 @@ impl Workflow {
         // Warm the ordinary block at B midpoint 100. The later 102 quote stays within its 10%
         // refresh interval; downstream lifecycle tests keep a one-unit order / half-unit fill.
         flow.prices(100, 0).await;
-        flow.wait_phase(SpreadThresholdCyclePhase::WaitingEntry)
-            .await;
+        flow.wait_idle().await;
         flow
     }
 
@@ -252,7 +251,6 @@ impl Workflow {
         let runtime_store = Arc::new(RuntimeHedgingStore::new());
         let runtime = Arc::new(RuntimeHedgingState {
             record: runtime_store.install(record).await,
-            spread_cycle_phase: Mutex::new(None),
             ratio_ranges: Mutex::new((None, None)),
             card: runtime_store.card(ID).await,
             observation: Mutex::new(None),
@@ -565,8 +563,16 @@ impl Workflow {
         .await;
     }
 
-    async fn wait_phase(&self, phase: SpreadThresholdCyclePhase) {
-        wait_until(|| async { *self.runtime.spread_cycle_phase.lock().await == Some(phase) }).await;
+    async fn wait_idle(&self) {
+        wait_until(|| async {
+            matches!(
+                *self.runtime.observation.lock().await,
+                Some(HedgingTickObservation::BatchIdle {
+                    reason: "no-current-signal"
+                })
+            )
+        })
+        .await;
     }
 }
 
@@ -714,10 +720,6 @@ async fn futures_ratio_price_move_is_idle_and_partial_close_does_not_auto_repair
             flow.runtime.record.read().await.state.hedging.quantity,
             quantities[0]
         );
-        assert_ne!(
-            *flow.runtime.spread_cycle_phase.lock().await,
-            Some(SpreadThresholdCyclePhase::Closing)
-        );
 
         // Both normal close submissions must arrive before we deliver any closing account facts.
         // Partial closes do not create an autonomous fill task.
@@ -798,7 +800,7 @@ async fn prepare_failure_stops_the_card_without_submitting_the_peer() {
 }
 
 #[tokio::test]
-async fn partial_terminal_fill_waits_for_new_signal_without_auto_repair() {
+async fn partial_opening_fill_is_completed_at_market() {
     let mut flow = Workflow::start().await;
     let _guard = flow.shutdown.clone().drop_guard();
     flow.short_port.partial_next.store(true, Ordering::SeqCst);
@@ -806,19 +808,46 @@ async fn partial_terminal_fill_waits_for_new_signal_without_auto_repair() {
     let opening = flow.pair_orders(false).await;
     flow.publish_fills(&opening).await;
     flow.authority(Decimal::ONE, Decimal::new(5, 1), 2).await;
+    // No new price arrives; the fallback poll sees the short leg is half missing.
+    let missing = flow.next_order().await;
+    assert_eq!(missing.order.venue, flow.short.venue);
+    assert_eq!(missing.order.side, OrderSide::Sell);
+    assert_eq!(missing.order.quantity, Decimal::new(5, 1));
+    assert_eq!(missing.order.order_type, arb_domain::OrderType::Market);
+    flow.publish_fills(&[missing]).await;
+    flow.authority(Decimal::ONE, Decimal::ONE, 3).await;
     flow.wait_unlocked().await;
-    // More than a background scan passes without any market event.
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    flow.no_orders().await;
     flow.prices(101, 0).await;
     flow.no_orders().await;
     flow.prices(99, 0).await;
-    let closing = flow
-        .pair_orders_with_quantities(true, [Decimal::new(5, 1); 2])
-        .await;
+    let closing = flow.pair_orders(true).await;
     flow.publish_fills(&closing).await;
-    flow.authority(Decimal::new(5, 1), Decimal::ZERO, 3).await;
+    flow.authority(Decimal::ZERO, Decimal::ZERO, 4).await;
     flow.wait_unlocked().await;
+    flow.no_orders().await;
+    flow.finish().await;
+}
+
+#[tokio::test]
+async fn partial_opening_fill_is_completed_after_the_entry_line_is_lost() {
+    let mut flow = Workflow::start().await;
+    let _guard = flow.shutdown.clone().drop_guard();
+    flow.short_port.partial_next.store(true, Ordering::SeqCst);
+    flow.prices(102, 0).await;
+    let opening = flow.pair_orders(false).await;
+    // Neither an entry nor an exit at this price; both orders are still unknown.
+    flow.prices(101, 0).await;
+    flow.no_orders().await;
+    flow.publish_fills(&opening).await;
+    flow.authority(Decimal::ONE, Decimal::new(5, 1), 2).await;
+    let missing = flow.next_order().await;
+    assert_eq!(missing.order.venue, flow.short.venue);
+    assert_eq!(missing.order.side, OrderSide::Sell);
+    assert_eq!(missing.order.quantity, Decimal::new(5, 1));
+    flow.publish_fills(&[missing]).await;
+    flow.authority(Decimal::ONE, Decimal::ONE, 3).await;
+    flow.wait_unlocked().await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     flow.no_orders().await;
     flow.finish().await;
 }
@@ -886,47 +915,51 @@ async fn stop_loss_keeps_closing_after_the_spread_recovers() {
 }
 
 #[tokio::test]
-async fn sf_ab_remembers_second_leg_when_signal_disappears() {
-    let mut flow = Workflow::start_with(
-        leg(Venue::Okx, MarketType::Spot, "BTC-USDT", "ab-a"),
-        leg(Venue::Binance, MarketType::UsdmFutures, "BTCUSDT", "ab-b"),
-        SPREAD_THRESHOLD_POSITION_STRATEGY_ID,
-        vec![
-            Some(Decimal::ONE),
-            Some(Decimal::from(100)),
-            Some(Decimal::from(30)),
-        ],
-        HedgingExecutionSettings {
-            ab_first: Some(arb_domain::EpisodeLeg::Long),
-            min_order_notional: Decimal::new(999, 1),
-            max_order_notional: Decimal::from(100),
-            mode: arb_domain::TradingMode::Boost,
-            long_leverage: Some(Decimal::ONE),
-            short_leverage: Some(Decimal::TEN),
-            notional: Some(HedgingNotionalExecutionSettings {
-                max_position_notional: Decimal::from(105),
-            }),
-            ..HedgingExecutionSettings::default()
-        },
-        ["BTC", "BTC"],
-    )
-    .await;
-    let _guard = flow.shutdown.clone().drop_guard();
-    flow.prices(100, 0).await;
-    flow.wait_phase(SpreadThresholdCyclePhase::WaitingEntry)
+async fn ab_second_leg_follows_the_ledger_whether_or_not_the_signal_holds() {
+    for signal_holds in [true, false] {
+        let mut flow = Workflow::start_with(
+            leg(Venue::Okx, MarketType::Spot, "BTC-USDT", "ab-a"),
+            leg(Venue::Binance, MarketType::UsdmFutures, "BTCUSDT", "ab-b"),
+            SPREAD_THRESHOLD_POSITION_STRATEGY_ID,
+            vec![
+                Some(Decimal::ONE),
+                Some(Decimal::from(100)),
+                Some(Decimal::from(30)),
+            ],
+            HedgingExecutionSettings {
+                ab_first: Some(arb_domain::EpisodeLeg::Long),
+                min_order_notional: Decimal::new(999, 1),
+                max_order_notional: Decimal::from(100),
+                mode: arb_domain::TradingMode::Boost,
+                long_leverage: Some(Decimal::ONE),
+                short_leverage: Some(Decimal::TEN),
+                notional: Some(HedgingNotionalExecutionSettings {
+                    max_position_notional: Decimal::from(105),
+                }),
+                ..HedgingExecutionSettings::default()
+            },
+            ["BTC", "BTC"],
+        )
         .await;
-    flow.prices(102, 0).await;
-    let first = flow.next_order().await;
-    assert_eq!(first.order.venue, flow.long.venue);
-    flow.publish_fills(&[first]).await;
-    flow.authority(Decimal::ONE, Decimal::ZERO, 2).await;
-    flow.wait_unlocked().await;
-    flow.no_orders().await;
-    flow.prices(100, 0).await;
-    let second = flow.next_order().await;
-    assert_eq!(second.order.venue, flow.short.venue);
-    assert_eq!(second.order.quantity, Decimal::ONE);
-    flow.wait_unlocked().await;
-    assert!(flow.runtime.card.lock().await.ab_pending.is_none());
-    flow.finish().await;
+        let _guard = flow.shutdown.clone().drop_guard();
+        flow.prices(100, 0).await;
+        flow.wait_idle().await;
+        flow.prices(102, 0).await;
+        let first = flow.next_order().await;
+        assert_eq!(first.order.venue, flow.long.venue);
+        if !signal_holds {
+            flow.prices(100, 0).await;
+        }
+        // A complete ACK already settles the first leg; no later push is required.
+        let quantity = first.order.quantity;
+        flow.publish_fills(&[first]).await;
+        flow.authority(quantity, Decimal::ZERO, 2).await;
+        let next = flow.next_order().await;
+        assert_eq!(next.order.quantity, quantity);
+        assert_eq!(next.order.side, OrderSide::Sell);
+        assert_eq!(next.order.venue, flow.short.venue);
+        assert_eq!(next.order.order_type, arb_domain::OrderType::Market);
+        flow.wait_unlocked().await;
+        flow.finish().await;
+    }
 }

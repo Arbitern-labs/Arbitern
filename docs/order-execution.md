@@ -6,9 +6,9 @@ Domain 保存統一訂單字段，Ports 表達 prepare/place/query/cancel/histor
 
 `SubmitOrder` 使用原生產品要求的 `MarketType`、instrument、方向、數量單位、IOC、滑點和 client ID。金額和數量始終使用 Decimal；合約張數、乘數、現貨基礎幣數量及報價幣預算在產品 Adapter/規則邊界轉換，不能由通用執行器猜測。
 
-正常 Tick 只產生當前信號批准的腿計劃。舊的雙腿 `Ready` 總 gate、Episode 放行和 `single_round` 目標鎖存不再是執行合同；每條腿先經過對應產品的 pre-trade/prepare，SF/SS AB、FR/SR 和 FF/FS 使用各自的數量策略。產品協議不支持的字段必須在 Adapter 明確拒絕，不把一種產品的訂單模型複製給另一產品。
+正常 Tick 只產生當前信號批准的腿計劃。舊的雙腿 `Ready` 總 gate、Episode 放行和 `single_round` 目標鎖存不再是執行合同；每條腿先經過對應產品的 prepare，兩腿批次使用帶最差價的限價 IOC，只補差額的單腿配平使用市價；SF/SS AB、FR/SR 和 FF/FS 使用各自的數量策略。產品協議不支持的字段必須在 Adapter 明確拒絕，不把一種產品的訂單模型複製給另一產品。
 
-修復器的 `execute_single` 用於凍結的 LIQ/ADL 補償和顯式 `close_only`/reduce-only 命令。它不能因爲普通兩腿倉位不等創建新的策略批次，也不能越過已批准目標。Gate、Bitget 等產品的 pre-trade 選擇由 Engine 複用產品元數據和執行能力完成；原生 order adapter 繼續獨立處理簽名、單位和響應身份。
+修復器的 `execute_single` 用於凍結的 LIQ/ADL 補償和顯式 `close_only`/reduce-only 命令。它不能因爲普通兩腿倉位不等創建新的策略批次，也不能越過已批准目標。兩腿配平由執行器完成；原生 order adapter 繼續獨立處理簽名、單位和響應身份。
 
 ## 賬戶模式與方向
 
@@ -18,11 +18,11 @@ Domain 保存統一訂單字段，Ports 表達 prepare/place/query/cancel/histor
 
 ## 未知訂單與確認
 
-請求發送前通過 `begin_order_intent` 綁定精確賬戶產品、client ID、方向、數量和卡片歸屬。確認未受理的 `InvalidOrder`、`Authentication`、`UnsupportedMarket` 或原生明確資金拒絕 `InsufficientFunds` 記錄零成交拒絕並結束本次 Intent，包括本地校驗及 Adapter 按官方協議確認的參數或認證拒絕；Transport、Protocol、Rejected 和 Indeterminate 只要請求可能已經發出，就保留 pending。查詢報錯不能據此清除已有 pending。資金拒絕同時使內存可用保證金失效，等待後臺更新；卡片保留交易所原生錯誤碼和消息並暫停自動交易，手動清倉仍可執行。
+請求發送前通過 `begin_order_intent` 綁定精確賬戶產品、client ID、方向、數量和卡片歸屬。確認未受理的 `InvalidOrder`、`Authentication`、`UnsupportedMarket` 或原生明確資金拒絕 `InsufficientFunds` 記錄零成交拒絕並結束本次 Intent，包括本地校驗及 Adapter 按官方協議確認的參數或認證拒絕；Transport、Protocol、Rejected 和 Indeterminate 只要請求可能已經發出，就保留 pending。查詢報錯不能據此清除已有 pending。資金拒絕同時使內存可用保證金失效，等待後臺更新；同時立即請求該賬戶對賬，不等定時刷新。卡片保留交易所原生錯誤碼和消息，禁止開倉但不停單，詳見[策略消費合同](./strategy-consumption.md)。
 
-獨立 `RepairCoordinator` 每 333ms 掃描 pending。訂單發出至少 4.8 秒後才查詢原 locator，查詢之間至少間隔 4.8 秒；匹配終態或完整成交 ACK 結束原單；Binance Spot 的 WS 零成交終態仍保留 pending，REST 同終態結束原單，正成交 delta 直到權威倉位覆蓋前都保留。查詢、撤單和 requery 不換 ID 重發未知原單。Tick 的超時重調是單獨規則：超過 8 秒時普通最多 2 次、風險減倉最多 12 次，重調使用原數量和新 client ID，並保留舊身份。
+獨立 `RepairCoordinator` 每 333ms 掃描 pending。訂單發出至少 4.8 秒後才查詢原 locator，查詢之間至少間隔 4.8 秒；匹配終態或完整成交 ACK 結束原單，正成交 delta 直到權威倉位覆蓋前都保留。查詢、撤單和 requery 不換 ID 重發未知原單。同一卡片有未查清訂單時，執行器不下新單。
 
-跨賬號請求在進程內按 Venue/產品共享 key 限流：Spot/Futures 爲 10/1000ms，Binance Stock 爲 2/1000ms，Gate CrossEx 產品共用 key。風險一次恢復 supersede 卡片舊 pending 並清除 stopTrade/singleLeg；舊身份仍可查詢和記賬，控制面的 active/update 不清除該狀態。
+跨賬號請求在進程內按 Venue/產品共享 key 限流：Spot/Futures 爲 10/1000ms，Binance Stock 爲 2/1000ms，Gate CrossEx 產品共用 key。顯式再平衡 supersede 卡片舊 pending 並清除 stopTrade/singleLeg；舊身份仍可查詢和記賬，控制面的 active/update 不清除該狀態。
 
 Gate Stock、CrossEx、Bitget Spot/UTA、Aster、Kraken 等產品若只能用 venue order ID 或原生 cloid 查詢，限制必須由 Adapter 暴露爲恢復能力；上層不能把“查不到”解釋爲空倉或未提交。
 

@@ -236,6 +236,7 @@ impl OrderExecutionPort for MeasuredOrderExecution {
             Err(
                 OrderExecutionError::Rejected { .. }
                 | OrderExecutionError::InsufficientFunds { .. }
+                | OrderExecutionError::NotFilled { .. }
                 | OrderExecutionError::OrderNotFound { .. },
             ) => OrderLatencyStatus::Rejected,
             Err(OrderExecutionError::Indeterminate { .. }) => OrderLatencyStatus::Indeterminate,
@@ -297,6 +298,8 @@ impl OrderPreparationPort for ObserveOrderPreparation {
         let result = self.inner.prepare_order(preparation).await;
         if let Err(OrderExecutionError::DataParse(error)) = &result {
             self.supervisor.note_order_data_anomaly(*error).await;
+        } else if let Err(OrderExecutionError::InsufficientFunds { .. }) = &result {
+            self.supervisor.request_reconcile();
         }
         result
     }
@@ -395,7 +398,9 @@ fn order_result_requires_reconcile(
 ) -> bool {
     matches!(
         result,
-        Err(OrderExecutionError::Rejected { .. } | OrderExecutionError::Indeterminate { .. })
+        Err(OrderExecutionError::Rejected { .. }
+            | OrderExecutionError::InsufficientFunds { .. }
+            | OrderExecutionError::Indeterminate { .. })
     )
 }
 
@@ -825,9 +830,12 @@ mod tests {
     }
 
     #[test]
-    fn only_definitive_rejection_and_indeterminate_result_request_reconcile() {
+    fn rejected_unfunded_and_indeterminate_results_request_reconcile() {
         assert!(order_result_requires_reconcile(&Err(
             OrderExecutionError::rejected(400, "10001", "rejected")
+        )));
+        assert!(order_result_requires_reconcile(&Err(
+            OrderExecutionError::insufficient_funds("-2019", "Margin is insufficient.")
         )));
         assert!(order_result_requires_reconcile(&Err(
             OrderExecutionError::Indeterminate {

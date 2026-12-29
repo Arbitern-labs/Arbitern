@@ -677,6 +677,13 @@ fn order_rejection(status: u16, code: &str, message: &str) -> OrderExecutionErro
         if let Some(funds_code) = funds_code {
             return OrderExecutionError::insufficient_funds(funds_code, message);
         }
+        // The venue may append the asset id to this documented text.
+        if message.starts_with("Order could not immediately match against any resting orders") {
+            return OrderExecutionError::NotFilled {
+                code: "IocCancel".into(),
+                message: message.into(),
+            };
+        }
     }
     OrderExecutionError::rejected(status, code, message)
 }
@@ -1332,6 +1339,13 @@ mod tests {
             OrderExecutionError::InsufficientFunds { code, .. }
                 if code == "InsufficientSpotBalance"
         ));
+        for suffix in ["", " asset=3"] {
+            let message =
+                format!("Order could not immediately match against any resting orders.{suffix}");
+            let error = order_rejection(200, "order", &message);
+            assert!(error.request_not_accepted());
+            assert!(matches!(error, OrderExecutionError::NotFilled { .. }));
+        }
         assert!(matches!(
             order_rejection(200, "order", "unknown rejection"),
             OrderExecutionError::Rejected { code, .. } if code == "order"

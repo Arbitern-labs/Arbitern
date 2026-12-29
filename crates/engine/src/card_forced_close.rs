@@ -173,14 +173,24 @@ impl CardForcedCloses {
                     quantity,
                 });
             }
-            if !positions
+            // The ledger drops before the card is paused below. Hold the executor in between.
+            for share in &shares {
+                store
+                    .card(&share.ownership.hedging)
+                    .await
+                    .lock()
+                    .await
+                    .forced_fill = true;
+            }
+            let allocated = positions
                 .allocate_forced_fill(ForcedFillAllocationFact {
                     fill,
                     shares: shares.clone(),
                     unallocated_quantity: remaining,
                 })
-                .await
-            {
+                .await;
+            if !allocated {
+                release_forced_fill(store, &shares).await;
                 continue;
             }
             // Liquidation closes the opposite leg of every matching card within this
@@ -243,12 +253,12 @@ impl CardForcedCloses {
                 let mut card = card.lock().await;
                 let stopped = !std::mem::replace(&mut card.stopped, true);
                 card.single_leg = true;
-                card.ab_pending = None;
                 card.pause_to_persist = true;
                 if stopped {
                     stopped_cards.push(id);
                 }
             }
+            release_forced_fill(store, &shares).await;
             jobs.extend(planned);
         }
         (jobs, stopped_cards)
@@ -285,5 +295,15 @@ impl CardForcedCloses {
             );
         }
         close
+    }
+}
+async fn release_forced_fill(store: &RuntimeHedgingStore, shares: &[ForcedFillShare]) {
+    for share in shares {
+        store
+            .card(&share.ownership.hedging)
+            .await
+            .lock()
+            .await
+            .forced_fill = false;
     }
 }

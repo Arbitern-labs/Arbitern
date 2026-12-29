@@ -74,9 +74,7 @@ function controlRecord(id = CARD_ID, name = CARD_NAME, ratioMode = false) {
     single_leg: false,
     disable_open: false,
     risk_reduction: false,
-    risk_recovery_used: false,
-    ab_pending: { leg: "long", opening: true, quantity: "0.1" },
-    pending: [{ client_order_id: "card-pending-1", attempts: 1, age_ms: 5000 }],
+    pending: [{ client_order_id: "card-pending-1", age_ms: 5000 }],
     rebalance: "fill",
   };
   return record;

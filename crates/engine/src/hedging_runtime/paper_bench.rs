@@ -43,7 +43,6 @@ pub(super) fn paper_runtime_state(record: HedgingRecord) -> SharedRuntimeHedging
     validate_runtime_strategy(&record).unwrap();
     Arc::new(RuntimeHedgingState {
         record: Arc::new(RwLock::new(record)),
-        spread_cycle_phase: Mutex::new(None),
         ratio_ranges: Mutex::new((None, None)),
         card: Arc::default(),
         observation: Mutex::new(None),
@@ -144,7 +143,7 @@ pub(super) fn position(leg: &HedgingLeg, side: PositionSide) -> AccountPosition 
 #[derive(Debug)]
 pub(super) struct PaperSubmission {
     pub(super) label: &'static str,
-    observed_at: Instant,
+    pub(super) observed_at: Instant,
     pub(super) order: SubmitOrder,
 }
 
@@ -405,8 +404,7 @@ where
     let (ready, watch_ready) = tokio::sync::oneshot::channel();
     let worker_shutdown = shutdown.clone();
     let task = tokio::spawn(async move {
-        worker
-            .run_session(&worker_shutdown, &mut WorkerBackoff::default(), Some(ready))
+        Box::pin(worker.run_session(&worker_shutdown, &mut WorkerBackoff::default(), Some(ready)))
             .await
     });
     tokio::time::timeout(Duration::from_secs(2), watch_ready)

@@ -13,7 +13,6 @@ use std::time::Duration;
 pub struct VenueExecutionPolicy {
     pub slow_book_freshness: bool,
     pub reads_liquidation_distance: bool,
-    pub single_leg_pretrade_balance: bool,
     pub min_opening_notional_floor: Decimal,
     pub close_may_reverse_contract_position: bool,
     pub fee_assets_as_quote: &'static [&'static str],
@@ -41,11 +40,9 @@ pub struct CashBuyMultiplier {
 /// Execution rules keyed by raw venue and market, including protocol aliases.
 #[derive(Debug, Clone, Copy)]
 pub struct ProductExecutionPolicy {
-    pub retain_zero_fill_terminal: bool,
     pub rate_limit: RateLimitPolicy,
     pub order_check_delay: Duration,
     pub cash_buy_quote_multiplier: CashBuyMultiplier,
-    pub unknown_submit_stops_instead_of_retry: bool,
 }
 
 #[must_use]
@@ -54,7 +51,6 @@ pub const fn venue_execution_policy(venue: Venue) -> VenueExecutionPolicy {
     VenueExecutionPolicy {
         slow_book_freshness: hyperliquid,
         reads_liquidation_distance: !hyperliquid,
-        single_leg_pretrade_balance: matches!(venue, Venue::Gate | Venue::Bitget),
         min_opening_notional_floor: if hyperliquid {
             Decimal::from_parts(13, 0, 0, false, 0)
         } else {
@@ -92,7 +88,6 @@ pub const fn product_execution_policy(venue: Venue, market: MarketType) -> Produ
         _ => None,
     };
     ProductExecutionPolicy {
-        retain_zero_fill_terminal: matches!((venue, market), (Venue::Binance, MarketType::Spot)),
         rate_limit: RateLimitPolicy {
             bucket,
             max_in_window: if stock { 2 } else { 10 },
@@ -111,7 +106,6 @@ pub const fn product_execution_policy(venue: Venue, market: MarketType) -> Produ
             },
             other_roles,
         },
-        unknown_submit_stops_instead_of_retry: stock,
     }
 }
 
@@ -268,14 +262,6 @@ mod tests {
     }
 
     // The old call-site decisions, with order and metadata fields passed as arguments.
-    fn retains_zero_fill_terminal(
-        venue: arb_domain::Venue,
-        market: MarketType,
-        filled: Decimal,
-    ) -> bool {
-        venue == arb_domain::Venue::Binance && market == MarketType::Spot && filled <= Decimal::ZERO
-    }
-
     fn rate_key(leg: &crate::HedgingLeg) -> ((Venue, MarketType), usize) {
         let stock = leg.venue == Venue::Binance && leg.market_type == MarketType::Stock;
         let market = if stock {
@@ -335,14 +321,6 @@ mod tests {
         venue != Venue::Hyperliquid
     }
 
-    fn unknown_submit_stops_instead_of_retry(venue: Venue, market: MarketType) -> bool {
-        venue == Venue::Binance && market == MarketType::Stock
-    }
-
-    fn single_leg_pretrade_balance(venue: Venue) -> bool {
-        matches!(venue, Venue::Gate | Venue::Bitget)
-    }
-
     fn min_opening_notional_floor(venues: [Venue; 2]) -> Decimal {
         if venues.contains(&Venue::Hyperliquid) {
             Decimal::from(13)
@@ -369,10 +347,6 @@ mod tests {
             assert_eq!(
                 policy.reads_liquidation_distance,
                 reads_liquidation_distance(venue)
-            );
-            assert_eq!(
-                policy.single_leg_pretrade_balance,
-                single_leg_pretrade_balance(venue)
             );
             for other in VENUES {
                 let other_policy = venue_execution_policy(other);
@@ -402,12 +376,6 @@ mod tests {
         for venue in VENUES {
             for market in MARKETS {
                 let policy = product_execution_policy(venue, market);
-                for filled in [-Decimal::ONE, Decimal::ZERO, Decimal::ONE] {
-                    assert_eq!(
-                        policy.retain_zero_fill_terminal && filled <= Decimal::ZERO,
-                        retains_zero_fill_terminal(venue, market, filled)
-                    );
-                }
                 let leg = crate::HedgingLeg {
                     venue,
                     market_type: market,
@@ -424,10 +392,6 @@ mod tests {
                     rate_key(&leg)
                 );
                 assert_eq!(policy.order_check_delay, card_order_check_delay(market));
-                assert_eq!(
-                    policy.unknown_submit_stops_instead_of_retry,
-                    unknown_submit_stops_instead_of_retry(venue, market)
-                );
                 for (role, multiplier) in [
                     (
                         HedgingLegRole::Short,

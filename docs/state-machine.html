@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>交易状态机</title>
+<!--
+维护规则：执行器、手动平仓或强平处理的行为一变，就在同一次改动里更新下面的 JSON。
+scripts/check-execution-contract.sh 会核对：执行器的每个不下单原因都写在 code 里，test 里的测试都真实存在。
+字段：id 编号（不要改旧编号）  if 条件  do 处理  k 结果类型  by 谁定的  q 待定问题编号  eg 例子  code 程序里的原因  test 对应测试  kids 分支（从上往下先中先走）
+mods 是各模块的流程图：a 判断，y 选“是”的结果，r 直接做的事，n 对应 tree 编号，to 跳到哪个模块。每个 tree 编号只能在图里出现一次。
+-->
+<style>
+:root{--bg:#fbfbfa;--fg:#1d2126;--mut:#5d6670;--line:#c9ced2;--card:#fff;--acc:#0b6b57;--on:#fff;--ask:#8a4b00;--askbg:#fff4e2;--dia:#e9edf0;
+--wait:#5d6670;--buy:#0b6b57;--sell:#1f5fa8;--fix:#6a3fa0;--stop:#b3261e;--go:#5d6670}
+@media(prefers-color-scheme:dark){:root{--bg:#15181b;--fg:#e4e7ea;--mut:#9aa4ae;--line:#424a52;--card:#1b1f23;--acc:#5cc9ae;--on:#10201c;--ask:#f0b765;--askbg:#33270f;--dia:#2a3036;
+--wait:#9aa4ae;--buy:#5cc9ae;--sell:#7fb4f0;--fix:#c0a0ee;--stop:#f08a82;--go:#9aa4ae}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+main{max-width:900px;margin:0 auto;padding:30px 20px 130px}h1{font-size:28px;line-height:1.3;margin:0 0 4px}h2{font-size:26px;margin:26px 0 4px}h3{font-size:20px;margin:38px 0 12px}p{margin:0 0 8px}.mut{color:var(--mut)}
+button{font:inherit;color:inherit;cursor:pointer}:focus-visible{outline:2px solid var(--acc);outline-offset:2px}[hidden]{display:none!important}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0 0}nav button{background:none;border:1px solid var(--line);border-radius:8px;padding:5px 13px}nav button[aria-current=true]{background:var(--acc);border-color:var(--acc);color:var(--on);font-weight:600}nav .ask{color:var(--ask);border-color:var(--ask)}
+.pic{overflow-x:auto;margin:18px 0}.pic svg{display:block;width:100%;min-width:640px;height:auto;font-size:17px}.bx rect{fill:var(--card);stroke:var(--line);stroke-width:1.5}.bx text{fill:var(--fg);text-anchor:middle;font-weight:600}.bx .s{font-weight:400;font-size:14px;fill:var(--mut)}.bx[data-go]{cursor:pointer}.bx[data-go]:hover rect{stroke:var(--acc);stroke-width:2.5}
+.ln{fill:none;stroke:var(--mut);stroke-width:1.6;marker-end:url(#ar)}.lb{fill:var(--mut);font-size:14px;text-anchor:middle}.lb.e{text-anchor:start}.lb.r{text-anchor:end}
+.flow{display:grid;grid-template-columns:minmax(0,1fr) 74px minmax(0,1.05fr);margin-top:14px}
+.st,.dia,.res{min-height:58px;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.35;padding:8px 14px;border:0;width:100%;background:none}
+.st{border-radius:30px;background:var(--fg);color:var(--bg);font-weight:600}
+.dia{background:var(--dia);clip-path:polygon(22px 0,calc(100% - 22px) 0,100% 50%,calc(100% - 22px) 100%,22px 100%,0 50%);padding:8px 26px;min-height:64px}
+.res{border:2px solid var(--c);border-radius:8px;background:var(--card);color:var(--c);font-weight:600;gap:8px;flex-wrap:wrap}button.res:hover,button.st:hover{filter:brightness(.95)}.res .m{font-weight:400;font-size:14px;color:var(--mut)}
+.dia{grid-column:1}.yes{grid-column:2}.res{grid-column:3}.st .tag.me{color:inherit;opacity:.75;margin-left:8px}.p2 .ln{marker-end:url(#ar2)}
+.wait{--c:var(--wait)}.buy{--c:var(--buy)}.sell{--c:var(--sell)}.fix{--c:var(--fix)}.stop{--c:var(--stop)}.go{--c:var(--go)}
+.yes{position:relative;align-self:center;height:26px;text-align:center;font-size:14px;color:var(--mut);line-height:1}.yes::before{content:"";position:absolute;left:3px;right:9px;bottom:5px;border-top:2px solid var(--mut)}.yes::after{content:"";position:absolute;right:3px;bottom:1px;border:5px solid transparent;border-left:8px solid var(--mut);border-right:0}
+.dn{grid-column:1;position:relative;height:34px;font-size:14px;color:var(--mut);padding:5px 0 0 calc(50% + 12px)}.dn::before{content:"";position:absolute;left:calc(50% - 1px);top:2px;bottom:8px;border-left:2px solid var(--mut)}.dn::after{content:"";position:absolute;left:calc(50% - 5px);bottom:1px;border:5px solid transparent;border-top:8px solid var(--mut);border-bottom:0}
+.tag{font-size:13px;font-weight:600;color:var(--ask);background:var(--askbg);border-radius:5px;padding:1px 7px}.tag.me{color:var(--acc);background:none;padding:0}
+.det{grid-column:1/4;margin:10px 0 6px;padding:14px 18px;background:var(--card);border:1px solid var(--line);border-radius:8px;font-size:16px}.det>div+div{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}.det code{font-size:13px;overflow-wrap:anywhere}.det details{color:var(--mut);font-size:14px;margin-top:4px}
+.no{font-size:14px;background:none;border:1px solid var(--line);border-radius:6px;padding:1px 10px;margin-top:6px}.no.on{color:var(--stop);border-color:var(--stop)}
+textarea{display:block;font:inherit;width:100%;min-height:62px;margin-top:6px;padding:8px 10px;border:1px solid var(--stop);border-radius:7px;background:var(--bg);color:inherit}
+#qs{display:grid;gap:12px;margin:16px 0 0;padding:0;list-style:none}#qs li{background:var(--askbg);border-radius:8px;padding:14px 18px}#qs label{display:block;margin-top:4px;cursor:pointer}#qs input{accent-color:var(--acc);margin:0 8px 0 0}#qs .see{background:none;border:0;padding:0;color:var(--ask);text-decoration:underline;margin-top:6px;font-size:15px}
+.ex{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:18px 0 8px}.ex>div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 18px}.ex .b{display:grid;grid-template-columns:20px 1fr;gap:6px;align-items:center;margin-top:6px}.ex .c{display:flex;gap:4px}.ex i{width:26px;height:22px;border-radius:4px;background:var(--mut);opacity:.55}.ex i.add{background:var(--fix);opacity:1}.ex i.cut{background:none;border:2px dashed var(--fix);opacity:1}
+.foot{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:10px 20px}.foot div{max-width:860px;margin:auto;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}.foot button{background:var(--acc);color:var(--on);border:0;border-radius:8px;padding:7px 18px;font-weight:600}
+@media(max-width:560px){body{font-size:16px}.flow{grid-template-columns:minmax(0,1fr) 38px minmax(0,1fr)}.st,.dia,.res{padding:8px;font-size:15px}.dia{padding:8px 18px;clip-path:polygon(12px 0,calc(100% - 12px) 0,100% 50%,calc(100% - 12px) 100%,12px 100%,0 50%)}.ex{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>交易状态机</h1><p class="mut">按 <span id="ver"></span> 的程序代码整理，还没有部署。</p>
+<nav id="nav"></nav>
+<section id="s-home"><h2>总览</h2><p>程序一直在转这个圈。点方框，看那个模块的流程图。</p><div class="pic"><svg viewBox="0 0 860 440" role="img" aria-label="各模块怎么连起来"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs><g class="bx" data-go="collect" role="button" tabindex="0"><rect x="10" y="120" width="150" height="62" rx="9"/><text x="85.0" y="147">1 采集器</text><text class="s" x="85.0" y="168">收价格和仓位</text></g><g class="bx" data-go="state" role="button" tabindex="0"><rect x="210" y="120" width="150" height="62" rx="9"/><text x="285.0" y="147">2 卡片状态</text><text class="s" x="285.0" y="168">判断能做什么</text></g><g class="bx" data-go="trade" role="button" tabindex="0"><rect x="420" y="20" width="170" height="62" rx="9"/><text x="505.0" y="47">3 开仓和平仓</text><text class="s" x="505.0" y="68">正常时</text></g><g class="bx" data-go="fix" role="button" tabindex="0"><rect x="420" y="120" width="170" height="62" rx="9"/><text x="505.0" y="147">4 补差额</text><text class="s" x="505.0" y="168">两边不平时</text></g><g class="bx" data-go="stop" role="button" tabindex="0"><rect x="420" y="220" width="170" height="62" rx="9"/><text x="505.0" y="247">5 止损和停卡</text><text class="s" x="505.0" y="268">危险或出错时</text></g><g class="bx" data-go="ledger" role="button" tabindex="0"><rect x="660" y="120" width="190" height="62" rx="9"/><text x="755.0" y="147">6 下单结果和账本</text><text class="s" x="755.0" y="168">成交多少记多少</text></g><path class="ln" d="M160 151H208"/><path class="ln" d="M360 151H418"/><path class="ln" d="M385 151V51H418"/><path class="ln" d="M385 151V251H418"/><path class="ln" d="M590 151H658"/><path class="ln" d="M590 51H625V151H658"/><path class="ln" d="M590 251H625V151H658"/><path class="ln" d="M755 182V312H85V184"/><text class="lb " x="420" y="304">记完账，从头再来一遍</text><text class="lb e" x="10" y="364">特殊情况，单独处理：</text><g class="bx" data-go="manual" role="button" tabindex="0"><rect x="10" y="376" width="190" height="50" rx="9"/><text x="105.0" y="407.0">7 手动操作</text></g><g class="bx" data-go="forced" role="button" tabindex="0"><rect x="220" y="376" width="190" height="50" rx="9"/><text x="315.0" y="407.0">8 强平和重启</text></g></svg></div></section>
+<div id="mods"></div>
+<section id="s-ask"><h2>待你定</h2><p>已经选好我的建议。同意就不用动，点下面的“复制给 Claude”发给我。</p><ul id="qs"></ul></section>
+<template id="p-state"><div class="pic p2"><svg viewBox="0 0 860 380" role="img" aria-label="卡片四种状态怎么切换"><defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs><g class="bx"><rect x="10" y="150" width="170" height="70" rx="9"/><text x="95.0" y="177">停止</text><text class="s" x="95.0" y="198">完全不下单</text></g><g class="bx"><rect x="330" y="150" width="170" height="70" rx="9"/><text x="415.0" y="177">正常</text><text class="s" x="415.0" y="198">可以开仓、平仓</text></g><g class="bx"><rect x="670" y="20" width="180" height="70" rx="9"/><text x="760.0" y="47">异常</text><text class="s" x="760.0" y="68">只减多出的那边</text></g><g class="bx"><rect x="670" y="290" width="180" height="70" rx="9"/><text x="760.0" y="317">减仓</text><text class="s" x="760.0" y="338">一直减到平完</text></g><path class="ln" d="M330 170H182"/><text class="lb " x="256" y="162">停用</text><path class="ln" d="M180 202H328"/><text class="lb " x="256" y="222">启用</text><path class="ln" d="M400 150V42H668"/><text class="lb " x="535" y="34">被拒单（没钱除外）</text><path class="ln" d="M670 74H450V148"/><text class="lb " x="560" y="94">你处理后恢复</text><path class="ln" d="M400 220V338H668"/><text class="lb " x="535" y="358">到止损线，或快爆仓</text><path class="ln" d="M670 306H450V222"/><text class="lb " x="560" y="298">平完，不再开仓</text><path class="ln" d="M760 90V288"/><text class="lb e" x="768" y="194">到止损线</text></svg></div><p class="mut">停止的卡片不管止损，只有账户快爆仓时才会减仓。</p></template><template id="p-fix"><div class="ex"><div><b>刚才在开仓：补缺的</b><div class="b">A<div class="c"><i></i><i></i><i></i><i></i><i></i></div></div><div class="b">B<div class="c"><i></i><i></i><i></i><i class="add"></i><i class="add"></i></div></div><p class="mut">A 有 5、B 有 3，给 B 补 2。</p></div><div><b>刚才在平仓：减多的</b><div class="b">A<div class="c"><i></i><i></i><i></i><i class="cut"></i><i class="cut"></i></div></div><div class="b">B<div class="c"><i></i><i></i><i></i></div></div><p class="mut">A 有 5、B 有 3，把 A 减 2。</p></div></div></template>
+</main><div class="foot"><div><button id="copy">复制给 Claude</button><span id="msg" role="status" class="mut"></span></div></div>
+<script type="application/json" id="data">
+{"ver":"2026-12-29",
+"qs":[
+{"id":"Q1","t":"两边一起下单时，最多接受比盘口差多少？","o":["0.2%","0.5%（现在这样）","1%"],"r":1},
+{"id":"Q2","t":"卡片因拒单停下后，程序重启了怎么办？（没钱不再停卡，所以不包括没钱：禁止开仓会一直记得）","o":["继续停着","自动恢复交易（现在这样）"],"r":0},
+{"id":"Q4","t":"缺的那边因为没钱以外的原因一直补不进去，这时价差已经到了平仓线，怎么办？","o":["减掉多出的那边，恢复平衡","继续等着补（现在这样）"],"r":0},
+{"id":"Q5","t":"程序重启时，两边正好不平，怎么办？","o":["减掉多出的那边（现在这样）","用市价补上缺的那边","停卡等我处理"],"r":0},
+{"id":"Q6","t":"卡片因拒单停下后，多出的那边怎么办？（没钱的情况你已定：不停卡，减掉多出的）","o":["用市价减掉（现在这样）","不动，等我处理"],"r":0}],
+"tree":[
+{"id":"0","if":"什么时候检查一次","do":"下面任何一种情况发生，就检查一次。同一张卡片不会同时检查两次。","kids":[
+ {"id":"0.1","if":"任何一边的价格变了","do":"马上检查。"},
+ {"id":"0.2","if":"价差站稳的时间到了","do":"马上检查，不用等下一次价格变化。"},
+ {"id":"0.3","if":"333 毫秒内什么都没发生","do":"也检查一次，防止漏掉成交结果。"},
+ {"id":"0.4","if":"另一张卡片正在用同样的两边下单","k":"wait","do":"这次跳过，下次再查。"}]},
+{"id":"1","if":"你点了“全部平仓”","k":"sell","do":"由单独的平仓流程接管，每 333 毫秒处理一次，直到平完。开仓、止损、补差都不再管这张卡。","by":"你定的","code":["explicit-close"],"test":["manual_close_tick_never_retries_old_opening_or_consumes_rebalance"],"kids":[
+ {"id":"1.1","if":"这一边的平仓单还没查清结果","k":"wait","do":"这一边先等，另一边继续平。","test":["explicit_close_reduces_confirmed_leg_despite_unknown_peer_opening"]},
+ {"id":"1.2","if":"这一边没有有效盘口，或交易所暂时不能交易","k":"wait","do":"这一边先等，另一边继续平。","test":["manual_close_preserves_other_card_and_closes_healthy_leg_without_peer_book"]},
+ {"id":"1.3","if":"这一边还有仓位","k":"sell","do":"按盘口现有数量，一批一批用限价平，最差价用卡片里的滑点设置，没成交的下一轮接着平。","test":["manual_close_slice_never_strands_a_remainder_below_the_venue_minimum"]},
+ {"id":"1.4","if":"平仓单被拒绝","k":"wait","do":"保留错误原因，下一轮再试，不影响另一边。","test":["rejected_manual_close_does_not_starve_the_other_leg"]},
+ {"id":"1.5","if":"两边都平完，并向交易所核对过","k":"stop","do":"卡片停用，不会自己再开仓。","test":["manual_close_retires_flat_unknown_orders_and_restarts_clean_only_after_durable_reset"]}]},
+{"id":"2","if":"信息不全，看不清楚","k":"wait","do":"不下单，等信息恢复。下面任何一条都会挡住，止损和强制减仓也会被挡住。","kids":[
+ {"id":"2.1","if":"合约停牌、下架，或交易规则有异常","k":"wait","do":"不下单。","test":["invalid_rules_block_the_signal_until_valid_metadata_returns"]},
+ {"id":"2.2","if":"交易所账户还没连上，或仓位还没同步","k":"wait","do":"不下单。"},
+ {"id":"2.3","if":"卡片刚启动不到 1.2 秒","k":"wait","do":"先看行情，不下单。","code":["card-startup-warmup"]},
+ {"id":"2.4","if":"任何一边的盘口太旧，或两边时间差太多","k":"wait","do":"不下单。一般上限是 0.95 秒，更新慢的交易所会放宽。","code":["card-book-freshness"],"test":["all_modes_reject_stale_or_future_source_books_despite_fresh_receive_time","stale_source_books_block_before_execution"]},
+ {"id":"2.5","if":"SR/FR 卡片距离上次计算不到 20 毫秒","k":"wait","do":"跳过这次，避免重复计算。","code":["fr-calculation-throttle"]}]},
+{"id":"3","if":"交易所刚强平了一边，正在记账","k":"wait","do":"先不下单，避免把被强平的仓位又买回来。之后走第 7 条。","code":["card-stop-trade"],"test":["evening_uses_native_quantities_and_waits_for_a_forced_fill"]},
+{"id":"4","if":"你点了“补仓”或“减仓”","k":"fix","do":"只处理两边相差的数量，用市价，不看价差。停用的卡片也能用。","by":"你定的","test":["explicit_rebalance_is_consumed_once_before_disabled_start_time_and_stop"],"kids":[
+ {"id":"4.1","if":"两边本来就平","k":"wait","do":"不下单，只清除卡片的停单状态。","code":["rebalance-noop"]},
+ {"id":"4.2","if":"补仓会超过仓位上限或总持仓上限","k":"wait","do":"不下单，也不会反过来卖掉你的仓位，卡片保持原样。","code":["card-max-hold","rebalance-capacity"],"test":["manual_fill_blocked_before_sending_leaves_the_card_as_it_was","fill_below_the_venue_minimum_leaves_a_stopped_card_stopped"]},
+ {"id":"4.3","if":"能补，或者是减仓","k":"fix","do":"发一张市价单。没补齐就继续补剩下的差额。","test":["operator_exposure_is_completed_instead_of_undone"]},
+ {"id":"4.4","if":"补仓因没钱以外的原因被交易所拒绝，或补到一半变成不允许开仓","k":"fix","do":"和自动开仓一样：用市价减掉多出的那边，包括你原来就有的仓位。被拒绝的会停卡，止损照常；只是不允许开仓的不停卡。","by":"你定的","test":["manual_fill_that_cannot_finish_sheds_the_excess_like_an_automatic_opening"]},
+ {"id":"4.5","if":"补仓被交易所拒绝，因为没钱","k":"fix","do":"和自动开仓一样：禁止开仓，用市价减掉多出的那边，包括你原来就有的仓位。运行中的卡片不停。停用的卡片等你启用后才减。","by":"你定的","test":["manual_fill_refused_for_funds_sheds_the_excess_like_an_automatic_opening"]}]},
+{"id":"5","if":"都不是，就看卡片现在是什么状态","do":"从上往下先中先走，一张卡同一时间只有一种状态。","code":["strategy-not-tradable"],"test":["phase_follows_risk_then_operator_then_stop_loss_then_failure"],"kids":[
+ {"id":"5.1","if":"强制减仓：账户快要爆仓","k":"sell","do":"两边一起减，直到平完。最优先，停用或停单的卡片也会减。只有你设了强制减仓线才会触发。","test":["risk_reduction_closes_a_stopped_card_despite_unresolved_openings","disabled_card_pauses_normal_pending_but_allows_account_risk_reduction"],"kids":[
+  {"id":"5.1.1","if":"某一边的平仓单还没查清结果","k":"sell","do":"这一边等，另一边继续减。因为保住账户比保持平衡更急。"},
+  {"id":"5.1.2","if":"刚被交易所拒绝","k":"wait","do":"等 1 秒再试。","code":["refused-order-cooldown"]},
+  {"id":"5.1.3","if":"其他情况","k":"sell","do":"限价平仓，最多比盘口差 0.5%，没成交的下次接着平。触发后不再自动开仓，需要你重新设置。"}]},
+ {"id":"5.2","if":"停止：卡片停用、没到开始时间，或者刚被交易所强平","k":"wait","do":"完全不下单，止损也不管。只有上面的强制减仓例外。","code":["card-disabled","card-stop-trade"]},
+ {"id":"5.3","if":"止损：价差超过止损线，而且有仓位","k":"sell","do":"一直减到平完，价差回来也不停。卡片因拒单停下时，止损仍然有效。","test":["stop_loss_keeps_closing_after_the_spread_recovers","refused_reduction_of_a_stopped_card_keeps_its_stop_loss","stop_loss_overrides_disable_close_and_latches_disable_open"],"kids":[
+  {"id":"5.3.1","if":"刚被交易所拒绝","k":"wait","do":"等 1 秒再试。","code":["refused-order-cooldown"],"test":["refused_forced_reduction_waits_before_asking_again"]},
+  {"id":"5.3.2","if":"有平仓单还没查清结果","k":"wait","do":"两边都等，避免只平掉一边。","test":["stop_loss_waits_for_a_close_with_an_unknown_result"]},
+  {"id":"5.3.3","if":"两边不平","k":"fix","do":"先用市价减掉多出的那边。","eg":"A 有 5、B 有 3：先把 A 减 2。","test":["stop_loss_does_not_close_one_leg_while_the_other_venue_refuses"]},
+  {"id":"5.3.4","if":"两边已经平","k":"sell","do":"两边一起限价平，最多比盘口差 0.5%，分批直到平完。"},
+  {"id":"5.3.5","if":"全部平完","k":"stop","do":"止损结束。卡片不再自动开仓，需要你重新设置。"}]},
+ {"id":"5.4","if":"异常：上次下单因没钱以外的原因被明确拒绝","k":"stop","do":"不再开仓，也不按价差平仓，只处理两边不平。","kids":[
+  {"id":"5.4.1","if":"有订单还没查清结果","k":"wait","do":"先等结果。","test":["unknown_reduction_of_an_abnormal_card_is_tried_again_after_a_zero_fill"]},
+  {"id":"5.4.2","if":"两边不平","k":"fix","do":"用市价减掉多出的那边，然后停住。又被拒绝就等 10 秒再试。","q":"Q6","code":["refused-order-cooldown"],"test":["stopped_card_only_shrinks_its_larger_leg_and_waits_after_a_refusal"]},
+  {"id":"5.4.3","if":"两边已经平","k":"stop","do":"停住，剩下的仓位保留。点“补仓”或“减仓”可以恢复。","code":["card-stop-trade"]}]},
+ {"id":"5.5","if":"正常：以上都没有","do":"按下面的顺序做。","kids":[
+  {"id":"5.5.1","if":"有订单还没查清结果","k":"wait","do":"不下新单。这就是“上一单没结束，不做下一单”。","by":"你定的","test":["unresolved_orders_block_new_ones_until_both_results_are_known","fill_settling_during_an_evaluation_is_not_ordered_again"]},
+  {"id":"5.5.2","if":"两边不平","k":"fix","do":"只处理相差的数量，用市价，不限时间和次数。","by":"你定的","kids":[
+   {"id":"5.5.2.1","if":"上一批是开仓","k":"fix","do":"给缺的那边补上，不管价差还在不在。","by":"你定的","eg":"A 有 5、B 有 3：给 B 补 2。先买 A 再卖 B 的卡片，第二边也走这里。","test":["partial_opening_fill_is_completed_at_market","partial_opening_fill_is_completed_after_the_entry_line_is_lost","ab_second_leg_follows_the_ledger_whether_or_not_the_signal_holds"]},
+   {"id":"5.5.2.2","if":"上一批是平仓，或者现在不允许开仓","k":"fix","do":"减掉多出的那边。","eg":"A 有 5、B 有 3：把 A 减 2。","test":["uneven_legs_are_evened_before_a_batch_unless_the_operator_owns_them"]},
+   {"id":"5.5.2.3","if":"该补，但暂时补不进去，例如保证金数据过期（不是没钱）","k":"wait","do":"一直试到能补为止。这期间不按价差开仓，也不按价差平仓，止损仍有效。","q":"Q4","test":["missing_leg_is_filled_at_any_price_once_the_account_admits_it"]},
+   {"id":"5.5.2.4","if":"该补，但交易所说没钱","k":"fix","do":"补之前不看本机记录的余额，直接下单。被拒绝就禁止开仓，改成减掉多出的那边。卡片不停。减仓单也因没钱被拒就等 1 秒再试。","by":"你定的","code":["refused-order-cooldown"],"test":["ab_second_leg_refused_for_funds_undoes_the_first_once_and_opens_again_when_allowed","naked_leg_is_offered_to_the_venue_despite_a_cached_margin_shortage","reduction_refused_for_funds_is_retried_without_stopping_or_opening"]},
+   {"id":"5.5.2.5","if":"相差的数量小于交易所最小单","k":"go","do":"先留着，继续正常开平仓，攒够了再补。","test":["difference_below_the_venue_minimum_waits_for_the_next_batch"]},
+   {"id":"5.5.2.6","if":"移仓卡片，或 SR/FR 只差取整的零头","k":"go","do":"不处理，继续往下。","test":["naked_ratio_leg_is_filled_after_the_signal_and_closed_by_stop_loss"]},
+   {"id":"5.5.2.7","if":"1 秒内下单次数太多","k":"wait","do":"等一会儿再补。","code":["card-order-rate-limit"]}]},
+  {"id":"5.5.3","if":"两边平，开仓价差大于开仓线","k":"buy","do":"准备开仓，还要过下面几关。","kids":[
+   {"id":"5.5.3.1","if":"不允许开仓：禁止开仓、账户风险高、总持仓超限，或者没有可靠的稳定币汇率","k":"wait","do":"不开。","code":["no-current-signal","stable-fx-unavailable"],"test":["full_to_disable_open_latches_when_planned_block_falls_back_to_minimum"]},
+   {"id":"5.5.3.2","if":"价差还没站稳","k":"wait","do":"继续等。标准 111 毫秒，慢速 288 或 222 毫秒，快速不等；中途掉下去就重新计时。每一批都重新等。","code":["mode-signal-wait"],"test":["steady_signal_needs_uninterrupted_qualification","standard_wait_requires_a_new_tick_and_does_not_latch_a_disappeared_signal"]},
+   {"id":"5.5.3.3","if":"仓位已满，或算不出能下的数量","k":"wait","do":"不开。","code":["batch-quantity-unavailable","plan-noop"],"test":["unfillable_opening_remainder_is_silent_and_still_closes_on_exit_tick"]},
+   {"id":"5.5.3.4","if":"钱只够一部分","k":"buy","do":"先缩到最小一批。本机记录的余额连最小一批都不够，这次就不下单，卡片状态不变，下次再看。","by":"你定的","test":["contract_margin_uses_leverage_and_shrinks_to_the_minimum_block_without_changing_the_card","one_cash_leg_caps_pair_while_margin_peer_has_no_cash_row","cached_margin_shortage_does_not_use_up_the_order_rate_of_other_cards"]},
+   {"id":"5.5.3.5","if":"都通过","k":"buy","do":"两边同时发限价单，数量不超过盘口和每批上限。最差价按开仓线反推，最多比盘口差 0.5%。","q":"Q1","eg":"设了“先 A 后 B”的卡片只先发 A，成交后走 5.5.2.1 补 B。盘口太薄时按最小数量下单。","test":["worst_opening_fill_still_meets_the_entry_spread","thin_bbo_uses_the_exchange_minimum_without_a_configured_batch_floor"]}]},
+  {"id":"5.5.4","if":"两边平，平仓价差小于平仓线，而且有仓位","k":"sell","do":"同样要站稳，然后两边同时发限价单平一批。设了分档就平到那一档为止。","code":["mode-signal-wait"],"test":["worst_closing_fill_still_meets_the_exit_spread","closing_ignores_cash_balance_gate"],"kids":[
+   {"id":"5.5.4.1","if":"卡片设了禁止平仓","k":"wait","do":"不平。止损不受影响。","code":["no-current-signal"]},
+   {"id":"5.5.4.2","if":"平到一半价差又回去了","k":"wait","do":"停下来等，再次到线才继续。","code":["no-current-signal"]}]},
+  {"id":"5.5.5","if":"你点了“一键开仓”","k":"buy","do":"不看价差，不用站稳，按最小数量开一批，最多比盘口差 0.5%。只成交一边就走 5.5.2.1。3 秒内没轮到就作废。","test":["operator_exposure_is_completed_instead_of_undone","finished_opening_leaves_no_permission_to_buy_later"]},
+  {"id":"5.5.6","if":"同时满足开仓和平仓","k":"wait","do":"说明设置有冲突，不下单。","code":["open-close-signal-conflict"]},
+  {"id":"5.5.7","if":"都不满足，或者 1 秒内下单太多","k":"wait","do":"什么都不做，等下一次检查。","code":["no-current-signal","card-order-rate-limit"]}]}]},
+{"id":"6","if":"单子发出去之后","do":"先看结果，记进账本，再回到最上面。","kids":[
+ {"id":"6.1","if":"两边都成交","k":"go","do":"成交多少记多少，下一批重新等价差站稳。"},
+ {"id":"6.2","if":"只成交一边，或只成交一部分","k":"fix","do":"没成交的已自动取消。下次检查走 5.5.2，只补差额。","by":"你定的"},
+ {"id":"6.3","if":"限价没碰到对手单，一点没成交","k":"go","do":"按 0 记，不算出错，下次重新判断。Kraken 会先查一次原单。","test":["ioc_that_met_no_order_is_retried_without_stopping_the_card"]},
+ {"id":"6.4","if":"超时或断网，不知道有没有成交","k":"wait","do":"不停卡，也不重发。一般 4.8 秒后开始查原单，查清前不下新单。","test":["unknown_order_is_queried_without_retrying_or_changing_identity","two_unresolved_legs_remain_pending_without_resubmitting_either_leg"]},
+ {"id":"6.5","if":"交易所因没钱以外的原因明确拒绝","k":"stop","do":"马上停卡，显示原因，转到 5.4。","test":["another_refusal_still_stops_the_card_even_next_to_a_funds_refusal"]},
+ {"id":"6.6","if":"开仓前的准备有一边没通过","k":"stop","do":"两边都不发，停卡。如果是因为没钱，走 6.7，不停卡。","test":["prepare_rejection_stops_both_openings_and_reports_the_error","prepare_failure_stops_the_card_without_submitting_the_peer"]},
+ {"id":"6.7","if":"交易所说没钱","k":"fix","do":"一次做完两件事：禁止开仓，并且下次只减掉多出的那边，不补缺的。卡片不停，平仓和止损照常。卡片上会写明哪边没钱、平掉了哪边、怎么恢复。马上重新同步这个账户。补足余额后，你在卡片设置里取消勾选“禁开”就恢复。以前被强平过的卡片也一样减。","by":"你定的","test":["opening_refused_for_funds_sheds_the_excess_and_still_closes_at_the_exit_and_the_stop","preparation_refused_for_funds_forbids_opening_without_sending_either_leg","ab_first_leg_definite_rejection_never_remembers_the_back_leg","rejected_unfunded_and_indeterminate_results_request_reconcile"]}]},
+{"id":"7","if":"交易所强平或自动减仓了一边","k":"stop","do":"只针对合约那边，移仓卡片除外。卡片马上停用，由单独的流程处理另一边。被强平的仓位不会买回来。","test":["forced_fill_pauses_card_closes_only_opposite_leg_and_deduplicates_replay"],"kids":[
+ {"id":"7.1","if":"自动减仓（ADL）","k":"sell","do":"另一边按同样的比例用市价减掉。","eg":"A 被减掉一半，B 也减一半。"},
+ {"id":"7.2","if":"强平","k":"sell","do":"另一边全部用市价平掉。同一账户、同类产品的其他关联卡片也这样处理。","test":["liquidation_cleans_other_cards_in_same_product_without_fabricating_their_fills"]},
+ {"id":"7.3","if":"你正在“全部平仓”","k":"sell","do":"由平仓流程继续，不重复处理。","test":["manual_close_survives_forced_fill_without_duplicate_compensation"]}]},
+{"id":"8","if":"程序重启之后","do":"先恢复账本和没查清的订单，再开始检查。","kids":[
+ {"id":"8.1","if":"卡片停用、止损还没平完，或触发过禁止开仓","k":"go","do":"都记得，接着处理。因没钱禁止开仓的卡片，重启后只剩“禁开”标记，那句详细说明会丢。"},
+ {"id":"8.2","if":"卡片因拒单停下","k":"go","do":"停单状态会丢，自动恢复交易。两边不平的，恢复后用市价减掉多出的那边。","q":"Q2"},
+ {"id":"8.3","if":"两边正好不平","k":"fix","do":"程序不记得上一批是开仓还是平仓，所以减掉多出的那边。","q":"Q5"},
+ {"id":"8.4","if":"旧版本因没钱停用的卡片","k":"wait","do":"和你自己停用的分不出来，所以继续停用。你重新启用一次就行，两边不平会先减掉多出的那边。","test":["card_disabled_by_an_earlier_version_waits_and_sheds_its_excess_once_enabled"]}]}
+],
+"mods":[
+{"id": "collect", "t": "采集器", "p": "一直接收交易所的价格、仓位和余额，存起来给后面用。信息不全时，谁都不能下单。", "flows": [{"start": "价格变了，或过了 333 毫秒", "n": "0", "s": [{"a": "合约停牌或规则异常？", "y": "不下单，等恢复", "k": "wait", "n": "2.1"}, {"a": "账户没连上？", "y": "不下单，等恢复", "k": "wait", "n": "2.2"}, {"a": "卡片刚启动？", "y": "先看 1.2 秒", "k": "wait", "n": "2.3"}, {"a": "SR/FR 刚算过？", "y": "跳过这次", "k": "wait", "n": "2.5"}, {"a": "盘口太旧？", "y": "不下单，等新价格", "k": "wait", "n": "2.4"}, {"r": "信息齐全，去看卡片状态", "k": "go", "to": "state"}]}]}, 
+{"id": "state", "t": "卡片状态", "p": "一张卡同一时间只有一种状态。状态决定接下来能做什么。", "pic": "state", "flows": [{"t": "怎么判断是哪种状态", "start": "信息齐全", "s": [{"a": "账户快爆仓？", "y": "减仓状态", "k": "sell", "to": "stop"}, {"a": "停用了，或刚被强平？", "y": "停止状态，不动", "k": "wait", "n": "5.2"}, {"a": "到了止损线？", "y": "减仓状态", "k": "sell", "to": "stop"}, {"a": "被拒单（没钱除外）？", "y": "异常状态", "k": "stop", "to": "stop"}, {"r": "正常状态，可以开平仓", "k": "buy", "to": "trade"}]}]}, 
+{"id": "trade", "t": "开仓和平仓", "p": "只有正常状态的卡片走这里。", "flows": [{"t": "先选做什么", "start": "正常状态", "s": [{"a": "上一单没查清？", "y": "等结果", "k": "wait", "n": "5.5.1"}, {"a": "两边不平？", "y": "先补差额", "k": "fix", "to": "fix"}, {"a": "你点了一键开仓？", "y": "直接开最小一批", "k": "buy", "n": "5.5.5"}, {"a": "开仓和平仓都满足？", "y": "设置冲突，不下单", "k": "wait", "n": "5.5.6"}, {"a": "价差大于开仓线？", "y": "走下面的“开仓”", "k": "buy", "n": "5.5.3"}, {"a": "价差小于平仓线？", "y": "走下面的“平仓”", "k": "sell", "n": "5.5.4"}, {"r": "什么都不做，等下次", "k": "wait", "n": "5.5.7"}]}, {"t": "开仓", "start": "价差大于开仓线", "s": [{"a": "不允许开仓？", "y": "不开", "k": "wait", "n": "5.5.3.1"}, {"a": "价差没站稳？", "y": "继续等", "k": "wait", "n": "5.5.3.2"}, {"a": "仓位满了？", "y": "不开", "k": "wait", "n": "5.5.3.3"}, {"a": "钱不够一整批？", "y": "缩小，或这次不下单", "k": "wait", "n": "5.5.3.4"}, {"r": "两边一起发限价单", "k": "buy", "n": "5.5.3.5"}]}, {"t": "平仓", "start": "价差小于平仓线", "s": [{"a": "禁止平仓？", "y": "不平", "k": "wait", "n": "5.5.4.1"}, {"a": "价差没站稳，或回去了？", "y": "继续等", "k": "wait", "n": "5.5.4.2"}, {"r": "两边一起发限价单，平一批", "k": "sell"}]}]}, 
+{"id": "fix", "t": "补差额", "p": "两边数量不一样时，只处理相差的那部分，用市价。", "pic": "fix", "flows": [{"start": "两边不平", "n": "5.5.2", "s": [{"a": "移仓卡片，或只差零头？", "y": "不处理", "k": "go", "n": "5.5.2.6"}, {"a": "差额小于最小单？", "y": "先留着，攒够再补", "k": "go", "n": "5.5.2.5"}, {"a": "下单太频繁？", "y": "等一会儿", "k": "wait", "n": "5.5.2.7"}, {"a": "上一批是平仓，或不允许开仓？", "y": "市价减掉多出的", "k": "fix", "n": "5.5.2.2"}, {"a": "交易所说没钱补？", "y": "禁止开仓，减掉多出的", "k": "fix", "n": "5.5.2.4"}, {"a": "暂时补不进去？", "y": "一直试", "k": "wait", "n": "5.5.2.3"}, {"r": "市价补上缺的", "k": "fix", "n": "5.5.2.1"}]}]}, 
+{"id": "stop", "t": "止损和停卡", "p": "账户危险、到了止损线、或下单出错时走这里。", "flows": [{"t": "到了止损线", "start": "止损", "n": "5.3", "s": [{"a": "平完了？", "y": "结束，不再开仓", "k": "stop", "n": "5.3.5"}, {"a": "刚被拒绝？", "y": "1 秒后再试", "k": "wait", "n": "5.3.1"}, {"a": "平仓单没查清？", "y": "两边都等", "k": "wait", "n": "5.3.2"}, {"a": "两边不平？", "y": "先减多出的那边", "k": "fix", "n": "5.3.3"}, {"r": "两边一起平，直到平完", "k": "sell", "n": "5.3.4"}]}, {"t": "被拒单（没钱除外）", "start": "异常", "n": "5.4", "s": [{"a": "上一单没查清？", "y": "等结果", "k": "wait", "n": "5.4.1"}, {"a": "两边不平？", "y": "市价减掉多出的", "k": "fix", "n": "5.4.2"}, {"r": "停住，等你处理", "k": "stop", "n": "5.4.3"}]}, {"t": "账户快爆仓", "start": "强制减仓", "n": "5.1", "s": [{"a": "刚被拒绝？", "y": "1 秒后再试", "k": "wait", "n": "5.1.2"}, {"a": "有一边没查清？", "y": "只减另一边", "k": "sell", "n": "5.1.1"}, {"r": "两边一起减，直到平完", "k": "sell", "n": "5.1.3"}]}]}, 
+{"id": "ledger", "t": "下单结果和账本", "p": "单子发出去后，按真实成交记账。成交多少，记多少。", "flows": [{"start": "准备下单", "s": [{"a": "开仓前准备没通过？", "y": "都不发，停卡", "k": "stop", "n": "6.6"}, {"r": "发给交易所", "k": "go", "do": true}, {"a": "交易所说没钱？", "y": "禁止开仓，减掉多出的，不停卡", "k": "fix", "n": "6.7"}, {"a": "因其他原因明确拒绝？", "y": "停卡，显示原因", "k": "stop", "n": "6.5"}, {"a": "不知道成没成交？", "y": "查原单，不重发", "k": "wait", "n": "6.4"}, {"a": "一点没成交？", "y": "记 0，重新判断", "k": "go", "n": "6.3"}, {"a": "只成交一边或一部分？", "y": "记账，再补差额", "k": "fix", "n": "6.2"}, {"r": "记账，回到开头再看", "k": "go", "n": "6.1"}]}]}, 
+{"id": "manual", "t": "手动操作", "p": "你点按钮之后，程序怎么做。一键开仓在“开仓和平仓”里。", "flows": [{"t": "全部平仓", "start": "你点了“全部平仓”", "n": "1", "s": [{"a": "都平完了？", "y": "核对后停用卡片", "k": "stop", "n": "1.5"}, {"a": "这边的平仓单没查清？", "y": "这边等，另一边继续", "k": "wait", "n": "1.1"}, {"a": "这边不能交易？", "y": "这边等，另一边继续", "k": "wait", "n": "1.2"}, {"r": "发限价单，平一批", "k": "sell", "n": "1.3", "do": true}, {"a": "被拒绝？", "y": "下一轮再试", "k": "wait", "n": "1.4"}, {"r": "下一轮接着平", "k": "sell"}]}, {"t": "补仓或减仓", "start": "你点了“补仓”或“减仓”", "n": "4", "s": [{"a": "本来就平？", "y": "不下单，恢复卡片", "k": "wait", "n": "4.1"}, {"a": "超过上限？", "y": "不下单，不卖你的仓位", "k": "wait", "n": "4.2"}, {"r": "发市价单，只补差额", "k": "fix", "n": "4.3", "do": true}, {"a": "交易所说没钱？", "y": "禁止开仓，减掉多出的", "k": "fix", "n": "4.5"}, {"a": "因其他原因补不上？", "y": "减掉多出的，被拒单才停卡", "k": "fix", "n": "4.4"}, {"r": "没补齐就继续补", "k": "fix"}]}]}, 
+{"id": "forced", "t": "强平和重启", "p": "交易所强平了你的仓位，或程序重启时。", "flows": [{"t": "交易所强平或自动减仓", "start": "交易所动了一边", "n": "7", "s": [{"a": "正在记账？", "y": "先不下单", "k": "wait", "n": "3"}, {"a": "你正在全部平仓？", "y": "由平仓流程继续", "k": "sell", "n": "7.3"}, {"a": "只是自动减仓？", "y": "另一边同比例减", "k": "sell", "n": "7.1"}, {"r": "强平：另一边全部平掉", "k": "sell", "n": "7.2"}]}, {"t": "程序重启", "start": "恢复账本", "n": "8", "s": [{"a": "停用，或止损没做完？", "y": "记得，接着处理", "k": "go", "n": "8.1"}, {"a": "之前因拒单停下？", "y": "停单会丢，自动恢复", "k": "go", "n": "8.2"}, {"a": "两边不平？", "y": "减掉多出的那边", "k": "fix", "n": "8.3"}, {"r": "正常检查", "k": "go", "to": "collect"}]}]}]}
+</script><script>
+const D=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),K='arb-state-tree',N={},ROW={},where={};
+let S={};try{S=JSON.parse(localStorage.getItem(K))||{}}catch{}S.note??={};S.pick??={};
+const save=()=>{try{localStorage.setItem(K,JSON.stringify(S))}catch{}count()};
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+(function w(l){l.forEach(n=>{N[n.id]=n;if(n.q)where[n.q]=n.id;n.kids&&w(n.kids)})})(D.tree);
+const claimed=new Set(D.mods.flatMap(m=>m.flows.flatMap(f=>[f.n,...f.s.map(x=>x.n)])).filter(Boolean));
+function note(n){const d=el('div');d.dataset.id=n.id;d.append(el('b','',n.if),el('div','',n.do));if(n.eg)d.append(el('div','mut','例子：'+n.eg));
+ if(n.code||n.test){const t=el('details');t.append(el('summary','','给程序员看'));[['不下单原因：',n.code],['有测试保证：',n.test]].forEach(([h,l])=>{if(!l)return;const p=el('div','',h);l.forEach((c,i)=>p.append(i?'、':'',el('code','',c)));t.append(p)});d.append(t)}
+ const no=el('button','no','这里不对'),ta=el('textarea');ta.placeholder='你希望怎么处理？';ta.setAttribute('aria-label','对“'+n.if+'”的意见');ta.value=S.note[n.id]??'';const show=o=>{ta.hidden=!o;no.classList.toggle('on',o)};show(n.id in S.note);
+ no.onclick=()=>{const o=ta.hidden;show(o);if(o){S.note[n.id]=ta.value;ta.focus()}else delete S.note[n.id];save()};ta.oninput=()=>{S.note[n.id]=ta.value;save()};d.append(no,ta);return d}
+function detail(id){const b=el('div','det');b.hidden=true;(function w(n){b.append(note(n));n.kids?.forEach(k=>claimed.has(k.id)||w(k))})(N[id]);return b}
+function box(cls,text,it){const n=N[it.n],b=el(it.n||it.to?'button':'div',cls,text);if(n?.by)b.append(el('span','tag me',n.by));if(n?.q)b.append(el('span','tag','待你定'));
+ if(it.to){b.append(el('span','m','看“'+D.mods.find(m=>m.id===it.to).t+'” →'));b.onclick=()=>tab(it.to)}return b}
+function flow(f,m){const g=el('div','flow'),hook=(b,id)=>{if(!id)return null;const d=detail(id);b.setAttribute('aria-expanded',false);b.onclick=()=>{d.hidden=!d.hidden;b.setAttribute('aria-expanded',!d.hidden)};ROW[id]={m:m.id,b,d};return d},span=(b,d)=>{b.style.gridColumn='1';g.append(b);if(d)g.append(d)};
+ const st=box('st',f.start,{n:f.n});span(st,hook(st,f.n));let prev='';
+ f.s.forEach(x=>{g.append(el('div','dn',prev));if(x.a){const b=box('res '+x.k,x.y,x);g.append(el('div','dia',x.a),el('div','yes','是'),b);const d=x.to?null:hook(b,x.n);if(d)g.append(d);prev='否'}else{const b=box('res '+x.k,x.r,x);span(b,x.to?null:hook(b,x.n));prev=''}});return g}
+D.mods.forEach((m,i)=>{const s=el('section');s.id='s-'+m.id;s.append(el('h2','',(i+1)+' '+m.t),el('p','',m.p));if(m.pic)s.append($('p-'+m.pic).content.cloneNode(true));m.flows.forEach(f=>{if(f.t)s.append(el('h3','',f.t));s.append(flow(f,m))});s.append(el('p','mut','点方框可以看详细说明。'));s.lastChild.style.marginTop='22px';$('mods').append(s)});
+const T=[['home','总览'],...D.mods.map((m,i)=>[m.id,(i+1)+' '+m.t]),['ask','待你定 '+D.qs.length]];
+T.forEach(([id,t])=>{const b=el('button',id==='ask'?'ask':'',t);b.dataset.t=id;b.onclick=()=>tab(id);$('nav').append(b)});
+function tab(id,push=true){if(!T.some(t=>t[0]===id))id='home';T.forEach(([t])=>$('s-'+t).hidden=t!==id);document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.t===id));if(push&&location.hash!=='#'+id)history.pushState(null,'','#'+id);scrollTo(0,0)}
+addEventListener('popstate',()=>tab(location.hash.slice(1),false));
+document.querySelectorAll('[data-go]').forEach(g=>{g.onclick=()=>tab(g.dataset.go);g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();tab(g.dataset.go)}}});
+D.qs.forEach(q=>{const li=el('li');li.append(el('b','',q.t));q.o.forEach((x,i)=>{const l=el('label'),n=el('input');n.type='radio';n.name=q.id;n.checked=(S.pick[q.id]??q.r)===i;n.onchange=()=>{S.pick[q.id]=i;save()};l.append(n,x+(i===q.r?'　← 我建议':''));li.append(l)});
+ const r=ROW[where[q.id]],b=el('button','see','看它在流程图的哪里');b.onclick=()=>{tab(r.m);r.d.hidden=false;r.b.setAttribute('aria-expanded',true);r.b.scrollIntoView({block:'center'});r.b.focus()};li.append(b);$('qs').append(li)});
+$('ver').textContent=D.ver;
+function count(){const n=Object.keys(S.note).length;$('msg').textContent=n?`标了 ${n} 处不对`:'哪里不对，点开方框写下来，再复制发给我'}count();
+$('copy').onclick=async()=>{let t='状态机（'+D.ver+'）\n我的选择：\n'+D.qs.map(q=>`${q.id} ${q.t} ${q.o[S.pick[q.id]??q.r]}`).join('\n');const n=Object.entries(S.note);t+=n.length?'\n不对的地方：\n'+n.map(([i,x])=>`${i} ${N[i]?.if??''}：${x||'（没写原因）'}`).join('\n'):'\n其他地方没有意见。';let ok=false;
+try{await navigator.clipboard.writeText(t);ok=true}catch{const a=el('textarea');a.value=t;document.body.append(a);a.select();ok=document.execCommand('copy');a.remove()}$('msg').textContent=ok?'已复制，粘贴发给我就行':'没复制成功，请截图发给我'};
+tab(location.hash.slice(1)||'home',false);
+</script></body></html>

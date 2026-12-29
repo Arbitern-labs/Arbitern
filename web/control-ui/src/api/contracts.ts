@@ -655,7 +655,6 @@ export interface CardOptions {
 
 export interface HedgingRuntimePendingView {
   client_order_id: string;
-  attempts: number;
   age_ms: number;
 }
 
@@ -669,12 +668,6 @@ export interface HedgingRuntimeStateView {
   /** 最近一次有仓位时止损触发的毫秒时间；价差图据此标出止损点。 */
   stop_loss_at_ms?: number | null;
   risk_reduction: boolean;
-  risk_recovery_used: boolean;
-  ab_pending: {
-    leg: EpisodeLeg;
-    opening: boolean;
-    quantity: DecimalString;
-  } | null;
   pending: HedgingRuntimePendingView[];
   rebalance: "fill" | "reduce" | null;
   /** 最近一次信号 Tick 实际比较的平仓阶梯档；没有平仓阶梯时为 null。 */

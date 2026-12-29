@@ -27,17 +27,6 @@ pub struct StrategistSteps {
     pub drift: Decimal,
 }
 
-/// Observation of the latest signal/holding, never permission to continue trading on later ticks.
-/// A completed batch always requires a fresh signal; only explicit operator/risk close commands
-/// retain a zero target independently of the ordinary strategy.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum SpreadThresholdCyclePhase {
-    WaitingEntry,
-    Accumulating,
-    Holding,
-    Closing,
-}
-
 /// One direction-specific pair BBO used to translate a two-leg quote budget to equal base
 /// quantity. `long` and `short` already refer to the executable side for the requested action.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -46,13 +35,6 @@ pub struct PairNotionalBbo {
     pub long_size: Decimal,
     pub short_price: Decimal,
     pub short_size: Decimal,
-}
-
-/// Result of sizing a two-leg batch from BBO depth, market minimums and available position budget.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct PairNotionalOrderSize {
-    pub selected_notional: Decimal,
-    pub quantity: Decimal,
 }
 
 /// Converts the configured two-leg maximum position amount to one equal per-leg quantity using
@@ -86,60 +68,6 @@ pub fn notional_target_quantity(
     let expensive_price = opening_bbo.long_price.max(opening_bbo.short_price);
     let per_leg = target_notional.checked_div(Decimal::TWO)?;
     snap_to_zero(per_leg.checked_div(expensive_price)?, common_lot_step)
-}
-
-/// Selects a batch from the thinner executable first level and the exchange-derived minimum.
-/// Thin books still allow one minimum batch within the IOC slippage limit. Opening is capped
-/// by cash availability and remaining position budget; a sub-minimum remainder is idle.
-/// Closing is capped by the planner's actual residual, without an opening balance/position cap.
-#[must_use]
-pub fn amount_order_size(
-    settings: HedgingNotionalExecutionSettings,
-    action_bbo: PairNotionalBbo,
-    common_lot_step: Decimal,
-    minimum_quantity: Decimal,
-    opening_balance_limit: Option<Decimal>,
-    enforce_position_cap: bool,
-    current_matched_quantity: Decimal,
-) -> Option<PairNotionalOrderSize> {
-    if !settings.is_valid()
-        || !valid_notional_bbo(action_bbo)
-        || common_lot_step <= Decimal::ZERO
-        || opening_balance_limit.is_some_and(|limit| limit < Decimal::ZERO)
-        || current_matched_quantity < Decimal::ZERO
-    {
-        return None;
-    }
-    let minimum_quantity = snap_up(minimum_quantity, common_lot_step)?;
-    let mut quantity = bbo_order_quantity(
-        action_bbo.long_size.min(action_bbo.short_size),
-        minimum_quantity,
-    )?;
-    if enforce_position_cap {
-        if let Some(balance_limit) = opening_balance_limit {
-            quantity = quantity.min(notional_target_quantity(
-                balance_limit,
-                action_bbo,
-                common_lot_step,
-            )?);
-        }
-        let position_quantity = amount_position_quantity(settings, action_bbo, common_lot_step)?;
-        quantity = quantity.min(
-            position_quantity
-                .checked_sub(current_matched_quantity)?
-                .max(Decimal::ZERO),
-        );
-        quantity = snap_to_zero(quantity, common_lot_step)?;
-        if quantity < minimum_quantity {
-            quantity = Decimal::ZERO;
-        }
-    }
-    Some(PairNotionalOrderSize {
-        selected_notional: quantity
-            .checked_mul(action_bbo.long_price.max(action_bbo.short_price))?
-            .checked_mul(Decimal::TWO)?,
-        quantity,
-    })
 }
 
 /// Shared normal/repair depth sizing: whole exchange-minimum batches, at least one batch.
@@ -962,52 +890,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn market_minimum_blocks_too_small_position_budget_after_lot_rounding() {
-        let bbo = PairNotionalBbo {
-            long_price: Decimal::new(44, 4),
-            short_price: Decimal::new(4408, 6),
-            long_size: Decimal::from(100_000),
-            short_size: Decimal::from(100_000),
-        };
-        let minimum = Decimal::from(1140);
-        for (budget, expected_quantity) in [
-            (Decimal::from(6), Decimal::ZERO),
-            (Decimal::new(1_005_024, 5), minimum),
-        ] {
-            let settings = HedgingNotionalExecutionSettings {
-                max_position_notional: budget,
-            };
-            let size = amount_order_size(
-                settings,
-                bbo,
-                Decimal::TEN,
-                minimum,
-                None,
-                true,
-                Decimal::ZERO,
-            )
-            .unwrap();
-            assert_eq!(size.quantity, expected_quantity);
-            assert!(size.selected_notional <= budget);
-            assert!(size.quantity * bbo.long_price <= budget / Decimal::TWO);
-            assert!(size.quantity * bbo.short_price <= budget / Decimal::TWO);
-            assert_eq!(
-                amount_order_size(
-                    settings,
-                    bbo,
-                    Decimal::TEN,
-                    minimum,
-                    None,
-                    true,
-                    minimum - Decimal::TEN
-                )
-                .unwrap()
-                .quantity,
-                Decimal::ZERO
-            );
-        }
-    }
     use arb_domain::{
         FormulaVariable, Hedging, HedgingLeg, MANUAL_STRATEGY_ID, MarketFrame, MarketType, PairId,
         StoredHedging, Venue, manual_strategy,
@@ -1238,67 +1120,15 @@ mod tests {
     }
 
     #[test]
-    fn amount_sizing_uses_market_minimum_and_thinner_depth_without_a_batch_ceiling() {
-        for (depth, expected) in [
-            (1, 5),
-            (5, 5),
-            (14, 10),
-            (24, 20),
-            (25, 25),
-            (30, 30),
-            (300, 300),
-        ] {
-            let sized = amount_order_size(
-                amount_settings(),
-                PairNotionalBbo {
-                    long_price: Decimal::TEN,
-                    short_price: Decimal::from(9),
-                    long_size: Decimal::from(1000),
-                    short_size: Decimal::from(depth),
-                },
-                Decimal::ONE,
-                Decimal::from(5),
-                None,
-                false,
-                Decimal::ZERO,
-            )
-            .unwrap();
-            assert_eq!(sized.quantity, Decimal::from(expected));
-            assert_eq!(sized.selected_notional, Decimal::from(expected * 20));
+    fn book_depth_rounds_down_to_whole_minimum_blocks_but_never_below_one() {
+        for (depth, expected) in [(1, 5), (5, 5), (14, 10), (24, 20), (25, 25), (300, 300)] {
+            assert_eq!(
+                bbo_order_quantity(Decimal::from(depth), Decimal::from(5)),
+                Some(Decimal::from(expected))
+            );
         }
         assert_eq!(bbo_order_quantity(Decimal::ZERO, Decimal::ONE), None);
         assert_eq!(bbo_order_quantity(Decimal::ONE, Decimal::ZERO), None);
-    }
-
-    #[test]
-    fn amount_sizing_keeps_cash_and_remaining_position_caps_only_for_opening() {
-        let bbo = PairNotionalBbo {
-            long_price: Decimal::TEN,
-            short_price: Decimal::from(9),
-            long_size: Decimal::from(100),
-            short_size: Decimal::from(100),
-        };
-        for (cash, current, opening, expected) in [
-            (None, 0, true, 100),
-            (Some(300), 0, true, 15),
-            (Some(99), 0, true, 0),
-            (None, 90, true, 10),
-            (None, 96, true, 0),
-            (Some(0), 96, false, 100),
-        ] {
-            let sized = amount_order_size(
-                amount_settings(),
-                bbo,
-                Decimal::ONE,
-                Decimal::from(5),
-                cash.map(Decimal::from),
-                opening,
-                Decimal::from(current),
-            )
-            .unwrap();
-            assert_eq!(sized.quantity, Decimal::from(expected));
-            assert_eq!(sized.selected_notional, Decimal::from(expected * 20));
-        }
     }
 
     #[test]

@@ -1,10 +1,14 @@
 //! 将正常执行与人工清仓的类型化执行结果投影为控制台只读提示。
 //!
-//! 输入为内存中的 Tick 观测、卡片停用原因和两腿分账，输出诊断码与提示。
+//! 输入为内存中的 Tick 观测、卡片资金不足记录和两腿分账，输出诊断码与提示。
 //! 执行拒绝记录、资金门禁和人工清仓由调用方处理。
 
-use super::HedgingTickObservation;
-use crate::{PlanBlockReason, common_lot_step, execution_result_label as result_label};
+use super::{HedgingTickObservation, executor::leg_role};
+use crate::{
+    FundsExcess, FundsShortage, PlanBlockReason, common_lot_step,
+    execution_result_label as result_label,
+};
+use arb_domain::EpisodeLeg;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
@@ -14,27 +18,36 @@ pub struct HedgingExecutionDiagnostic {
     pub message: String,
 }
 
-/// 资金不足停用的卡片：保留原因并说明恢复方式。
-pub(super) fn funds_paused_diagnostic(message: &str) -> HedgingExecutionDiagnostic {
+/// 交易所因资金不足拒单后的说明：哪一边没钱、多出的仓位处理到哪一步、怎么恢复。
+pub(super) fn funds_shortage_diagnostic(shortage: &FundsShortage) -> HedgingExecutionDiagnostic {
+    let excess = match shortage.excess {
+        FundsExcess::Closing(leg) => {
+            format!("正在平掉{}多出的仓位，", leg_label(leg_role(leg)))
+        }
+        FundsExcess::Closed(leg) => {
+            format!("已平掉{}多出的仓位，", leg_label(leg_role(leg)))
+        }
+        FundsExcess::Unchecked | FundsExcess::Even => String::new(),
+    };
     HedgingExecutionDiagnostic {
-        code: "funds-paused",
-        message: format!("{message}已停用卡片，补足资金后重新启用即可恢复。"),
+        code: "funds-opening-disabled",
+        message: format!(
+            "{}。{excess}已禁止开仓，平仓和止损照常。补足余额后，在卡片设置里取消勾选“禁开”即可恢复开仓。",
+            shortage.refusal
+        ),
     }
 }
 
-impl HedgingTickObservation {
-    /// Pre-trade balance/margin shortages that disable the card instead of re-evaluating every
-    /// signal Tick; missing balance data stays a wait.
-    pub(super) fn is_funds_shortage(self) -> bool {
-        match self {
-            Self::OpeningBalanceInsufficient { .. } => true,
-            Self::ExecutionResult { first, second } | Self::ExecutionRecorded { first, second } => {
-                [first, second].contains(&PlanBlockReason::OpeningMarginInsufficient.code())
-            }
-            _ => false,
-        }
-    }
+/// One refused leg in the operator's words, followed by the venue's own reason.
+pub(super) fn funds_refusal(leg: EpisodeLeg, opening: bool, detail: &str) -> String {
+    format!(
+        "{}余额不足，{}被拒绝（{detail}）",
+        leg_label(leg_role(leg)),
+        if opening { "开仓" } else { "平仓" }
+    )
+}
 
+impl HedgingTickObservation {
     /// Scheduling waits do not re-evaluate an order and must not erase its minimum-size reason.
     pub(super) fn after(self, previous: Option<Self>) -> Self {
         match (previous, self) {
@@ -72,27 +85,6 @@ impl HedgingTickObservation {
                     minimum_per_leg.normalize()
                 ),
             ),
-            Self::OrderQuantityZero {
-                selected_notional,
-                common_step,
-                minimum_opening_notional,
-            } => {
-                let minimum = minimum_opening_notional.map_or_else(String::new, |value| {
-                    format!(
-                        "；按当前价格与交易规则，双腿最低开仓金额 {}",
-                        value.normalize()
-                    )
-                });
-                (
-                    "order-quantity-rounded-to-zero",
-                    format!(
-                        "本轮没有可提交数量（本批可用金额 {}，共同步长 {}）{}。请检查市场最小下单要求、可用余额与剩余仓位额度。",
-                        selected_notional.normalize(),
-                        common_step.normalize(),
-                        minimum
-                    ),
-                )
-            }
             Self::OpeningBlockAboveCapacity {
                 minimum_quantity,
                 minimum_notional,
@@ -106,17 +98,6 @@ impl HedgingTickObservation {
                     minimum_notional.round_dp(4).normalize(),
                     position_limit.normalize(),
                     capacity_notional.round_dp(4).normalize()
-                ),
-            ),
-            Self::OpeningAmountBelowMinimum {
-                selected_notional,
-                minimum_pair_notional,
-            } => (
-                "opening-amount-below-minimum",
-                format!(
-                    "本批两腿金额 {}，低于双腿最低开仓金额 {}（含最小数量、minNotional 和共同步长），未下单。",
-                    selected_notional.normalize(),
-                    minimum_pair_notional.normalize()
                 ),
             ),
             Self::OpeningMinimumBlocked { role, reason } => {
@@ -162,21 +143,17 @@ impl HedgingTickObservation {
             ),
             Self::PendingIntent => (
                 "pending-intent",
-                "等待未决订单回报；超时后按卡片恢复规则处理。".into(),
+                "等待上一单的成交结果；结果查清前不会下新单。".into(),
             ),
             Self::PairLockBusy => (
                 "pair-lock-busy",
                 "交易组合正在执行或修复，等待组合锁释放。".into(),
             ),
-            Self::InvalidBalance { .. } => (
-                "pair-not-converged",
-                "两腿仓位尚未配平或方向不匹配，暂不提交正常双腿订单。".into(),
-            ),
             Self::StrategyParametersMissing | Self::NotionalSettingsMissing { .. } => (
                 "strategy-settings-missing",
                 "缺少完整的策略或金额设置，请编辑检查。".into(),
             ),
-            Self::CommonLotStepUnavailable { .. } | Self::OrderSizeUnavailable => (
+            Self::OrderSizeUnavailable => (
                 "order-size-unavailable",
                 "交易规则或金额无法换算为有效下单数量，请检查策略配置。".into(),
             ),
@@ -199,13 +176,13 @@ impl HedgingTickObservation {
                 reason: "mode-signal-wait",
             } => (
                 "mode-signal-wait",
-                "当前交易模式正在等待机会确认；仅在后续行情变化时重新判断。".into(),
+                "当前交易模式正在等待机会确认；中途掉出条件会重新计时。".into(),
             ),
             Self::BatchIdle {
-                reason: "card-stop-trade" | "stock-unknown-no-resubmit",
+                reason: "card-stop-trade",
             } => (
                 "card-stop-trade",
-                "订单结果尚未确认，自动交易已暂停。请核对交易所订单和持仓；仍可手动清仓。".into(),
+                "卡片已停单，自动交易暂停。请核对交易所订单和持仓；仍可手动清仓。".into(),
             ),
             Self::BatchIdle {
                 reason: "card-book-freshness",
@@ -356,7 +333,7 @@ mod tests {
         assert_eq!(stopped.code, "card-stop-trade");
         assert_eq!(
             stopped.message,
-            "订单结果尚未确认，自动交易已暂停。请核对交易所订单和持仓；仍可手动清仓。"
+            "卡片已停单，自动交易暂停。请核对交易所订单和持仓；仍可手动清仓。"
         );
         assert!(!stopped.message.contains("恢复次数"));
         assert!(!stopped.message.contains("未决订单数量"));
@@ -432,15 +409,15 @@ mod tests {
         .unwrap();
         assert_ne!(missing.code, empty.code);
         assert!(empty.message.contains("A 做多腿 可用余额 0"));
-        let small = HedgingTickObservation::OrderQuantityZero {
-            selected_notional: Decimal::from(20),
-            common_step: Decimal::new(1, 2),
-            minimum_opening_notional: Some(Decimal::new(390_486, 4)),
+        let small = HedgingTickObservation::OpeningBlockAboveCapacity {
+            minimum_quantity: Decimal::new(1, 2),
+            minimum_notional: Decimal::new(195_243, 4),
+            capacity_notional: Decimal::TEN,
+            position_limit: Decimal::from(20),
         }
         .diagnostic()
         .unwrap();
-        assert!(small.message.contains("39.0486"));
-        assert!(small.message.contains("市场最小下单要求"));
+        assert!(small.message.contains("19.5243"));
         assert!(
             serde_json::to_value(small)
                 .unwrap()

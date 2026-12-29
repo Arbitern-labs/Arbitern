@@ -5,7 +5,7 @@
 //! 开仓按默认成本差或自定义价值比定量，自定义最小块选定后复查逐腿容量；平仓的非零阶梯保留额禁止尾仓扩大。
 //! 订单确认、锁、账户 I/O 和持久化不属于此处。
 
-use arb_domain::{FuturesRatioConfig, HedgingNotionalExecutionSettings};
+use arb_domain::FuturesRatioConfig;
 use rust_decimal::Decimal;
 
 use crate::{
@@ -496,31 +496,6 @@ pub fn futures_ratio_quotes(
     })
 }
 
-/// Adapt a larger-leg budget to the existing two-halves amount calculator. Both synthetic prices
-/// equal the more valuable leg per long quantity; depth remains in normalized long units.
-#[must_use]
-pub fn futures_ratio_amount_input(
-    settings: HedgingNotionalExecutionSettings,
-    bbo: PairNotionalBbo,
-    scale: Decimal,
-) -> Option<(HedgingNotionalExecutionSettings, PairNotionalBbo)> {
-    if scale <= Decimal::ZERO {
-        return None;
-    }
-    let price = bbo.long_price.max(bbo.short_price.checked_mul(scale)?);
-    Some((
-        HedgingNotionalExecutionSettings {
-            max_position_notional: settings.max_position_notional.checked_mul(Decimal::TWO)?,
-        },
-        PairNotionalBbo {
-            long_price: price,
-            short_price: price,
-            long_size: bbo.long_size,
-            short_size: bbo.short_size.checked_div(scale)?,
-        },
-    ))
-}
-
 /// Minimum larger-leg amount with independent market lots. An arbitrary price-derived scale
 /// cannot use the exact common lot lattice: it can otherwise require an enormous order.
 #[must_use]
@@ -596,36 +571,16 @@ pub fn futures_ratio_order_quantities(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::amount_position_quantity;
     use arb_domain::FuturesRatioConfig;
 
     #[test]
-    fn ratio_signal_and_two_to_one_value_budget_use_distinct_units() {
+    fn regression_ratio_at_market_has_zero_spread() {
         let config = FuturesRatioConfig {
             entry_ratio: Decimal::from(40),
             exit_ratio: Decimal::from(42),
             position_value_ratio: Decimal::TWO,
             regression_ratio: Some(Decimal::from(42)),
         };
-        let opening = PairNotionalBbo {
-            long_price: Decimal::from(4000),
-            short_price: Decimal::from(100),
-            long_size: Decimal::ONE,
-            short_size: Decimal::from(50),
-        };
-        let scale = opening.long_price / opening.short_price / config.position_value_ratio;
-        assert_eq!(scale, Decimal::from(20));
-        let (settings, bbo) = futures_ratio_amount_input(
-            HedgingNotionalExecutionSettings {
-                max_position_notional: Decimal::from(500),
-            },
-            opening,
-            scale,
-        )
-        .unwrap();
-        let quantity = amount_position_quantity(settings, bbo, Decimal::new(1, 3)).unwrap();
-        assert_eq!(quantity * opening.long_price, Decimal::from(500));
-        assert_eq!(quantity * scale * opening.short_price, Decimal::from(250));
         let quotes = futures_ratio_quotes(
             Decimal::from(4200),
             Decimal::from(4200),

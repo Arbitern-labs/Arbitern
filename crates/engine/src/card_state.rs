@@ -1,16 +1,13 @@
 //! 活跃 Hedging 的共享内存配置与卡片状态。
 //!
 //! 控制同步安装配置，Worker 重建复用卡片的盘口样本、pending 等待、AB 第二腿和停止状态；
-//! 资金不足时只在内存把运行中卡片切为停用并保留错误，由后台持久化负责写库；
 //! 默认比值使用开仓成交更新的卡片比例，缺失时缓存首次平仓比例；全局风控传播至所有卡片，
 //! 总持仓以未删除卡片的两腿开仓成本汇总并缓存 8 秒。账本持有审计与分账，输出共享句柄或内存快照。
 //! 已判定的事件由本模块转发给 Core v1 事件分发器。
 //! 本模块还拥有 Worker 安装状态和独立的后台写入循环，通过控制端口保存卡片检查点与利润。
 //! 交易信号、组合锁、Episode 决策和原单修复由各自的运行时负责。
 
-use crate::{
-    RatioQuantityRange, SpreadThresholdCyclePhase, hedging_runtime::HedgingTickObservation,
-};
+use crate::{RatioQuantityRange, hedging_runtime::HedgingTickObservation};
 use arb_domain::{Hedging, HedgingLeg, HedgingRecord, HedgingStatus, StoredHedging};
 use arb_ports::ControlStatePort;
 use std::{
@@ -28,7 +25,6 @@ pub type SharedRuntimeHedgingRecord = Arc<RwLock<HedgingRecord>>;
 /// Per-install state. The card handle is reused when a Worker is replaced.
 pub(crate) struct RuntimeHedgingState {
     pub(crate) record: SharedRuntimeHedgingRecord,
-    pub(crate) spread_cycle_phase: Mutex<Option<SpreadThresholdCyclePhase>>,
     pub(crate) ratio_ranges: Mutex<(Option<RatioQuantityRange>, Option<RatioQuantityRange>)>,
     pub(crate) card: Arc<Mutex<crate::CardState>>,
     pub(crate) observation: Mutex<Option<HedgingTickObservation>>,
@@ -77,7 +73,6 @@ impl RuntimeHedgingStore {
     ) -> SharedRuntimeHedging {
         Arc::new(RuntimeHedgingState {
             record: self.install(record).await,
-            spread_cycle_phase: Mutex::new(None),
             ratio_ranges: Mutex::new((None, None)),
             card: self.card(id).await,
             observation: Mutex::new(None),
@@ -326,37 +321,6 @@ impl RuntimeHedgingStore {
         *self.held_cost.lock().await = None;
     }
 
-    /// Funds shortage on a running card: switch the in-memory status to Disabled, keep the
-    /// message as the card error and let the background owner persist Disabled. Memory only;
-    /// manual close and already paused cards are left untouched.
-    pub async fn pause_for_funds(&self, id: &str, message: String) -> bool {
-        self.pause_for_funds_transition(id, message).await.0
-    }
-
-    pub(crate) async fn pause_for_funds_transition(
-        &self,
-        id: &str,
-        message: String,
-    ) -> (bool, bool) {
-        let Some(record) = self.shared(id).await else {
-            return (false, false);
-        };
-        {
-            let mut record = record.write().await;
-            if record.state.hedging.status != arb_domain::HedgingStatus::Running {
-                return (false, false);
-            }
-            record.state.hedging.status = arb_domain::HedgingStatus::Disabled;
-        }
-        let card = self.card(id).await;
-        let mut card = card.lock().await;
-        let changed = !std::mem::replace(&mut card.stopped, true);
-        card.funds_paused = true;
-        card.execution_error = Some(message);
-        card.pause_to_persist = true;
-        (true, changed)
-    }
-
     pub async fn shared(&self, id: &str) -> Option<SharedRuntimeHedgingRecord> {
         self.records.read().await.get(id).cloned()
     }
@@ -548,33 +512,6 @@ mod tests {
         }
         leg.market_type = MarketType::Futures;
         assert!(!store.allows_trades(&[&leg], 0).await);
-    }
-
-    #[tokio::test]
-    async fn funds_pause_disables_running_card_once_and_reenable_resumes() {
-        let store = RuntimeHedgingStore::new();
-        store.install(record()).await;
-        assert!(store.pause_for_funds("hedging-1", "余额不足".into()).await);
-        assert_eq!(
-            store
-                .current("hedging-1")
-                .await
-                .unwrap()
-                .state
-                .hedging
-                .status,
-            HedgingStatus::Disabled
-        );
-        assert!(!store.pause_for_funds("hedging-1", "再次不足".into()).await);
-        let card = store.card("hedging-1").await;
-        let mut card = card.lock().await;
-        assert!(card.stopped && card.funds_paused && card.pause_to_persist);
-        assert_eq!(card.execution_error.as_deref(), Some("余额不足"));
-        assert!(card.resume_after_funds_pause());
-        assert!(!card.stopped && !card.funds_paused && card.execution_error.is_none());
-        card.stopped = true;
-        assert!(!card.resume_after_funds_pause());
-        assert!(card.stopped);
     }
 
     #[tokio::test]

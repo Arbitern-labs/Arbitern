@@ -202,7 +202,6 @@ async fn restart_requires_account_reconciliation_and_cannot_restore_an_in_memory
                 reduce_only: false,
                 client_order_id: ClientOrderId::new("audit-unconfirmed").unwrap(),
             },
-            None,
         )
         .await
         .unwrap();
@@ -266,7 +265,6 @@ async fn hyperliquid_wire_identity_before_ack_needs_recovery_but_after_ack_match
                     reduce_only: false,
                     client_order_id: internal.clone(),
                 },
-                None,
             )
             .await
             .unwrap();

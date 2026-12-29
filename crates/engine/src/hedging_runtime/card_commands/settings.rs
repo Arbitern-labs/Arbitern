@@ -486,11 +486,8 @@ impl HedgingRuntime {
             self.state.rename_hedging(id, display_name, keyword).await?
         };
         if request.disable_open == Some(false) {
-            // An explicit operator re-enable also ends an unfinished stop-loss close.
             let card = self.runtime_hedgings.card(id).await;
-            let mut card = card.lock().await;
-            card.disable_open = false;
-            card.stop_loss_closing = false;
+            card.lock().await.allow_opening();
         }
         log_hedging_update(
             id,

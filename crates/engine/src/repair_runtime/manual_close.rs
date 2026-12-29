@@ -39,7 +39,6 @@ impl RepairCoordinator {
         if manual {
             let card = self.runtime_hedgings.card(&h.id).await;
             let mut card = card.lock().await;
-            card.ab_pending = None;
             card.rebalance = None;
             card.manual_close_status = Some("人工清仓执行中：只处理本卡片已确认仓位。".into());
         }

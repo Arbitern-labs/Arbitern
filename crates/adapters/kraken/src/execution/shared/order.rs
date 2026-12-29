@@ -486,6 +486,10 @@ fn normalize_futures_submission(
         OrderExecutionError::indeterminate(&order, "invalid Kraken futures sendStatus.status")
     })?;
     match send_status {
+        // Kraken does not document whether this answer proves a zero fill, so query the order.
+        "iocWouldNotExecute" => {
+            return Err(OrderExecutionError::indeterminate(&order, send_status));
+        }
         "placed" | "filled" | "partiallyFilled" if (200..300).contains(&status) => {}
         // These statuses describe an order the venue declined before execution.
         "insufficientAvailableFunds"
@@ -504,7 +508,6 @@ fn normalize_futures_submission(
         | "outsidePriceCollar"
         | "wouldIncreasePriceDislocation"
         | "postWouldExecute"
-        | "iocWouldNotExecute"
         | "selfFill"
         | "wouldNotReducePosition"
         | "marketIsPostOnly"
@@ -1236,7 +1239,7 @@ mod tests {
             serde_json::json!({"sendStatus":{"status":"iocWouldNotExecute","order_id":"O-1"}});
         assert!(
             matches!(normalize_futures_submission(200, &rejected, order.clone()),
-            Err(OrderExecutionError::Rejected { code, .. }) if code == "iocWouldNotExecute")
+            Err(OrderExecutionError::Indeterminate { detail, .. }) if detail == "iocWouldNotExecute")
         );
         let filled = serde_json::json!({"sendStatus":{"status":"filled","order_id":"O-2",
             "orderEvents":[{"type":"EXECUTION","amount":1}]}});

@@ -145,7 +145,7 @@ function record(s: Strategy) {
     execution: s.execution,
     // 有平仓阶梯的卡片模拟后端运行时：第 2 档按最小数量单位无法下单，生效档为清零档。
     runtime_state: (s.ladder as { close?: Array<{ threshold: string }> } | null)?.close?.length
-      ? { worker_running: true, stopped: false, single_leg: false, disable_open: false, risk_reduction: false, risk_recovery_used: false, ab_pending: null, pending: [], rebalance: null,
+      ? { worker_running: true, stopped: false, single_leg: false, disable_open: false, risk_reduction: false, pending: [], rebalance: null,
         close_ladder: { index: 2, threshold: (s.ladder as { close: Array<{ threshold: string }> }).close[2]?.threshold ?? null, unexecutable: [1] } }
       : null,
     execution_diagnostic: s.diag,

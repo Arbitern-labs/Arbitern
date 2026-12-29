@@ -1,10 +1,7 @@
 //! 策略卡片的 Tick 执行、独立修复及价格提醒 Worker 编排。
 //!
-//! 启动时安装共享卡片状态并订阅两腿行情；Tick 从内存读取源时间 BBO、订单分账和账户状态，
-//! 依次处理行情新鲜度、pending 恢复、风险/止损、当前信号、独立腿数量与模式等待，再执行原生订单。
-//! 有限阶梯以原生平仓最小量选档，普通配对按市值换算共同数量，FR/SR 保留成本配对。
-//! 开仓最小量阻塞保留逐腿原因；控制面另按真实分账提示单腿敞口，不自动补单。
-//! AB 只保留本次第二腿，未知单按原回调数量及次数重调；Episode 审计不参与交易放行。
+//! 启动时安装共享卡片状态并订阅两腿行情；行情变化、信号站稳到点或 333ms 兜底都会唤醒同一个 Worker。
+//! 每次只取一份内存快照和组合锁，交给 `executor` 计算“目标 − 账本”并下单；这里不含下单判断。
 //! prepare/place 全部返回后才批次提交日志，释放组合锁后非阻塞发布判定事件；控制重建保留卡片状态。
 //! 退出或全账户维护先取消并 join Worker、查询/只减仓扫描器及阈值任务。
 //! 价格提醒使用原始比值及回归基准，不消费历史显示倍率。
@@ -17,27 +14,25 @@ use crate::card_state::SharedRuntimeHedging;
 use crate::execution_client_order_id;
 use crate::repair_runtime::RepairCoordinator;
 use crate::runtime_support::{WorkerBackoff, unix_timestamp_ns, wait_or_cancel};
-use crate::trade_trace::{TradeTraceLog, classify_operation};
+use crate::trade_trace::TradeTraceLog;
 use crate::{
     AccountExecutionPorts, AccountExecutionRegistry, AccountMirror, ExchangeEventHub, ExecutionLeg,
     ExecutionQuote, FormulaLegInput, FormulaRuntimeInput, FreshPairBboSnapshot,
     FuturesRatioBatchInput, HedgingLegRole, LegExecutionResult, LegPlanDecision, LegPlanningInput,
     MarketChangeHub, MarketSnapshot, MarketStore, OpeningBalancePolicy, PairBboSnapshotError,
-    PairLockRegistry, PairNotionalBbo, PlanBlockReason, PositionBatchSignal,
+    PairExecutionReport, PairLockRegistry, PairNotionalBbo, PlanBlockReason, PositionBatchSignal,
     PositionBatchSignalInput, PositionConvergenceExecutor, QuoteFx, RatioQuantityRange,
-    RuntimeHedgingStore, SpreadBatchInput, SpreadThresholdCyclePhase, StableFxStore,
-    StrategistMarketInput, TickStore, amount_order_size, common_lot_step,
-    futures_ratio_amount_input, futures_ratio_close_batch, futures_ratio_open_batch,
-    futures_ratio_quotes, hedging_account_scope, hedging_pair, hedging_pair_id, hedging_quote_fx,
-    pair_leg_lock_key, plan_leg, position_batch_signal_with_close_tier, spread_order_batch,
+    RuntimeHedgingStore, SpreadBatchInput, StableFxStore, StrategistMarketInput, TickStore,
+    futures_ratio_close_batch, futures_ratio_open_batch, futures_ratio_quotes,
+    hedging_account_scope, hedging_pair, hedging_pair_id, hedging_quote_fx, pair_leg_lock_key,
+    plan_leg, position_batch_signal_with_close_tier, spread_order_batch,
     threshold_notification::threshold_judgements,
 };
 use anyhow::{Context, Result, anyhow};
 use arb_domain::{
-    AccountPosition, AccountScope, ExchangeAlertStage, FuturesRatioConfig, HedgingLeg,
-    HedgingRecord, HedgingStatus, InstrumentMetadata, InstrumentTradingStatus, MarketType,
-    PairCatalogEntry, PairMarketKind, PositionSide, is_position_cycle_strategy,
-    product_execution_policy, venue_execution_policy,
+    AccountPosition, ExchangeAlertStage, FuturesRatioConfig, HedgingLeg, HedgingRecord,
+    HedgingStatus, InstrumentMetadata, InstrumentTradingStatus, MarketType, PairCatalogEntry,
+    PairMarketKind, PositionSide, is_position_cycle_strategy, venue_execution_policy,
 };
 #[cfg(test)]
 use arb_domain::{FUTURES_RATIO_STRATEGY_ID, SPREAD_THRESHOLD_POSITION_STRATEGY_ID, TickType};
@@ -55,16 +50,19 @@ use tokio_util::sync::CancellationToken;
 
 pub mod card_commands;
 mod diagnostics;
+mod executor;
 mod persistent_gate;
 use crate::{
     core_events::Judgement, execution_helpers::execution_failure, record_execution_errors,
 };
-use diagnostics::funds_paused_diagnostic;
+use diagnostics::funds_shortage_diagnostic;
 pub use diagnostics::{
     HedgingExecutionDiagnostic, degraded_account_diagnostic, halted_instrument_diagnostic,
 };
 
 const THRESHOLD_MONITOR_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+/// Every running card is evaluated at least this often, even when no price changes.
+const CARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(333);
 /// A manual open older than this is dropped instead of trading at a later price.
 const MANUAL_OPEN_TTL_NS: i64 = 3_000_000_000;
 
@@ -307,22 +305,6 @@ impl HedgingRuntime {
 
     async fn start_worker(&self, id: &str, source: &'static str, record: HedgingRecord) {
         let stored_status = record.state.hedging.status;
-        if stored_status == HedgingStatus::Running {
-            // 重新启用资金不足停用的卡片即恢复；其他 stopTrade 原因仍按卡片规则清除。
-            let resumed = {
-                let card = self.runtime_hedgings.card(id).await;
-                let mut card = card.lock().await;
-                let was_stopped = card.stopped;
-                card.resume_after_funds_pause() && was_stopped
-            };
-            if resumed {
-                self.runtime_hedgings
-                    .publish_judgement(id, || Judgement::StopTrade {
-                        stopped: false,
-                        reason_code: "funds_resume",
-                    });
-            }
-        }
         let runtime_state = self.runtime_hedgings.install_worker(id, record).await;
 
         // ensure_leg 已先扩容 Store allow-list 和物理管线。Worker 每次监督重启时重新取得
@@ -500,11 +482,10 @@ impl HedgingRuntime {
             "worker_running": worker_running,
             "stopped": card.stopped, "single_leg": card.single_leg, "disable_open": card.disable_open,
             "stop_loss_closing": card.stop_loss_closing, "stop_loss_at_ms": card.stop_loss_at_ms,
-            "risk_reduction": card.risk_reduction, "risk_recovery_used": card.risk_recovery_used,
-            "ab_pending": card.ab_pending.map(|pending| serde_json::json!({"leg": pending.leg, "opening": pending.opening, "quantity": pending.quantity.to_string()})),
+            "risk_reduction": card.risk_reduction,
             "rebalance": card.rebalance,
             "close_ladder": card.close_ladder.as_ref().map(|tier| serde_json::json!({"index": tier.index, "threshold": tier.threshold.map(|t| t.normalize().to_string()), "unexecutable": tier.unexecutable})),
-            "pending": pending.iter().map(|order| serde_json::json!({"client_order_id": order.order.client_order_id.as_str(), "attempts": order.attempts, "age_ms": order.started_at.elapsed().as_millis()})).collect::<Vec<_>>(),
+            "pending": pending.iter().map(|order| serde_json::json!({"client_order_id": order.order.client_order_id.as_str(), "age_ms": order.started_at.elapsed().as_millis()})).collect::<Vec<_>>(),
         })
     }
 
@@ -565,6 +546,8 @@ impl HedgingRuntime {
                 .strategy_positions
                 .reset_card(h, values, now)
                 .await;
+            let card = self.runtime_hedgings.card(id).await;
+            card.lock().await.completion = crate::LegCompletion::Reduce;
             Ok(())
         } else if record.execution.card_options.transfer.is_some() {
             Err(anyhow!("移仓卡片不进行普通利润结算"))
@@ -602,13 +585,12 @@ impl HedgingRuntime {
         let card = self.runtime_hedgings.card(id).await;
         let card = card.lock().await;
         if let Some(message) = &card.execution_error {
-            return Some(if card.funds_paused {
-                funds_paused_diagnostic(message)
-            } else {
-                HedgingExecutionDiagnostic {
-                    code: "exchange-order-error",
-                    message: message.clone(),
-                }
+            return Some(HedgingExecutionDiagnostic {
+                code: "exchange-order-error",
+                message: card.funds_shortage.as_ref().map_or_else(
+                    || message.clone(),
+                    |shortage| format!("{message} {}", funds_shortage_diagnostic(shortage).message),
+                ),
             });
         }
         if self
@@ -632,7 +614,9 @@ impl HedgingRuntime {
             }
             .diagnostic();
         }
-        let ab_pending = card.ab_pending.is_some();
+        if let Some(shortage) = &card.funds_shortage {
+            return Some(funds_shortage_diagnostic(shortage));
+        }
         drop(card);
         let pending = self.accounts.active_strategy_orders(id).await;
         if pending
@@ -657,7 +641,6 @@ impl HedgingRuntime {
             None
         };
         if pending.is_empty()
-            && !ab_pending
             && let Some(record) = self.runtime_hedgings.current(id).await
             && record.state.hedging.strategy == arb_domain::SPREAD_THRESHOLD_POSITION_STRATEGY_ID
             && record.execution.card_options.transfer.is_none()
@@ -756,11 +739,6 @@ pub(crate) enum HedgingTickObservation {
     MissingAccountState {
         role: &'static str,
     },
-    InvalidBalance {
-        long_actual: Decimal,
-        short_actual: Decimal,
-        scale: Decimal,
-    },
     PendingIntent,
     MarketDataUnavailable {
         stage: &'static str,
@@ -769,11 +747,6 @@ pub(crate) enum HedgingTickObservation {
     StrategyParametersMissing,
     NotionalSettingsMissing {
         stage: &'static str,
-    },
-    CommonLotStepUnavailable {
-        stage: &'static str,
-        long_step: Decimal,
-        short_step: Decimal,
     },
     BatchIdle {
         reason: &'static str,
@@ -801,15 +774,6 @@ pub(crate) enum HedgingTickObservation {
         capacity_notional: Decimal,
         position_limit: Decimal,
     },
-    OrderQuantityZero {
-        selected_notional: Decimal,
-        common_step: Decimal,
-        minimum_opening_notional: Option<Decimal>,
-    },
-    OpeningAmountBelowMinimum {
-        selected_notional: Decimal,
-        minimum_pair_notional: Decimal,
-    },
     OpeningMinimumBlocked {
         role: &'static str,
         reason: PlanBlockReason,
@@ -829,12 +793,10 @@ enum HedgingTickObservationKind {
     PairLockBusy,
     MissingMetadata(&'static str),
     MissingAccountState(&'static str),
-    InvalidBalance,
     PendingIntent,
     MarketDataUnavailable(&'static str, &'static str),
     StrategyParametersMissing,
     NotionalSettingsMissing(&'static str),
-    CommonLotStepUnavailable(&'static str),
     BatchIdle(&'static str),
     ExecutionPortUnavailable(&'static str),
     InstrumentNotReady(&'static str, &'static str),
@@ -842,8 +804,6 @@ enum HedgingTickObservationKind {
     OpeningBalanceInsufficient,
     OrderSizeUnavailable,
     OpeningBlockAboveCapacity,
-    OrderQuantityZero,
-    OpeningAmountBelowMinimum,
     OpeningMinimumBlocked(&'static str),
     ExecutionResult(&'static str, &'static str),
     ExecutionRecorded,
@@ -857,7 +817,6 @@ impl HedgingTickObservation {
             Self::MissingAccountState { role } => {
                 HedgingTickObservationKind::MissingAccountState(role)
             }
-            Self::InvalidBalance { .. } => HedgingTickObservationKind::InvalidBalance,
             Self::PendingIntent => HedgingTickObservationKind::PendingIntent,
             Self::MarketDataUnavailable { stage, error } => {
                 HedgingTickObservationKind::MarketDataUnavailable(stage, pair_bbo_error_name(error))
@@ -867,9 +826,6 @@ impl HedgingTickObservation {
             }
             Self::NotionalSettingsMissing { stage } => {
                 HedgingTickObservationKind::NotionalSettingsMissing(stage)
-            }
-            Self::CommonLotStepUnavailable { stage, .. } => {
-                HedgingTickObservationKind::CommonLotStepUnavailable(stage)
             }
             Self::BatchIdle { reason } => HedgingTickObservationKind::BatchIdle(reason),
             Self::ExecutionPortUnavailable { role } => {
@@ -887,10 +843,6 @@ impl HedgingTickObservation {
             Self::OrderSizeUnavailable => HedgingTickObservationKind::OrderSizeUnavailable,
             Self::OpeningBlockAboveCapacity { .. } => {
                 HedgingTickObservationKind::OpeningBlockAboveCapacity
-            }
-            Self::OrderQuantityZero { .. } => HedgingTickObservationKind::OrderQuantityZero,
-            Self::OpeningAmountBelowMinimum { .. } => {
-                HedgingTickObservationKind::OpeningAmountBelowMinimum
             }
             Self::OpeningMinimumBlocked { role, .. } => {
                 HedgingTickObservationKind::OpeningMinimumBlocked(role)
@@ -914,59 +866,18 @@ fn pair_bbo_error_name(error: PairBboSnapshotError) -> &'static str {
     }
 }
 
-struct TargetExecutionContext {
-    hl_close_allow_reverse_position: bool,
-    record: HedgingRecord,
-    /// 两腿原币 BBO；下单价格、数量与预算都使用原币。
-    quotes: FreshPairBboSnapshot,
-    /// 只用于开平信号：B 腿价格乘以它后与 A 腿同币。
-    fx: QuoteFx,
-    long_actual: AccountPosition,
-    short_actual: AccountPosition,
-    long_metadata: Arc<InstrumentMetadata>,
-    short_metadata: Arc<InstrumentMetadata>,
-    long_ports: AccountExecutionPorts,
-    short_ports: AccountExecutionPorts,
-    now_ns: i64,
-}
-
-struct TargetExecutionSize {
-    quantity: Decimal,
-    selected_notional: Decimal,
-    common_step: Decimal,
-    opening_balance_limit: Option<Decimal>,
-}
-
-struct PlannedPairBatch {
-    first: LegPlanDecision,
-    second: LegPlanDecision,
-    long_target: Decimal,
-    short_target: Decimal,
-    size: TargetExecutionSize,
-    closing_rate: Option<Decimal>,
-}
-
-struct PairCloseCheck<'a> {
-    record: &'a HedgingRecord,
-    quotes: &'a FreshPairBboSnapshot,
-    long_actual: &'a AccountPosition,
-    short_actual: &'a AccountPosition,
-    long_metadata: &'a InstrumentMetadata,
-    short_metadata: &'a InstrumentMetadata,
-    now_ns: i64,
-}
-
 /// 卡片与日志使用的停止交易原因；具体交易所状态由巡检通知和卡片腿信息给出。
 const INSTRUMENT_HALTED_REASON: &str =
     "合约已停止交易（下架、结算或暂停），不再按信号下单；请清仓或从自选移除该组合。";
 
 /// 每个 Tick 都可能短暂命中、随后自然放行的闸门。它们与真实等待状态逐 Tick 交替，
 /// 若参与去重会让每个 Tick 都写一条日志（线上曾达每秒 80 条），淹没成交与告警。
-const TRANSIENT_IDLE_REASONS: [&str; 4] = [
+const TRANSIENT_IDLE_REASONS: [&str; 5] = [
     "card-startup-warmup",
     "fr-calculation-throttle",
     "card-book-freshness",
     "card-order-rate-limit",
+    "refused-order-cooldown",
 ];
 
 /// Tick 观测只在状态变化时记一条；瞬时闸门既不记录，也不改变“上一状态”。
@@ -993,7 +904,6 @@ struct TickLogState {
     gate: Option<persistent_gate::PersistentGate>,
 }
 
-// execution-contract: hot-path-begin (Tick-to-place; checked by scripts/check-execution-contract.sh)
 impl HedgingStrategyWorker {
     fn log_tick_observation_after_unlock(
         &self,
@@ -1034,14 +944,12 @@ impl HedgingStrategyWorker {
             HedgingTickObservationKind::PairLockBusy
             | HedgingTickObservationKind::MissingMetadata(_)
             | HedgingTickObservationKind::MissingAccountState(_)
-            | HedgingTickObservationKind::InvalidBalance
             | HedgingTickObservationKind::PendingIntent
             | HedgingTickObservationKind::MarketDataUnavailable(_, _) => {
                 self.log_pair_gate_observation(observation);
             }
             HedgingTickObservationKind::StrategyParametersMissing
             | HedgingTickObservationKind::NotionalSettingsMissing(_)
-            | HedgingTickObservationKind::CommonLotStepUnavailable(_)
             | HedgingTickObservationKind::BatchIdle(_) => {
                 self.log_strategy_gate_observation(observation);
             }
@@ -1051,8 +959,6 @@ impl HedgingStrategyWorker {
             | HedgingTickObservationKind::OpeningBalanceInsufficient
             | HedgingTickObservationKind::OrderSizeUnavailable
             | HedgingTickObservationKind::OpeningBlockAboveCapacity
-            | HedgingTickObservationKind::OrderQuantityZero
-            | HedgingTickObservationKind::OpeningAmountBelowMinimum
             | HedgingTickObservationKind::OpeningMinimumBlocked(_)
             | HedgingTickObservationKind::ExecutionResult(_, _)
             | HedgingTickObservationKind::ExecutionRecorded => {
@@ -1085,20 +991,6 @@ impl HedgingStrategyWorker {
                 outcome = "missing-account-state",
                 role,
                 "Hedging Tick 缺少权威账户状态"
-            ),
-            HedgingTickObservation::InvalidBalance {
-                long_actual,
-                short_actual,
-                scale,
-            } => tracing::warn!(
-                target: "arb_engine::hedging_runtime",
-                event = "hedging.tick.blocked",
-                hedging = %self.id,
-                outcome = "invalid-pair-balance",
-                %long_actual,
-                %short_actual,
-                %scale,
-                "Hedging Tick 无法计算双腿平衡"
             ),
             HedgingTickObservation::PendingIntent => tracing::info!(
                 target: "arb_engine::hedging_runtime",
@@ -1136,20 +1028,6 @@ impl HedgingStrategyWorker {
                 outcome = "notional-settings-missing",
                 stage,
                 "Hedging Tick 缺少金额执行设置"
-            ),
-            HedgingTickObservation::CommonLotStepUnavailable {
-                stage,
-                long_step,
-                short_step,
-            } => tracing::warn!(
-                target: "arb_engine::hedging_runtime",
-                event = "hedging.tick.blocked",
-                hedging = %self.id,
-                outcome = "common-lot-step-unavailable",
-                stage,
-                %long_step,
-                %short_step,
-                "Hedging Tick 无法得到两腿共同数量步长"
             ),
             HedgingTickObservation::BatchIdle { reason } => tracing::info!(
                 target: "arb_engine::hedging_runtime",
@@ -1234,32 +1112,6 @@ impl HedgingStrategyWorker {
                 %position_limit,
                 "最小开仓块超过本腿规模上限剩余容量，未提交本批开仓"
             ),
-            HedgingTickObservation::OrderQuantityZero {
-                selected_notional,
-                common_step,
-                minimum_opening_notional,
-            } => tracing::warn!(
-                target: "arb_engine::hedging_runtime",
-                event = "hedging.tick.blocked",
-                hedging = %self.id,
-                outcome = "order-quantity-rounded-to-zero",
-                %selected_notional,
-                %common_step,
-                ?minimum_opening_notional,
-                "本轮下单金额按共同数量步长量化后为零"
-            ),
-            HedgingTickObservation::OpeningAmountBelowMinimum {
-                selected_notional,
-                minimum_pair_notional,
-            } => tracing::info!(
-                target: "arb_engine::hedging_runtime",
-                event = "hedging.tick.execution_skipped",
-                hedging = %self.id,
-                outcome = "opening-amount-below-minimum",
-                %selected_notional,
-                %minimum_pair_notional,
-                "本批两腿金额不满足交易所最小数量或名义金额"
-            ),
             // Idle pairs stay silent; submitted/failed executions already have a post-Future
             // trade batch. Remember either state without adding a diagnostic log row.
             HedgingTickObservation::ExecutionResult {
@@ -1332,6 +1184,20 @@ impl HedgingStrategyWorker {
             .await
     }
 
+    /// The 333ms fallback, or sooner when a holding signal reaches its steady time.
+    async fn next_evaluation_delay(&self) -> std::time::Duration {
+        let delay_ns = executor::card_steady_delay_ns(&*self.runtime_state.record.read().await);
+        let due_ns = self.runtime_state.card.lock().await.steady.due_ns(delay_ns);
+        let Some((due_ns, now_ns)) = due_ns.zip(unix_timestamp_ns().ok()) else {
+            return CARD_POLL_INTERVAL;
+        };
+        u64::try_from(due_ns.saturating_sub(now_ns))
+            .ok()
+            .filter(|remaining| *remaining > 0)
+            .map_or(CARD_POLL_INTERVAL, std::time::Duration::from_nanos)
+            .min(CARD_POLL_INTERVAL)
+    }
+
     async fn run_session(
         &self,
         shutdown: &CancellationToken,
@@ -1364,8 +1230,15 @@ impl HedgingStrategyWorker {
             let _ = ready.send(());
         }
         loop {
+            let wait = self.next_evaluation_delay().await;
             tokio::select! {
                 () = shutdown.cancelled() => return Ok(()),
+                // Fills, a steady signal and a missing leg do not wait for the next price.
+                () = tokio::time::sleep(wait) => {
+                    last_input_revision = None;
+                    Box::pin(self.evaluate_tick(&mut last_input_revision, &mut tick_log)).await?;
+                    continue;
+                }
                 changed = long_updates.changed() => {
                     changed.context("long-leg market notification closed")?;
                 }
@@ -1373,7 +1246,7 @@ impl HedgingStrategyWorker {
                     changed.context("short-leg market notification closed")?;
                 }
             }
-            // 同一个 Worker 串行消费两腿 Tick；账户变化只由持锁补仓器消费，不能触发新开仓。
+            // 同一个 Worker 串行消费两腿 Tick 和兜底轮询，不会并发执行同一张卡片。
             let wake = std::time::Instant::now();
             Box::pin(self.evaluate_measured_tick(
                 &mut last_input_revision,
@@ -1470,24 +1343,6 @@ impl HedgingStrategyWorker {
         }
         match result {
             Ok(observation) => {
-                // 组合锁已释放、执行 Future 已返回：资金不足只改内存为停用并保留原因，
-                // 写库由后台卡片持久化负责，之后不再逐 Tick 重复同一失败。
-                if observation.is_funds_shortage()
-                    && let Some(diagnostic) = observation.diagnostic()
-                {
-                    let (_, changed) = self
-                        .runtime_hedgings
-                        .pause_for_funds_transition(&self.id, diagnostic.message)
-                        .await;
-                    if changed {
-                        self.runtime_hedgings.publish_judgement(&self.id, || {
-                            Judgement::StopTrade {
-                                stopped: true,
-                                reason_code: "insufficient_funds",
-                            }
-                        });
-                    }
-                }
                 let mut current = self.runtime_state.observation.lock().await;
                 *current = Some(observation.after(*current));
                 drop(current);
@@ -1648,2539 +1503,11 @@ impl HedgingStrategyWorker {
                 return Ok(HedgingTickObservation::InstrumentNotReady { role, reason });
             }
         }
+        // Same inline snapshot future as in `evaluate_tick`: no Box per Tick.
+        #[allow(clippy::large_futures)]
         self.execute_target(record).await
     }
 }
-
-/// 正常订单由 Tick Worker 选择；本轮结束后释放组合锁，后台只查询原单及显式减仓。
-impl HedgingStrategyWorker {
-    #[allow(clippy::too_many_lines)] // Keep the final fact recheck adjacent to BBO and port resolution.
-    async fn execute_target(&self, record: HedgingRecord) -> Result<HedgingTickObservation> {
-        let clock_sample = std::time::Instant::now();
-        let now_ns = unix_timestamp_ns()?;
-        {
-            let mut card = self.runtime_state.card.lock().await;
-            if card
-                .started_at_ns
-                .is_some_and(|started| now_ns.saturating_sub(started) < 1_200_000_000)
-            {
-                return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "card-startup-warmup",
-                });
-            }
-            if arb_domain::is_ratio_strategy(&record.state.hedging.strategy)
-                && card
-                    .last_calculation_ns
-                    .is_some_and(|last| now_ns - last < 20_000_000)
-            {
-                return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "fr-calculation-throttle",
-                });
-            }
-            card.last_calculation_ns = Some(now_ns);
-        }
-        let long_pair = hedging_pair_id(&record.state.hedging.long);
-        let short_pair = hedging_pair_id(&record.state.hedging.short);
-        let mut quotes = match self.ticks.latest_pair_bbo(long_pair, short_pair).await {
-            Ok(quotes) => quotes,
-            Err(error) => {
-                if let PairBboSnapshotError::Stale { pair_id, .. } = error {
-                    let leg = if pair_id == long_pair {
-                        Some(record.state.hedging.long.clone())
-                    } else if pair_id == short_pair {
-                        Some(record.state.hedging.short.clone())
-                    } else {
-                        None
-                    };
-                    if let Some(leg) = leg {
-                        self.exchange_events
-                            .publish_alert(leg, ExchangeAlertStage::Book, "盘口不新鲜")
-                            .await;
-                    }
-                }
-                return Ok(HedgingTickObservation::MarketDataUnavailable {
-                    stage: "execution",
-                    error,
-                });
-            }
-        };
-        {
-            let snapshot_ns = now_ns.saturating_add(
-                i64::try_from(clock_sample.elapsed().as_nanos()).unwrap_or(i64::MAX),
-            );
-            let timestamps = [
-                quotes.first.source_at_ns / 1_000_000,
-                quotes.second.source_at_ns / 1_000_000,
-            ];
-            let mut card = self.runtime_state.card.lock().await;
-            card.books.observe(timestamps);
-            let clock_offset_ms = self
-                .runtime_settings
-                .clock_offset_ms
-                .load(Ordering::Relaxed);
-            let corrected_now = now_ns / 1_000_000 + clock_offset_ms;
-            let slow_venue = [
-                record.state.hedging.long.venue,
-                record.state.hedging.short.venue,
-            ]
-            .into_iter()
-            .any(|venue| venue_execution_policy(venue).slow_book_freshness);
-            let accepted =
-                card.books
-                    .accepts(timestamps, corrected_now, record.execution.mode, slow_venue);
-            let source_now = snapshot_ns.saturating_add(clock_offset_ms.saturating_mul(1_000_000));
-            let age = |now: i64, at| {
-                now.checked_sub(at)
-                    .and_then(|value| u64::try_from(value).ok())
-            };
-            let books = [quotes.first, quotes.second];
-            crate::latency_metrics::save_freshness(crate::latency_metrics::Freshness {
-                receipt: books.map(|book| age(snapshot_ns, book.received_at_ns)),
-                source: books.map(|book| age(source_now, book.source_at_ns)),
-                rejected: !accepted,
-            });
-            if !accepted {
-                return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "card-book-freshness",
-                });
-            }
-            // The source rule approves this calculation. Do not reintroduce receipt TTL in plan_leg.
-            quotes.first.valid_until_ns = now_ns;
-            quotes.second.valid_until_ns = now_ns;
-        }
-        let Some(long_metadata) = self
-            .markets
-            .instrument(&hedging_pair(&record.state.hedging.long))
-            .await
-        else {
-            return Ok(HedgingTickObservation::MissingMetadata { role: "long" });
-        };
-        let Some(short_metadata) = self
-            .markets
-            .instrument(&hedging_pair(&record.state.hedging.short))
-            .await
-        else {
-            return Ok(HedgingTickObservation::MissingMetadata { role: "short" });
-        };
-        let Some(long_actual) = self
-            .accounts
-            .strategy_position_for_transfer_with_metadata(
-                &record.state.hedging.id,
-                &record.state.hedging.long,
-                PositionSide::Long,
-                record.execution.card_options.transfer,
-                &long_metadata,
-            )
-            .await
-        else {
-            return Ok(HedgingTickObservation::MissingAccountState { role: "long" });
-        };
-        let Some(short_actual) = self
-            .accounts
-            .strategy_position_for_transfer_with_metadata(
-                &record.state.hedging.id,
-                &record.state.hedging.short,
-                PositionSide::Short,
-                record.execution.card_options.transfer,
-                &short_metadata,
-            )
-            .await
-        else {
-            return Ok(HedgingTickObservation::MissingAccountState { role: "short" });
-        };
-        let Some(long_ports) = self
-            .execution
-            .resolve(&long_actual.key.account, long_actual.key.market_type)
-            .await
-            .filter(|ports| ports.has_initial_positions(&long_actual.key.instrument))
-        else {
-            return Ok(HedgingTickObservation::ExecutionPortUnavailable { role: "long" });
-        };
-        let Some(short_ports) = self
-            .execution
-            .resolve(&short_actual.key.account, short_actual.key.market_type)
-            .await
-            .filter(|ports| ports.has_initial_positions(&short_actual.key.instrument))
-        else {
-            return Ok(HedgingTickObservation::ExecutionPortUnavailable { role: "short" });
-        };
-        let context = TargetExecutionContext {
-            hl_close_allow_reverse_position: self
-                .runtime_settings
-                .hl_close_allow_reverse_position
-                .load(Ordering::Relaxed),
-            fx: self.fx.conversion(
-                &short_metadata.quote_asset,
-                &long_metadata.quote_asset,
-                now_ns,
-            ),
-            record,
-            quotes,
-            long_actual,
-            short_actual,
-            long_metadata,
-            short_metadata,
-            long_ports,
-            short_ports,
-            now_ns,
-        };
-        // Existing confirmationPendingUntil guards belong to excluded CFD products. The eight
-        // native products consume explicit rebalance before status/startTime and ordinary pending.
-        let rebalance = self.runtime_state.card.lock().await.rebalance.take();
-        if let Some(mode) = rebalance {
-            return self.execute_explicit_rebalance(context, mode).await;
-        }
-        // Disabled or unstarted card status pauses ordinary calculations; account-risk reduction precedes that gate.
-        let (_, force_reduce) = self.card_risk(&context).await;
-        if !force_reduce
-            && (context.record.state.hedging.status == HedgingStatus::Disabled
-                || context.now_ns / 1_000_000 < context.record.execution.card_options.start_time_ms)
-        {
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "card-disabled",
-            });
-        }
-        if let Some(observation) = self.handle_card_pending(&context).await? {
-            return Ok(observation);
-        }
-        if is_position_cycle_strategy(&context.record.state.hedging.strategy)
-            && (context.record.state.hedging.status == HedgingStatus::Running || force_reduce)
-        {
-            self.execute_signal_batch(context).await
-        } else {
-            self.execute_resolved_target(context).await
-        }
-    }
-
-    #[allow(clippy::too_many_lines)] // One explicitly requested action, including no-borrow checks.
-    async fn execute_explicit_rebalance(
-        &self,
-        mut context: TargetExecutionContext,
-        mode: arb_domain::CardRebalanceMode,
-    ) -> Result<HedgingTickObservation> {
-        use crate::{CardRebalanceInput, CardRebalancePair};
-        {
-            let mut card = self.runtime_state.card.lock().await;
-            if std::mem::replace(&mut card.stopped, false)
-                && self.runtime_hedgings.publishes_events()
-            {
-                card.tick_judgements.push(Judgement::StopTrade {
-                    stopped: false,
-                    reason_code: "explicit_rebalance",
-                });
-            }
-            card.execution_error = None;
-            card.single_leg = false;
-            card.ab_pending = None;
-            card.last_trade_ns = Some(context.now_ns);
-        }
-        let old_orders = self.accounts.active_strategy_orders(&self.id).await;
-        self.accounts.supersede_strategy_orders(&old_orders).await;
-        context.record.execution.mode = arb_domain::TradingMode::Boost;
-        context.record.execution.ab_first = None;
-        let h = &context.record.state.hedging;
-        let a_kind = PairMarketKind::from_market_type(h.long.market_type);
-        let b_kind = PairMarketKind::from_market_type(h.short.market_type);
-        let ratio = arb_domain::is_ratio_strategy(&h.strategy);
-        let pair = match (a_kind, b_kind, ratio) {
-            (PairMarketKind::Spot, PairMarketKind::Contract, true) => CardRebalancePair::Sr,
-            (PairMarketKind::Contract, PairMarketKind::Contract, true) => CardRebalancePair::Fr,
-            (PairMarketKind::Spot, PairMarketKind::Contract, false) => CardRebalancePair::Sf,
-            (PairMarketKind::Contract, PairMarketKind::Contract, false) => CardRebalancePair::Ff,
-            (PairMarketKind::Contract, PairMarketKind::Spot, false) => CardRebalancePair::Fs,
-            _ => CardRebalancePair::Ss,
-        };
-        let quantities = [context.long_actual.quantity, context.short_actual.quantity];
-        let prices = [
-            context.long_actual.entry_price.unwrap_or(
-                (context.quotes.first.bid_price + context.quotes.first.ask_price) / Decimal::TWO,
-            ),
-            context.short_actual.entry_price.unwrap_or(
-                (context.quotes.second.bid_price + context.quotes.second.ask_price) / Decimal::TWO,
-            ),
-        ];
-        let metadata = [&context.long_metadata, &context.short_metadata];
-        let step = metadata.map(|m| m.quantity_step.unwrap_or_default());
-        let mut minimum = metadata.map(|m| m.min_quantity.unwrap_or_default());
-        if ratio {
-            let min_notional = card_minimum_notional(&context);
-            for index in 0..2 {
-                let m = metadata[index];
-                let Some(range) = RatioQuantityRange::refresh(
-                    None,
-                    prices[index],
-                    StrategistMarketInput {
-                        max_quantity: m.max_market_quantity,
-                        last_price: prices[index],
-                        lot_size: step[index],
-                        min_quantity: minimum[index],
-                        min_notional: m.min_notional.unwrap_or_default(),
-                    },
-                    min_notional,
-                    context
-                        .record
-                        .execution
-                        .max_order_notional
-                        .max(min_notional),
-                ) else {
-                    return Ok(HedgingTickObservation::OrderSizeUnavailable);
-                };
-                minimum[index] = range.minimum;
-            }
-        }
-        let value_ratio = FuturesRatioConfig::from_params(&h.params)
-            .filter(|_| ratio)
-            .map_or(Decimal::ONE, |config| config.position_value_ratio);
-        let Some((leg, quantity)) = crate::plan_card_rebalance(CardRebalanceInput {
-            pair,
-            mode,
-            a_kind,
-            b_kind,
-            custom_ratio: value_ratio != Decimal::ONE,
-            value_ratio,
-            scale: h.scale,
-            quantities,
-            prices,
-            order_prices: {
-                let bbo =
-                    target_action_bbo(&context.quotes, mode == arb_domain::CardRebalanceMode::Fill);
-                [bbo.long_price, bbo.short_price]
-            },
-            max_notional: Some(context.record.execution.max_order_notional),
-            minimum,
-            step,
-        }) else {
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "rebalance-noop",
-            });
-        };
-        let index = usize::from(leg == arb_domain::EpisodeLeg::Short);
-        let physical_opening = (mode == arb_domain::CardRebalanceMode::Fill)
-            != context
-                .record
-                .execution
-                .card_options
-                .transfer
-                .is_some_and(|transfer| transfer.reduces(leg));
-        // Rebalance bypasses ordinary signals, but the selected opening still obeys its card
-        // capacity. FS's spot B leg has an inventory checker rather than a holding ceiling.
-        if physical_opening && !self.runtime_hedgings.allows_opening(context.now_ns).await {
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "card-max-hold",
-            });
-        }
-        if physical_opening && !(pair == CardRebalancePair::Fs && index == 1) {
-            let Some(settings) = context.record.execution.notional else {
-                return Ok(HedgingTickObservation::NotionalSettingsMissing { stage: "rebalance" });
-            };
-            let (reference, held, amount) = if ratio {
-                let value_scale = if index == 0 {
-                    value_ratio.min(Decimal::ONE)
-                } else {
-                    (Decimal::ONE / value_ratio).min(Decimal::ONE)
-                };
-                (prices[index] / value_scale, quantities[index], quantity)
-            } else {
-                let reference = context
-                    .long_actual
-                    .entry_price
-                    .zip(context.short_actual.entry_price)
-                    .filter(|(a, b)| *a > Decimal::ZERO && *b > Decimal::ZERO)
-                    .map_or_else(
-                        || {
-                            if a_kind == PairMarketKind::Spot {
-                                (context.quotes.first.bid_price + context.quotes.first.ask_price)
-                                    / Decimal::TWO
-                            } else {
-                                (context.quotes.second.bid_price + context.quotes.second.ask_price)
-                                    * h.scale
-                                    / Decimal::TWO
-                            }
-                        },
-                        |(a, b)| (a + b * h.scale) / Decimal::TWO,
-                    );
-                let scale = if index == 1 { h.scale } else { Decimal::ONE };
-                (reference, quantities[index] / scale, quantity / scale)
-            };
-            if amount
-                > crate::card_opening_capacity(settings.max_position_notional, reference, held)
-            {
-                return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "rebalance-capacity",
-                });
-            }
-        }
-        let mut targets = quantities;
-        targets[index] = if physical_opening {
-            quantities[index] + quantity
-        } else {
-            (quantities[index] - quantity).max(Decimal::ZERO)
-        };
-        let mut limits = [Decimal::ZERO; 2];
-        limits[index] = quantity;
-        let (first, second) = plan_order_legs(
-            &context, targets[0], targets[1], limits[0], limits[1], false,
-        )?;
-        let (decision, trading_leg, ports, role) = if index == 0 {
-            (&first, &h.long, &context.long_ports, "long")
-        } else {
-            (&second, &h.short, &context.short_ports, "short")
-        };
-        if let LegPlanDecision::Ready(plan) = decision
-            && PairMarketKind::from_market_type(trading_leg.market_type) == PairMarketKind::Spot
-        {
-            let cash_role = if plan.order.side == arb_domain::OrderSide::Sell {
-                "short"
-            } else {
-                "long"
-            };
-            let available = leg_available_opening_balance(
-                &self.accounts,
-                trading_leg,
-                metadata[index],
-                ports,
-                cash_role,
-                plan.order.limit_price,
-            )
-            .await
-            .unwrap_or_default();
-            let required = plan
-                .order
-                .quote_quantity
-                .unwrap_or(plan.order.quantity * plan.order.limit_price);
-            if available < required {
-                return Ok(HedgingTickObservation::OpeningBalanceInsufficient {
-                    role,
-                    available,
-                    minimum_per_leg: required,
-                });
-            }
-        }
-        self.submit_planned_batch(
-            &context,
-            PlannedPairBatch {
-                first,
-                second,
-                long_target: targets[0],
-                short_target: targets[1],
-                closing_rate: None,
-                size: TargetExecutionSize {
-                    quantity,
-                    selected_notional: quantity * prices[index],
-                    common_step: step[index],
-                    opening_balance_limit: None,
-                },
-            },
-        )
-        .await
-    }
-
-    async fn card_risk(&self, context: &TargetExecutionContext) -> (bool, bool) {
-        let mut mmr = [None, None];
-        let mut liq = [None, None];
-        for (index, position) in [&context.long_actual, &context.short_actual]
-            .into_iter()
-            .enumerate()
-        {
-            if PairMarketKind::from_market_type(position.key.market_type)
-                != PairMarketKind::Contract
-            {
-                continue;
-            }
-            if let Some(risk) = self
-                .accounts
-                .account_risk(&position.key.account, position.key.market_type)
-                .await
-            {
-                mmr[index] = crate::card_maintenance_ratio(&risk.risk_metrics);
-            }
-            if venue_execution_policy(position.key.account.venue).reads_liquidation_distance {
-                let positions = self.accounts.positions(&position.key.account).await;
-                // FS reads the leg A futures liquidation position under SHORT, whereas
-                // FF/FR use LONG for leg A.
-                let side = if index == 0
-                    && PairMarketKind::from_market_type(context.short_actual.key.market_type)
-                        == PairMarketKind::Contract
-                {
-                    PositionSide::Long
-                } else {
-                    PositionSide::Short
-                };
-                let Some(position) = positions.iter().find(|p| {
-                    p.key.market_type == position.key.market_type
-                        && p.key.instrument == position.key.instrument
-                        && (p.key.side == side || p.key.side == PositionSide::OneWay)
-                        && p.matches_direction(side)
-                }) else {
-                    continue;
-                };
-                let metric = |kind| {
-                    position
-                        .risk_metrics
-                        .iter()
-                        .find(|m| m.kind == kind)
-                        .and_then(|m| m.value)
-                };
-                liq[index] = metric(arb_domain::RiskMetricKind::LiquidationDistance)
-                    .map(|value| value.abs())
-                    .or_else(|| {
-                        metric(arb_domain::RiskMetricKind::MarkPrice)
-                            .zip(position.liquidation_price)
-                            .filter(|(mark, price)| *mark > Decimal::ZERO && *price > Decimal::ZERO)
-                            .map(|(mark, price)| ((mark - price) / mark).abs().round_dp(4))
-                    });
-            }
-        }
-        let hedging = &context.record.state.hedging;
-        let spot_spot = [hedging.long.market_type, hedging.short.market_type]
-            .into_iter()
-            .all(|m| PairMarketKind::from_market_type(m) == PairMarketKind::Spot);
-        let risk = crate::card_risk_action(&context.record.execution, mmr, liq, spot_spot);
-        if self.runtime_hedgings.publishes_events() {
-            let mut card = self.runtime_state.card.lock().await;
-            if card.event_risk != risk {
-                card.event_risk = risk;
-                card.tick_judgements.push(Judgement::Risk {
-                    block_open: risk.0,
-                    force_reduce: risk.1,
-                    reason_code: if risk.1 {
-                        "force_reduce"
-                    } else if risk.0 {
-                        "block_open"
-                    } else {
-                        "risk_cleared"
-                    },
-                });
-            }
-        }
-        risk
-    }
-
-    async fn stage_execution_judgements<const N: usize>(
-        &self,
-        results: [(arb_domain::EpisodeLeg, &LegExecutionResult); N],
-        stopped: Option<Judgement>,
-    ) {
-        if self.runtime_hedgings.publishes_events() {
-            let events = results.map(|(leg, result)| execution_failure(leg, result));
-            if events.iter().any(Option::is_some) || stopped.is_some() {
-                let mut card = self.runtime_state.card.lock().await;
-                card.tick_judgements.extend(events.into_iter().flatten());
-                card.tick_judgements.extend(stopped);
-            }
-        }
-    }
-
-    async fn handle_card_pending(
-        &self,
-        context: &TargetExecutionContext,
-    ) -> Result<Option<HedgingTickObservation>> {
-        use crate::CardPendingAction;
-        let pending = self.accounts.active_strategy_orders(&self.id).await;
-        let (_, force_reduce) = self.card_risk(context).await;
-        let recovered = {
-            let mut card = self.runtime_state.card.lock().await;
-            let recovered = card.recover_for_risk(force_reduce);
-            if recovered && self.runtime_hedgings.publishes_events() {
-                card.tick_judgements.push(Judgement::StopTrade {
-                    stopped: false,
-                    reason_code: "risk_recovery",
-                });
-            }
-            recovered
-        };
-        if recovered {
-            self.accounts.supersede_strategy_orders(&pending).await;
-            return Ok(Some(HedgingTickObservation::BatchIdle {
-                reason: "card-risk-recovery",
-            }));
-        }
-        let action = {
-            let mut card = self.runtime_state.card.lock().await;
-            if card.last_trade_ns.is_none() && !pending.is_empty() {
-                card.last_trade_ns = Some(context.now_ns);
-            }
-            let attempts = pending
-                .iter()
-                .map(|order| order.attempts)
-                .max()
-                .unwrap_or(0);
-            card.risk_reduction = force_reduce;
-            let was_stopped = card.stopped;
-            let action = card.pending_action(
-                pending.len(),
-                attempts,
-                if force_reduce { 12 } else { 2 },
-                context.now_ns,
-            );
-            if !was_stopped && card.stopped && self.runtime_hedgings.publishes_events() {
-                card.tick_judgements.push(Judgement::StopTrade {
-                    stopped: true,
-                    reason_code: if pending.len() >= 2 {
-                        "multiple_pending"
-                    } else {
-                        "attempts_exhausted"
-                    },
-                });
-            }
-            action
-        };
-        match action {
-            CardPendingAction::Continue => Ok(None),
-            CardPendingAction::Wait => Ok(Some(HedgingTickObservation::PendingIntent)),
-            CardPendingAction::Stop => Ok(Some(HedgingTickObservation::BatchIdle {
-                reason: "card-stop-trade",
-            })),
-            CardPendingAction::Retry => {
-                let original = &pending[0];
-                if product_execution_policy(original.order.venue, original.order.market_type)
-                    .unknown_submit_stops_instead_of_retry
-                {
-                    let mut card = self.runtime_state.card.lock().await;
-                    if !std::mem::replace(&mut card.stopped, true)
-                        && self.runtime_hedgings.publishes_events()
-                    {
-                        card.tick_judgements.push(Judgement::StopTrade {
-                            stopped: true,
-                            reason_code: "unknown_submit_no_retry",
-                        });
-                    }
-                    return Ok(Some(HedgingTickObservation::BatchIdle {
-                        reason: "stock-unknown-no-resubmit",
-                    }));
-                }
-                self.retry_card_order(original).await?;
-                Ok(Some(HedgingTickObservation::PendingIntent))
-            }
-        }
-    }
-
-    async fn retry_card_order(&self, pending: &crate::PendingOrder) -> Result<()> {
-        let Some(owner) = self
-            .accounts
-            .strategy_positions
-            .order_owner(pending.account(), &pending.order)
-            .await
-        else {
-            return Ok(());
-        };
-        let (leg, role) = if owner.leg == arb_domain::EpisodeLeg::Long {
-            (&owner.long, PositionSide::Long)
-        } else {
-            (&owner.short, PositionSide::Short)
-        };
-        let Some(metadata) = self.markets.instrument(&hedging_pair(leg)).await else {
-            return Ok(());
-        };
-        let Some(ports) = self
-            .execution
-            .resolve(pending.account(), pending.order.market_type)
-            .await
-        else {
-            return Ok(());
-        };
-        let Some(position) = self
-            .accounts
-            .strategy_position_for_transfer_with_metadata(
-                &owner.hedging,
-                leg,
-                role,
-                owner.transfer,
-                &metadata,
-            )
-            .await
-        else {
-            return Ok(());
-        };
-        let mut order = pending.order.clone();
-        order.client_order_id = execution_client_order_id()?;
-        let delta = if owner.opening {
-            order.quantity
-        } else {
-            -order.quantity
-        };
-        let plan = crate::PlannedLeg {
-            order,
-            position_seed: position,
-            account_seed: None,
-            signed_delta: delta,
-            opening: owner.opening,
-            ownership: Some(owner.clone()),
-            strategy_id: self
-                .accounts
-                .strategy_positions
-                .order_strategy_id(pending.account(), &pending.order)
-                .await,
-            quantity_step: metadata.quantity_step,
-            min_quantity: metadata.min_quantity,
-            min_notional: metadata.min_notional,
-            instrument_kind: metadata.instrument_kind,
-            margin_asset: metadata
-                .settle_asset
-                .as_ref()
-                .unwrap_or(&metadata.quote_asset)
-                .clone(),
-        };
-        let execution_settings = self.runtime_state.record.read().await.execution;
-        let leverage = if owner.leg == arb_domain::EpisodeLeg::Long {
-            execution_settings.long_leverage
-        } else {
-            execution_settings.short_leverage
-        };
-        let result = PositionConvergenceExecutor::new(&self.accounts)
-            .execute_retry(
-                ExecutionLeg {
-                    decision: LegPlanDecision::Ready(Box::new(plan)),
-                    leverage,
-                    preparation: ports.preparation.as_ref(),
-                    execution: ports.execution.as_ref(),
-                },
-                &pending.token,
-            )
-            .await;
-        let stopped =
-            record_execution_errors(&self.runtime_hedgings, &self.id, &[(leg, &result)]).await;
-        self.stage_execution_judgements([(owner.leg, &result)], stopped)
-            .await;
-        self.trade_logs
-            .emit_repair_result(&self.id, "retry", leg, &result);
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_lines)] // Resolve one coherent in-memory snapshot before approving a batch.
-    async fn execute_signal_batch(
-        &self,
-        mut context: TargetExecutionContext,
-    ) -> Result<HedgingTickObservation> {
-        let (risk_forbid, force_reduce) = self.card_risk(&context).await;
-        // A manual open is consumed by the first batch evaluation; it never waits for a later price.
-        let manual_open = self
-            .runtime_state
-            .card
-            .lock()
-            .await
-            .manual_open_requested_ns
-            .take()
-            .is_some_and(|requested| {
-                context.now_ns.saturating_sub(requested) <= MANUAL_OPEN_TTL_NS
-            });
-        if self.runtime_state.card.lock().await.stopped && !force_reduce {
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "card-stop-trade",
-            });
-        }
-        let record = &context.record;
-        let hedging = &record.state.hedging;
-        let ratio_mode = arb_domain::is_ratio_strategy(&hedging.strategy);
-        let transfer = record.execution.card_options.transfer;
-        let reducing_transfer_leg = |role: &str| {
-            transfer.is_some_and(|transfer| {
-                transfer.reduces(if role == "long" {
-                    arb_domain::EpisodeLeg::Long
-                } else {
-                    arb_domain::EpisodeLeg::Short
-                })
-            })
-        };
-        let full_latch_enabled = |role: &str| {
-            !ratio_mode
-                && record.execution.full_to_disable_open
-                && !reducing_transfer_leg(role)
-                && (role == "long"
-                    || PairMarketKind::from_market_type(hedging.short.market_type)
-                        == PairMarketKind::Contract)
-        };
-        let Some(settings) = record.execution.notional else {
-            return Ok(HedgingTickObservation::NotionalSettingsMissing { stage: "target" });
-        };
-        let flat = pair_close_is_noop(&PairCloseCheck {
-            record,
-            quotes: &context.quotes,
-            long_actual: &context.long_actual,
-            short_actual: &context.short_actual,
-            long_metadata: &context.long_metadata,
-            short_metadata: &context.short_metadata,
-            now_ns: context.now_ns,
-        })?;
-        let reference = |position: &AccountPosition, bid: Decimal, ask: Decimal| {
-            position
-                .entry_price
-                .filter(|p| *p > Decimal::ZERO)
-                .unwrap_or((bid + ask) / Decimal::TWO)
-        };
-        let a_ref = reference(
-            &context.long_actual,
-            context.quotes.first.bid_price,
-            context.quotes.first.ask_price,
-        );
-        let b_ref = reference(
-            &context.short_actual,
-            context.quotes.second.bid_price,
-            context.quotes.second.ask_price,
-        );
-        let market = |metadata: &InstrumentMetadata, price| StrategistMarketInput {
-            max_quantity: metadata.max_market_quantity,
-            last_price: price,
-            lot_size: metadata.quantity_step.unwrap_or_default(),
-            min_quantity: metadata.min_quantity.unwrap_or_default(),
-            min_notional: metadata.min_notional.unwrap_or_default(),
-        };
-        let minimum_notional = card_minimum_notional(&context);
-        let maximum_notional = record.execution.max_order_notional.max(minimum_notional);
-        let mut ranges = self.runtime_state.ratio_ranges.lock().await;
-        let refreshed = if ratio_mode {
-            RatioQuantityRange::refresh(
-                ranges.0,
-                a_ref,
-                market(&context.long_metadata, a_ref),
-                minimum_notional,
-                maximum_notional,
-            )
-            .zip(RatioQuantityRange::refresh(
-                ranges.1,
-                b_ref,
-                market(&context.short_metadata, b_ref),
-                minimum_notional,
-                maximum_notional,
-            ))
-        } else {
-            crate::spread_quantity_range(
-                ranges.0,
-                market(
-                    &context.long_metadata,
-                    (context.quotes.first.bid_price + context.quotes.first.ask_price)
-                        / Decimal::TWO,
-                ),
-                market(
-                    &context.short_metadata,
-                    (context.quotes.second.bid_price + context.quotes.second.ask_price)
-                        / Decimal::TWO,
-                ),
-                hedging.scale,
-                PairMarketKind::from_market_type(hedging.long.market_type),
-                minimum_notional,
-                maximum_notional,
-            )
-            .map(|range| (range, range))
-        };
-        let Some((a_range, b_range)) = refreshed else {
-            return Ok(HedgingTickObservation::OrderSizeUnavailable);
-        };
-        *ranges = (Some(a_range), Some(b_range));
-        drop(ranges);
-        let (open_metric, close_metric, entry, exit) = if ratio_mode {
-            let Some(config) = FuturesRatioConfig::from_params(&hedging.params) else {
-                return Ok(HedgingTickObservation::StrategyParametersMissing);
-            };
-            let Some(q) = futures_ratio_quotes(
-                context.quotes.first.bid_price,
-                context.quotes.first.ask_price,
-                context.quotes.second.bid_price * context.fx.rate,
-                context.quotes.second.ask_price * context.fx.rate,
-                config.regression_ratio,
-            ) else {
-                return Ok(HedgingTickObservation::OrderSizeUnavailable);
-            };
-            (
-                q.open_ratio,
-                q.close_ratio,
-                config.entry_ratio,
-                config.exit_ratio,
-            )
-        } else {
-            let Some((_, entry, exit)) = spread_threshold_parameters(hedging) else {
-                return Ok(HedgingTickObservation::StrategyParametersMissing);
-            };
-            let open = crate::symmetric_spread_bps(
-                context.quotes.second.bid_price * hedging.scale * context.fx.rate,
-                context.quotes.first.ask_price,
-            );
-            let close = crate::symmetric_spread_bps(
-                context.quotes.second.ask_price * hedging.scale * context.fx.rate,
-                context.quotes.first.bid_price,
-            );
-            let (Some(open), Some(close)) = (open, close) else {
-                return Ok(HedgingTickObservation::OrderSizeUnavailable);
-            };
-            (open, close, entry, exit)
-        };
-        let stop_crossed = record.execution.stop_loss.is_some_and(|stop| {
-            if ratio_mode {
-                close_metric < stop
-            } else {
-                close_metric > stop
-            }
-        });
-        // Stop loss outranks completing an AB pair: every exit of the AB branch below returns
-        // before the stop-loss evaluation, so a back leg that cannot be sent would otherwise
-        // hold a single-leg position past the stop. The memory is dropped, not deferred, so the
-        // back leg cannot open after the stop-loss close. A closing back leg still completes:
-        // it only reduces, and dropping it would unbalance the stop-loss close itself.
-        let ab_pending = {
-            let mut card = self.runtime_state.card.lock().await;
-            if (stop_crossed || card.stop_loss_closing)
-                && card.ab_pending.is_some_and(|pending| pending.opening)
-            {
-                card.ab_pending = None;
-            }
-            card.ab_pending
-        };
-        if let Some(pending) = ab_pending.filter(|_| !force_reduce) {
-            if !self
-                .runtime_hedgings
-                .allows_trades(&[&hedging.long, &hedging.short], context.now_ns)
-                .await
-            {
-                return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "card-order-rate-limit",
-                });
-            }
-            let (qa, qb) = match pending.leg {
-                arb_domain::EpisodeLeg::Long => (pending.quantity, Decimal::ZERO),
-                arb_domain::EpisodeLeg::Short => (Decimal::ZERO, pending.quantity),
-            };
-            if pending.opening {
-                if !self.runtime_hedgings.allows_opening(context.now_ns).await {
-                    return Ok(HedgingTickObservation::BatchIdle {
-                        reason: "card-max-hold",
-                    });
-                }
-                let (leg, metadata, ports, role, price, held) =
-                    if pending.leg == arb_domain::EpisodeLeg::Long {
-                        (
-                            &hedging.long,
-                            &context.long_metadata,
-                            &context.long_ports,
-                            "long",
-                            context.quotes.first.ask_price,
-                            context.long_actual.quantity,
-                        )
-                    } else {
-                        (
-                            &hedging.short,
-                            &context.short_metadata,
-                            &context.short_ports,
-                            "short",
-                            context.quotes.second.bid_price,
-                            context.short_actual.quantity / hedging.scale,
-                        )
-                    };
-                let reference = context
-                    .long_actual
-                    .entry_price
-                    .zip(context.short_actual.entry_price)
-                    .filter(|(a, b)| *a > Decimal::ZERO && *b > Decimal::ZERO)
-                    .map_or(a_range.reference_price, |(a, b)| {
-                        (a + b * hedging.scale) / Decimal::TWO
-                    });
-                let normalized = if role == "long" {
-                    pending.quantity
-                } else {
-                    pending.quantity / hedging.scale
-                };
-                if normalized
-                    > crate::card_opening_capacity(settings.max_position_notional, reference, held)
-                {
-                    if full_latch_enabled(role) {
-                        self.runtime_state.card.lock().await.disable_open = true;
-                    }
-                    return Ok(HedgingTickObservation::BatchIdle {
-                        reason: "ab-capacity",
-                    });
-                }
-                if ports.opening_balance_policy != OpeningBalancePolicy::ExchangeMargin {
-                    let available = leg_available_opening_balance(
-                        &self.accounts,
-                        leg,
-                        metadata,
-                        ports,
-                        role,
-                        price,
-                    )
-                    .await
-                    .unwrap_or_default();
-                    if available < pending.quantity * price {
-                        return Ok(HedgingTickObservation::OpeningBalanceInsufficient {
-                            role,
-                            available,
-                            minimum_per_leg: pending.quantity * price,
-                        });
-                    }
-                }
-            }
-            let direction = if pending.opening {
-                Decimal::ONE
-            } else {
-                -Decimal::ONE
-            };
-            let long_target = context.long_actual.quantity + direction * qa;
-            let short_target = context.short_actual.quantity + direction * qb;
-            let (first, second) = plan_order_legs(
-                &context,
-                long_target,
-                short_target,
-                qa,
-                qb,
-                !pending.opening,
-            )?;
-            return self
-                .submit_planned_batch(
-                    &context,
-                    PlannedPairBatch {
-                        first,
-                        second,
-                        long_target,
-                        short_target,
-                        closing_rate: None,
-                        size: TargetExecutionSize {
-                            quantity: qa,
-                            selected_notional: qa * context.quotes.first.ask_price
-                                + qb * context.quotes.second.bid_price,
-                            common_step: context.long_metadata.quantity_step.unwrap_or_default(),
-                            opening_balance_limit: None,
-                        },
-                    },
-                )
-                .await;
-        }
-        let (held, reserve) = crate::position_batch_amounts(
-            ratio_mode,
-            (context.long_actual.quantity, context.short_actual.quantity),
-            (a_ref, b_ref),
-            (a_range, b_range),
-        );
-        let closing_bbo = target_action_bbo(&context.quotes, false);
-        let (market_close_value, _) = crate::spread_close_amounts(
-            closing_bbo,
-            (context.long_actual.quantity, context.short_actual.quantity),
-            hedging.scale,
-        );
-        if !force_reduce
-            && !self
-                .runtime_hedgings
-                .allows_trades(&[&hedging.long, &hedging.short], context.now_ns)
-                .await
-        {
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "card-order-rate-limit",
-            });
-        }
-        // A trigger with a position latches reduce-only closing until flat: one rate-limited
-        // batch per crossing Tick would otherwise leave the rest open once the spread recovers.
-        let (stop_loss, stopped, disabled_open, single_leg) = {
-            let mut card = self.runtime_state.card.lock().await;
-            if stop_crossed {
-                card.disable_open = true;
-                if !flat && !card.stop_loss_closing {
-                    card.stop_loss_closing = true;
-                    let triggered_at_ms = context.now_ns / 1_000_000;
-                    card.stop_loss_at_ms = Some(triggered_at_ms);
-                    if self.runtime_hedgings.publishes_events() {
-                        card.tick_judgements.push(Judgement::StopLoss {
-                            triggered_at_ms,
-                            value: close_metric,
-                            limit: record.execution.stop_loss.unwrap(),
-                            unit: if ratio_mode { "decimal" } else { "bps" },
-                        });
-                    }
-                }
-            }
-            if flat || record.execution.stop_loss.is_none() {
-                card.stop_loss_closing = false;
-            }
-            (
-                stop_crossed || card.stop_loss_closing,
-                card.stopped,
-                card.disable_open,
-                card.single_leg,
-            )
-        };
-        let forced_close = force_reduce || stop_loss;
-        if stopped && !force_reduce {
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "card-stop-trade",
-            });
-        }
-        let position_reference = context
-            .long_actual
-            .entry_price
-            .zip(context.short_actual.entry_price)
-            .filter(|(a, b)| *a > Decimal::ZERO && *b > Decimal::ZERO)
-            .map_or(a_range.reference_price, |(a, b)| {
-                (a + b * hedging.scale) / Decimal::TWO
-            });
-        let ratio_input = FuturesRatioBatchInput {
-            bbo: closing_bbo,
-            long_quantity: context.long_actual.quantity,
-            short_quantity: context.short_actual.quantity,
-            long_cost_price: a_ref,
-            short_cost_price: b_ref,
-            long_range: a_range,
-            short_range: b_range,
-            position_limit: settings.max_position_notional,
-            reduce_notional: None,
-            position_rate: if ratio_mode {
-                self.runtime_hedgings
-                    .closing_ratio(
-                        hedging,
-                        context.long_actual.quantity,
-                        context.short_actual.quantity,
-                    )
-                    .await
-            } else {
-                None
-            },
-            value_ratio: FuturesRatioConfig::from_params(&hedging.params)
-                .map_or(Decimal::ONE, |config| config.position_value_ratio),
-            cold: false,
-        };
-        let spread_input = SpreadBatchInput {
-            transfer,
-            bbo: closing_bbo,
-            long_quantity: context.long_actual.quantity,
-            short_quantity: context.short_actual.quantity,
-            scale: hedging.scale,
-            long_market: market(&context.long_metadata, a_ref),
-            short_market: market(&context.short_metadata, b_ref),
-            position_limit: settings.max_position_notional,
-            range: a_range,
-            position_reference_price: position_reference,
-            opening: false,
-            reduce_notional: None,
-            cold: false,
-            long_kind: PairMarketKind::from_market_type(hedging.long.market_type),
-            short_kind: PairMarketKind::from_market_type(hedging.short.market_type),
-        };
-        let close_quantities = |reduce_notional| {
-            if ratio_mode {
-                futures_ratio_close_batch(FuturesRatioBatchInput {
-                    reduce_notional,
-                    ..ratio_input
-                })
-            } else {
-                spread_order_batch(&SpreadBatchInput {
-                    reduce_notional,
-                    ..spread_input
-                })
-            }
-        };
-        let native_close_minimum = |metadata: &InstrumentMetadata, price| {
-            crate::minimum_order_quantity(target_order_market(metadata, price, false))
-        };
-        let close_minima =
-            native_close_minimum(&context.long_metadata, closing_bbo.long_price).zip(
-                native_close_minimum(&context.short_metadata, closing_bbo.short_price),
-            );
-        let (signal, close_ladder) = if forced_close {
-            (
-                PositionBatchSignal::Close {
-                    reduce_notional: None,
-                },
-                None,
-            )
-        } else if manual_open {
-            (
-                PositionBatchSignal::Open {
-                    position_limit: settings.max_position_notional,
-                },
-                None,
-            )
-        } else {
-            position_batch_signal_with_close_tier(
-                PositionBatchSignalInput {
-                    ratio: ratio_mode,
-                    open_metric,
-                    close_metric,
-                    entry,
-                    exit,
-                    position_limit: settings.max_position_notional,
-                    held_notional: held,
-                    reserve_notional: reserve,
-                    close_held_notional: if ratio_mode { held } else { market_close_value },
-                    ladder: hedging.position_ladder.as_ref(),
-                },
-                |amount| {
-                    // Check the same native-rounded batch that execution will consume: FR cost
-                    // corrections and ordinary ceil sizing cannot be approximated by one amount gate.
-                    close_quantities(Some(amount))
-                        .zip(close_minima)
-                        .is_some_and(|((a, b), (min_a, min_b))| a >= min_a && b >= min_b)
-                },
-            )
-        };
-        // Display-only: the card shows the close tier this Tick actually compared.
-        self.runtime_state.card.lock().await.close_ladder = close_ladder;
-        // 跨稳定币卡片没有可信汇率时只阻止开仓；平仓仍用最后已知汇率判断。
-        if matches!(signal, PositionBatchSignal::Open { .. }) {
-            let blocked = !context.fx.allows_opening();
-            if self.runtime_hedgings.publishes_events() {
-                let mut card = self.runtime_state.card.lock().await;
-                if std::mem::replace(&mut card.event_fx_blocked, blocked) != blocked {
-                    let base = context.short_metadata.quote_asset.clone();
-                    let quote = context.long_metadata.quote_asset.clone();
-                    card.tick_judgements.push(if blocked {
-                        Judgement::FxBlocked {
-                            base,
-                            quote,
-                            reason_code: "stable_fx_unavailable",
-                        }
-                    } else {
-                        Judgement::FxCleared {
-                            base,
-                            quote,
-                            reason_code: "stable_fx_available",
-                        }
-                    });
-                }
-            }
-            if blocked {
-                return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "stable-fx-unavailable",
-                });
-            }
-        }
-        let signal = match signal {
-            PositionBatchSignal::Open { .. }
-                if record.execution.disable_open
-                    || disabled_open
-                    || risk_forbid
-                    || !self.runtime_hedgings.allows_opening(context.now_ns).await =>
-            {
-                PositionBatchSignal::Idle
-            }
-            PositionBatchSignal::Close { .. }
-                if record.execution.disable_close && !forced_close =>
-            {
-                PositionBatchSignal::Idle
-            }
-            signal => signal,
-        };
-        let (opening, limit, reduce) = match signal {
-            PositionBatchSignal::Open { position_limit } => (true, position_limit, None),
-            PositionBatchSignal::Close { reduce_notional } if !flat => {
-                (false, settings.max_position_notional, reduce_notional)
-            }
-            PositionBatchSignal::Conflict => {
-                return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "open-close-signal-conflict",
-                });
-            }
-            _ => {
-                *self.runtime_state.spread_cycle_phase.lock().await = Some(if flat {
-                    SpreadThresholdCyclePhase::WaitingEntry
-                } else {
-                    SpreadThresholdCyclePhase::Holding
-                });
-                return Ok(HedgingTickObservation::BatchIdle {
-                    reason: "no-current-signal",
-                });
-            }
-        };
-        // Cold batches use the card's minimum order notional; manual open always sizes that way.
-        let cold = manual_open
-            || self
-                .runtime_state
-                .card
-                .lock()
-                .await
-                .last_trade_ns
-                .is_none_or(|last| context.now_ns.saturating_sub(last) > 600_000_000_000);
-        let selected = |role: &str| {
-            record
-                .execution
-                .ab_first
-                .is_none_or(|leg| (role == "long") == (leg == arb_domain::EpisodeLeg::Long))
-        };
-        let mut bbo = target_action_bbo(&context.quotes, opening);
-        if !ratio_mode
-            && !single_leg
-            && record.execution.ab_first.is_none()
-            && (opening || reduce.is_none_or(|amount| amount >= market_close_value))
-            && pretrade_balance_has_cash_long(&hedging.long)
-            && let Some((leg, quantity)) = crate::card_pretrade_rebalance(
-                [
-                    context.long_actual.quantity,
-                    context.short_actual.quantity / hedging.scale,
-                ],
-                a_range.minimum,
-                context.long_metadata.quantity_step.unwrap_or_default(),
-                [bbo.long_price, bbo.short_price * hedging.scale],
-                opening,
-            )
-        {
-            let (trading_leg, metadata, ports, role, qa, qb, price) = match leg {
-                arb_domain::EpisodeLeg::Long => (
-                    &hedging.long,
-                    &context.long_metadata,
-                    &context.long_ports,
-                    "long",
-                    quantity,
-                    Decimal::ZERO,
-                    bbo.long_price,
-                ),
-                arb_domain::EpisodeLeg::Short => (
-                    &hedging.short,
-                    &context.short_metadata,
-                    &context.short_ports,
-                    "short",
-                    Decimal::ZERO,
-                    quantity * hedging.scale,
-                    bbo.short_price,
-                ),
-            };
-            if pretrade_balance_uses_venue(&hedging.long, &hedging.short, trading_leg) {
-                if opening && ports.opening_balance_policy != OpeningBalancePolicy::ExchangeMargin {
-                    let available = leg_available_opening_balance(
-                        &self.accounts,
-                        trading_leg,
-                        metadata,
-                        ports,
-                        role,
-                        price,
-                    )
-                    .await
-                    .unwrap_or_default();
-                    if available < (qa + qb) * price {
-                        return Ok(HedgingTickObservation::OpeningBalanceInsufficient {
-                            role,
-                            available,
-                            minimum_per_leg: (qa + qb) * price,
-                        });
-                    }
-                }
-                let held = if role == "long" {
-                    context.long_actual.quantity
-                } else {
-                    context.short_actual.quantity / hedging.scale
-                };
-                if opening
-                    && quantity > crate::card_opening_capacity(limit, position_reference, held)
-                {
-                    if full_latch_enabled(role) {
-                        self.runtime_state.card.lock().await.disable_open = true;
-                    }
-                    return Ok(HedgingTickObservation::BatchIdle {
-                        reason: "pretrade-capacity",
-                    });
-                }
-                let direction = if opening { Decimal::ONE } else { -Decimal::ONE };
-                let long_target = context.long_actual.quantity + direction * qa;
-                let short_target = context.short_actual.quantity + direction * qb;
-                let (first, second) =
-                    plan_order_legs(&context, long_target, short_target, qa, qb, !opening)?;
-                return self
-                    .submit_planned_batch(
-                        &context,
-                        PlannedPairBatch {
-                            first,
-                            second,
-                            long_target,
-                            short_target,
-                            closing_rate: None,
-                            size: TargetExecutionSize {
-                                quantity: qa,
-                                selected_notional: (qa + qb) * price,
-                                common_step: metadata.quantity_step.unwrap_or_default(),
-                                opening_balance_limit: None,
-                            },
-                        },
-                    )
-                    .await;
-            }
-        }
-        let mut balance_limit: Option<Decimal> = None;
-        if opening {
-            // Check the initial block, fall back to minimum, then apply cost correction.
-            // The no-borrow boundary also checks inventory for spot B sells.
-            // Contract legs size against cached available margin at notional / leverage. A batch
-            // the pooled margin cannot carry falls back to the minimum block; whether even that
-            // fits stays the executor's single pooled admission (`margin-insufficient`).
-            let mut margin_pools =
-                Vec::<(AccountScope, String, Decimal, Decimal, Vec<(&str, Decimal)>)>::new();
-            for (role, leg, metadata, ports, range, price, depth, leverage) in [
-                (
-                    "long",
-                    &hedging.long,
-                    &context.long_metadata,
-                    &context.long_ports,
-                    a_range,
-                    bbo.long_price,
-                    bbo.long_size,
-                    record
-                        .execution
-                        .long_leverage
-                        .or(context.long_actual.leverage),
-                ),
-                (
-                    "short",
-                    &hedging.short,
-                    &context.short_metadata,
-                    &context.short_ports,
-                    b_range,
-                    bbo.short_price,
-                    bbo.short_size,
-                    record
-                        .execution
-                        .short_leverage
-                        .or(context.short_actual.leverage),
-                ),
-            ] {
-                if !selected(role) || reducing_transfer_leg(role) {
-                    continue;
-                }
-                let minimum = range.minimum
-                    * if !ratio_mode && role == "short" {
-                        hedging.scale
-                    } else {
-                        Decimal::ONE
-                    };
-                let candidate = if ratio_mode {
-                    range.depth_quantity(depth).unwrap_or(minimum)
-                } else {
-                    a_range
-                        .depth_quantity(bbo.long_size.min(bbo.short_size / hedging.scale))
-                        .unwrap_or(minimum)
-                        * if role == "short" {
-                            hedging.scale
-                        } else {
-                            Decimal::ONE
-                        }
-                };
-                if ports.opening_balance_policy == OpeningBalancePolicy::ExchangeMargin {
-                    let margin_asset = metadata
-                        .settle_asset
-                        .as_ref()
-                        .unwrap_or(&metadata.quote_asset);
-                    let account = hedging_account_scope(leg);
-                    // Unpublished or stale margin leaves sizing unchanged; the executor applies
-                    // the same unavailable/insufficient semantics before submission.
-                    let Some(metric) = crate::opening_margin_metric(
-                        &self.accounts,
-                        &account,
-                        leg.market_type,
-                        margin_asset,
-                    )
-                    .await
-                    else {
-                        continue;
-                    };
-                    let Some((available, leverage)) =
-                        crate::fresh_opening_margin(&metric, leverage, context.now_ns)
-                    else {
-                        continue;
-                    };
-                    let currency = metric.currency.unwrap_or_default();
-                    let required = candidate * price / leverage;
-                    if let Some(pool) = margin_pools
-                        .iter_mut()
-                        .find(|pool| pool.0 == account && pool.1 == currency)
-                    {
-                        pool.2 = pool.2.min(available);
-                        pool.3 += required;
-                        pool.4.push((role, minimum));
-                    } else {
-                        margin_pools.push((
-                            account,
-                            currency,
-                            available,
-                            required,
-                            vec![(role, minimum)],
-                        ));
-                    }
-                    continue;
-                }
-                let Some(available) = leg_available_opening_balance(
-                    &self.accounts,
-                    leg,
-                    metadata,
-                    ports,
-                    role,
-                    price,
-                )
-                .await
-                else {
-                    return Ok(HedgingTickObservation::OpeningBalanceUnavailable { role });
-                };
-                if available < minimum * price {
-                    return Ok(HedgingTickObservation::OpeningBalanceInsufficient {
-                        role,
-                        available,
-                        minimum_per_leg: minimum * price,
-                    });
-                }
-                if candidate * price > available {
-                    if role == "long" {
-                        bbo.long_size = minimum;
-                    } else {
-                        bbo.short_size = minimum;
-                    }
-                }
-                balance_limit =
-                    Some(balance_limit.map_or(available, |previous| previous.min(available)));
-            }
-            for (_, _, available, required, legs) in margin_pools {
-                if required > available {
-                    for (role, minimum) in legs {
-                        if role == "long" {
-                            bbo.long_size = minimum;
-                        } else {
-                            bbo.short_size = minimum;
-                        }
-                    }
-                }
-            }
-        }
-        if opening && !ratio_mode && record.execution.full_to_disable_open {
-            let qa = if cold {
-                a_range.minimum
-            } else {
-                a_range
-                    .depth_quantity(bbo.long_size.min(if ratio_mode {
-                        bbo.long_size
-                    } else {
-                        bbo.short_size / hedging.scale
-                    }))
-                    .unwrap_or(a_range.minimum)
-            };
-            let qb = if ratio_mode {
-                if cold {
-                    b_range.minimum
-                } else {
-                    b_range
-                        .depth_quantity(bbo.short_size)
-                        .unwrap_or(b_range.minimum)
-                }
-            } else {
-                qa * hedging.scale
-            };
-            let full = [
-                (
-                    "long",
-                    qa,
-                    context.long_actual.quantity,
-                    if ratio_mode {
-                        a_ref
-                    } else {
-                        position_reference
-                    },
-                ),
-                (
-                    "short",
-                    if ratio_mode { qb } else { qb / hedging.scale },
-                    if ratio_mode {
-                        context.short_actual.quantity
-                    } else {
-                        context.short_actual.quantity / hedging.scale
-                    },
-                    if ratio_mode {
-                        b_ref
-                    } else {
-                        position_reference
-                    },
-                ),
-            ]
-            .into_iter()
-            .any(|(role, q, held, price)| {
-                selected(role)
-                    && full_latch_enabled(role)
-                    && q > crate::card_opening_capacity(limit, price, held)
-            });
-            if full {
-                self.runtime_state.card.lock().await.disable_open = true;
-            }
-        }
-        let closing_rate = if !opening && ratio_mode {
-            ratio_input.closing_rate()
-        } else {
-            None
-        };
-        let spread_open_input = SpreadBatchInput {
-            bbo,
-            long_quantity: if selected("long") {
-                context.long_actual.quantity
-            } else {
-                Decimal::ZERO
-            },
-            short_quantity: if selected("short") {
-                context.short_actual.quantity
-            } else {
-                Decimal::ZERO
-            },
-            position_limit: limit,
-            opening: true,
-            cold,
-            ..spread_input
-        };
-        let quantities = if !opening {
-            close_quantities(reduce)
-        } else if ratio_mode {
-            futures_ratio_open_batch(FuturesRatioBatchInput {
-                bbo,
-                position_limit: limit,
-                cold,
-                position_rate: None,
-                ..ratio_input
-            })
-        } else {
-            spread_order_batch(&spread_open_input)
-        };
-        let Some((qa, qb)) = quantities else {
-            *self.runtime_state.spread_cycle_phase.lock().await = Some(if opening {
-                SpreadThresholdCyclePhase::Holding
-            } else {
-                SpreadThresholdCyclePhase::Closing
-            });
-            // Explain a flat card whose per-leg limit cannot hold even one minimum block. Any
-            // holding is treated as the normal full state and stays silent. This only reports
-            // the existing capacity filter and never resizes the batch.
-            if opening
-                && !ratio_mode
-                && context.long_actual.quantity.is_zero()
-                && context.short_actual.quantity.is_zero()
-                && let Some(capacity) = crate::spread_opening_capacity(&spread_open_input)
-                && a_range.minimum > capacity
-            {
-                return Ok(HedgingTickObservation::OpeningBlockAboveCapacity {
-                    minimum_quantity: a_range.minimum,
-                    minimum_notional: a_range.minimum * position_reference,
-                    capacity_notional: capacity * position_reference,
-                    position_limit: limit,
-                });
-            }
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "batch-quantity-unavailable",
-            });
-        };
-        let direction = |role| {
-            if opening && !reducing_transfer_leg(role) {
-                Decimal::ONE
-            } else {
-                -Decimal::ONE
-            }
-        };
-        let long_target = context.long_actual.quantity + direction("long") * qa;
-        let short_target = context.short_actual.quantity + direction("short") * qb;
-        let (first, second) =
-            plan_order_legs(&context, long_target, short_target, qa, qb, !opening)?;
-        if forced_close {
-            context.record.execution.mode = arb_domain::TradingMode::Boost;
-        }
-        self.submit_planned_batch(
-            &context,
-            PlannedPairBatch {
-                first,
-                second,
-                long_target,
-                short_target,
-                closing_rate,
-                size: TargetExecutionSize {
-                    quantity: qa,
-                    selected_notional: if ratio_mode {
-                        (qa * bbo.long_price).max(qb * bbo.short_price)
-                    } else {
-                        qa * bbo.long_price + qb * bbo.short_price
-                    },
-                    common_step: context.long_metadata.quantity_step.unwrap_or_default(),
-                    opening_balance_limit: balance_limit,
-                },
-            },
-        )
-        .await
-    }
-
-    async fn mode_signal_ready(&self, record: &HedgingRecord, now_ns: i64) -> bool {
-        let hedging = &record.state.hedging;
-        let sf_ff_or_ss = !arb_domain::is_ratio_strategy(&hedging.strategy)
-            && (PairMarketKind::from_market_type(hedging.short.market_type)
-                == PairMarketKind::Contract
-                || PairMarketKind::from_market_type(hedging.long.market_type)
-                    == PairMarketKind::Spot);
-        hedging.status != HedgingStatus::Running
-            || self
-                .runtime_state
-                .card
-                .lock()
-                .await
-                .trading_mode
-                .signal_ready(record.execution.mode, sf_ff_or_ss, now_ns)
-    }
-
-    #[allow(clippy::too_many_lines)] // Keep the prepare/place and post-return logging boundary visible together.
-    async fn execute_resolved_target(
-        &self,
-        context: TargetExecutionContext,
-    ) -> Result<HedgingTickObservation> {
-        let (long_target, short_target) = context.record.state.hedging.target_quantities();
-        let long_actual_quantity = context.long_actual.quantity;
-        let short_actual_quantity = context.short_actual.quantity;
-        let opening = long_target > long_actual_quantity || short_target > short_actual_quantity;
-        let size = match self
-            .resolve_target_execution_size(&context, opening)
-            .await?
-        {
-            Ok(size) => size,
-            Err(observation) => return Ok(observation),
-        };
-        if size.quantity <= Decimal::ZERO {
-            // An existing balanced holding can leave less than one opening batch. Treat that as
-            // idle; the next Tick still evaluates exit before resolving this opening-only cap.
-            if opening
-                && size.selected_notional.is_zero()
-                && long_actual_quantity > Decimal::ZERO
-                && short_actual_quantity > Decimal::ZERO
-            {
-                return Ok(HedgingTickObservation::ExecutionResult {
-                    first: "noop",
-                    second: "noop",
-                });
-            }
-            return Ok(HedgingTickObservation::OrderQuantityZero {
-                selected_notional: size.selected_notional,
-                common_step: size.common_step,
-                minimum_opening_notional: if opening {
-                    minimum_target_opening_notional(&context)
-                } else {
-                    None
-                },
-            });
-        }
-        let close_only = context.record.state.hedging.status != HedgingStatus::Running;
-        let (first, second) = plan_target_legs(
-            &context,
-            long_target,
-            short_target,
-            size.quantity,
-            close_only,
-        )?;
-        if opening
-            && long_actual_quantity > Decimal::ZERO
-            && short_actual_quantity > Decimal::ZERO
-            && matches!(first, LegPlanDecision::Noop)
-            && matches!(second, LegPlanDecision::Noop)
-        {
-            return Ok(HedgingTickObservation::ExecutionResult {
-                first: "noop",
-                second: "noop",
-            });
-        }
-        self.submit_planned_batch(
-            &context,
-            PlannedPairBatch {
-                first,
-                second,
-                long_target,
-                short_target,
-                size,
-                closing_rate: None,
-            },
-        )
-        .await
-    }
-
-    /// Card state retains only the pending AB peer. No logs or storage participate until both
-    /// execution futures return.
-    #[allow(clippy::too_many_lines)]
-    async fn submit_planned_batch(
-        &self,
-        context: &TargetExecutionContext,
-        batch: PlannedPairBatch,
-    ) -> Result<HedgingTickObservation> {
-        let PlannedPairBatch {
-            mut first,
-            mut second,
-            long_target,
-            short_target,
-            size,
-            closing_rate,
-        } = batch;
-        let id = &context.record.state.hedging.id;
-        let long_actual_quantity = context.long_actual.quantity;
-        let short_actual_quantity = context.short_actual.quantity;
-        let operation = classify_operation(
-            long_actual_quantity,
-            short_actual_quantity,
-            long_target,
-            short_target,
-        );
-        let opening = long_target > long_actual_quantity || short_target > short_actual_quantity;
-        let finishing_ab = self.runtime_state.card.lock().await.ab_pending.is_some();
-        let mut next_ab = None;
-        if !finishing_ab && let Some(first_leg) = context.record.execution.ab_first {
-            let (selected, peer, peer_leg) = match first_leg {
-                arb_domain::EpisodeLeg::Long => {
-                    (&mut first, &mut second, arb_domain::EpisodeLeg::Short)
-                }
-                arb_domain::EpisodeLeg::Short => {
-                    (&mut second, &mut first, arb_domain::EpisodeLeg::Long)
-                }
-            };
-            // Tail branches with one executable leg remain single calls.
-            if matches!(selected, LegPlanDecision::Ready(_))
-                && let LegPlanDecision::Ready(plan) = peer
-            {
-                next_ab = Some(crate::CardAbPending {
-                    leg: peer_leg,
-                    opening,
-                    quantity: plan.order.quantity,
-                });
-                *peer = LegPlanDecision::Noop;
-            }
-        }
-        if !finishing_ab
-            && (matches!(first, LegPlanDecision::Ready(_))
-                || matches!(second, LegPlanDecision::Ready(_)))
-            && !self
-                .mode_signal_ready(&context.record, context.now_ns)
-                .await
-        {
-            return Ok(HedgingTickObservation::BatchIdle {
-                reason: "mode-signal-wait",
-            });
-        }
-        if matches!(first, LegPlanDecision::Ready(_)) || matches!(second, LegPlanDecision::Ready(_))
-        {
-            self.runtime_state
-                .record
-                .write()
-                .await
-                .state
-                .hedging
-                .quantity = long_target;
-            *self.runtime_state.spread_cycle_phase.lock().await = Some(if opening {
-                SpreadThresholdCyclePhase::Accumulating
-            } else {
-                SpreadThresholdCyclePhase::Closing
-            });
-        }
-        let called = [
-            matches!(first, LegPlanDecision::Ready(_)),
-            matches!(second, LegPlanDecision::Ready(_)),
-        ];
-        let report = PositionConvergenceExecutor::new(&self.accounts)
-            .execute_pair(
-                ExecutionLeg {
-                    decision: first.with_ownership(
-                        &context.record,
-                        arb_domain::EpisodeLeg::Long,
-                        &context.long_metadata.base_asset,
-                    ),
-                    leverage: context.record.execution.long_leverage,
-                    preparation: context.long_ports.preparation.as_ref(),
-                    execution: context.long_ports.execution.as_ref(),
-                },
-                ExecutionLeg {
-                    decision: second.with_ownership(
-                        &context.record,
-                        arb_domain::EpisodeLeg::Short,
-                        &context.short_metadata.base_asset,
-                    ),
-                    leverage: context.record.execution.short_leverage,
-                    preparation: context.short_ports.preparation.as_ref(),
-                    execution: context.short_ports.execution.as_ref(),
-                },
-            )
-            .await;
-        let hedging = &context.record.state.hedging;
-        let stopped = record_execution_errors(
-            &self.runtime_hedgings,
-            &hedging.id,
-            &[
-                (&hedging.long, &report.first),
-                (&hedging.short, &report.second),
-            ],
-        )
-        .await;
-        self.stage_execution_judgements(
-            [
-                (arb_domain::EpisodeLeg::Long, &report.first),
-                (arb_domain::EpisodeLeg::Short, &report.second),
-            ],
-            stopped,
-        )
-        .await;
-        // FR records both limiter calls even when its value-ratio plan selects one leg.
-        let ratio = arb_domain::is_ratio_strategy(&hedging.strategy);
-        for (leg, invoked) in [(&hedging.long, called[0]), (&hedging.short, called[1])] {
-            if invoked || (ratio && called.into_iter().any(|called| called)) {
-                self.runtime_hedgings
-                    .record_trades(&[leg], unix_timestamp_ns()?)
-                    .await;
-            }
-        }
-        let sent = matches!(
-            report.first,
-            LegExecutionResult::Submitted(_) | LegExecutionResult::SubmitFailed(_)
-        ) || matches!(
-            report.second,
-            LegExecutionResult::Submitted(_) | LegExecutionResult::SubmitFailed(_)
-        );
-        if sent {
-            {
-                let mut card = self.runtime_state.card.lock().await;
-                card.last_trade_ns = Some(context.now_ns);
-                // The back leg completes a front leg that reached the venue. A front leg the
-                // venue refused filled nothing; remembering its peer would later open it alone.
-                card.ab_pending = next_ab.filter(|pending| {
-                    let front = if pending.leg == arb_domain::EpisodeLeg::Short {
-                        &report.first
-                    } else {
-                        &report.second
-                    };
-                    match front {
-                        LegExecutionResult::Submitted(_) => true,
-                        LegExecutionResult::SubmitFailed(error) => !error.request_not_accepted(),
-                        _ => false,
-                    }
-                });
-                if card.risk_reduction {
-                    card.disable_open = true;
-                }
-            }
-            if let Some(rate) = closing_rate
-                && (matches!(report.first, LegExecutionResult::Submitted(_))
-                    || matches!(report.second, LegExecutionResult::Submitted(_))
-                    || self
-                        .accounts
-                        .has_pending_position_intents(
-                            &context.long_actual.key.account,
-                            context.long_actual.key.market_type,
-                            &context.long_actual.key.instrument,
-                        )
-                        .await
-                    || self
-                        .accounts
-                        .has_pending_position_intents(
-                            &context.short_actual.key.account,
-                            context.short_actual.key.market_type,
-                            &context.short_actual.key.instrument,
-                        )
-                        .await)
-            {
-                self.runtime_hedgings
-                    .commit_closing_ratio(&context.record.state.hedging, rate)
-                    .await;
-            }
-        }
-        // 双腿 prepare/place 都已返回后才组装日志，并用一次 try_send 提交整批；此处不等待
-        // 持久化层，也不会在两个订单并发提交期间格式化或发送逐条日志。
-        self.trade_logs.emit_normal_result(
-            id,
-            operation,
-            &context.record.state.hedging.long,
-            &context.record.state.hedging.short,
-            long_actual_quantity,
-            short_actual_quantity,
-            long_target,
-            short_target,
-            size.selected_notional,
-            size.opening_balance_limit,
-            &report,
-        );
-        self.publish_execution_alert(&context.record.state.hedging.long, &report.first)
-            .await;
-        self.publish_execution_alert(&context.record.state.hedging.short, &report.second)
-            .await;
-        let first = leg_tick_result_name(&report.first, long_target != long_actual_quantity);
-        let second = leg_tick_result_name(&report.second, short_target != short_actual_quantity);
-        if let Some((role, reason)) = [("long", &report.first), ("short", &report.second)]
-            .into_iter()
-            .find_map(|(role, result)| match result {
-                LegExecutionResult::Blocked(
-                    reason @ (PlanBlockReason::OpeningQuantityBelowMinimum { .. }
-                    | PlanBlockReason::OpeningNotionalBelowMinimum { .. }),
-                ) => Some((role, *reason)),
-                _ => None,
-            })
-        {
-            return Ok(HedgingTickObservation::OpeningMinimumBlocked { role, reason });
-        }
-        if leg_result_is_recorded(&report.first) || leg_result_is_recorded(&report.second) {
-            Ok(HedgingTickObservation::ExecutionRecorded { first, second })
-        } else if opening
-            && (first == "plan-noop" || second == "plan-noop")
-            && let Some(minimum_pair_notional) = minimum_target_opening_notional(context)
-            && size.selected_notional < minimum_pair_notional
-        {
-            // Explain an existing plan filter after execution has returned; this is not a new
-            // gate and must never loosen minNotional, change budget, or trigger a retry.
-            Ok(HedgingTickObservation::OpeningAmountBelowMinimum {
-                selected_notional: size.selected_notional,
-                minimum_pair_notional,
-            })
-        } else {
-            Ok(HedgingTickObservation::ExecutionResult { first, second })
-        }
-    }
-
-    async fn resolve_target_execution_size(
-        &self,
-        context: &TargetExecutionContext,
-        opening: bool,
-    ) -> Result<Result<TargetExecutionSize, HedgingTickObservation>> {
-        let Some(_) = context.record.execution.notional else {
-            return Ok(Err(HedgingTickObservation::NotionalSettingsMissing {
-                stage: "execution",
-            }));
-        };
-        let long_step = context.long_metadata.quantity_step.unwrap_or(Decimal::ZERO);
-        let short_step = context
-            .short_metadata
-            .quantity_step
-            .unwrap_or(Decimal::ZERO);
-        let Some(common_step) =
-            cycle_quantity_step(&context.record.state.hedging, long_step, short_step)
-        else {
-            return Ok(Err(HedgingTickObservation::CommonLotStepUnavailable {
-                stage: "execution",
-                long_step,
-                short_step,
-            }));
-        };
-        let Some(short_in_long_units) = context
-            .short_actual
-            .quantity
-            .checked_div(context.record.state.hedging.scale)
-        else {
-            return Ok(Err(HedgingTickObservation::InvalidBalance {
-                long_actual: context.long_actual.quantity,
-                short_actual: context.short_actual.quantity,
-                scale: context.record.state.hedging.scale,
-            }));
-        };
-        let Some(minimum_quantity) = minimum_target_order_quantity(context, opening) else {
-            return Ok(Err(HedgingTickObservation::OrderSizeUnavailable));
-        };
-        let Some(minimum_notional) = minimum_target_opening_notional(context) else {
-            return Ok(Err(HedgingTickObservation::OrderSizeUnavailable));
-        };
-        let opening_balance_limit = self
-            .resolve_opening_balance_limit(context, minimum_notional, opening)
-            .await?;
-        let opening_balance_limit = match opening_balance_limit {
-            Ok(limit) => limit,
-            Err(observation) => return Ok(Err(observation)),
-        };
-        let Some((amount_settings, amount_bbo)) =
-            cycle_amount_input(&context.record, target_action_bbo(&context.quotes, opening))
-        else {
-            return Ok(Err(HedgingTickObservation::OrderSizeUnavailable));
-        };
-        let Some(size) = amount_order_size(
-            amount_settings,
-            amount_bbo,
-            common_step,
-            minimum_quantity,
-            opening_balance_limit,
-            opening,
-            context.long_actual.quantity.min(short_in_long_units),
-        ) else {
-            return Ok(Err(HedgingTickObservation::OrderSizeUnavailable));
-        };
-        Ok(Ok(TargetExecutionSize {
-            quantity: size.quantity,
-            selected_notional: if arb_domain::is_ratio_strategy(
-                &context.record.state.hedging.strategy,
-            ) {
-                size.selected_notional / Decimal::TWO
-            } else {
-                size.selected_notional
-            },
-            common_step,
-            opening_balance_limit: opening_balance_limit.map(|limit| {
-                if arb_domain::is_ratio_strategy(&context.record.state.hedging.strategy) {
-                    limit / Decimal::TWO
-                } else {
-                    limit
-                }
-            }),
-        }))
-    }
-
-    async fn resolve_opening_balance_limit(
-        &self,
-        context: &TargetExecutionContext,
-        minimum_notional: Decimal,
-        opening: bool,
-    ) -> Result<Result<Option<Decimal>, HedgingTickObservation>> {
-        if !opening {
-            return Ok(Ok(None));
-        }
-        let ratio_mode = arb_domain::is_ratio_strategy(&context.record.state.hedging.strategy);
-        let short_price = context
-            .quotes
-            .second
-            .bid_price
-            .checked_mul(context.record.state.hedging.scale)
-            .ok_or_else(|| anyhow!("scaled price overflow"))?;
-        let maximum_price = context.quotes.first.ask_price.max(short_price);
-        let mut available_limit: Option<Decimal> = None;
-        for (role, leg, metadata, ports) in [
-            (
-                "long",
-                &context.record.state.hedging.long,
-                &context.long_metadata,
-                &context.long_ports,
-            ),
-            (
-                "short",
-                &context.record.state.hedging.short,
-                &context.short_metadata,
-                &context.short_ports,
-            ),
-        ] {
-            // Portfolio/unified derivative wallets have collateral, not an independent cash
-            // budget equal to order notional. The verified route declares this arbitern exception;
-            // missing or zero cash on any other route still blocks the entire pair.
-            if ports.opening_balance_policy == OpeningBalancePolicy::ExchangeMargin {
-                continue;
-            }
-            let weight = if ratio_mode {
-                let price = if role == "long" {
-                    context.quotes.first.ask_price
-                } else {
-                    short_price
-                };
-                price
-                    .checked_div(maximum_price)
-                    .ok_or_else(|| anyhow!("invalid value weight"))?
-            } else {
-                Decimal::ONE / Decimal::TWO
-            };
-            let minimum_per_leg = minimum_notional
-                .checked_mul(weight)
-                .ok_or_else(|| anyhow!("minimum leg amount overflow"))?;
-            let price = if role == "long" {
-                context.quotes.first.ask_price
-            } else {
-                short_price
-            };
-            let Some(available) =
-                leg_available_opening_balance(&self.accounts, leg, metadata, ports, role, price)
-                    .await
-            else {
-                return Ok(Err(HedgingTickObservation::OpeningBalanceUnavailable {
-                    role,
-                }));
-            };
-            if available < minimum_per_leg {
-                return Ok(Err(HedgingTickObservation::OpeningBalanceInsufficient {
-                    role,
-                    available,
-                    minimum_per_leg,
-                }));
-            }
-            let normalized_available = available
-                .checked_div(weight)
-                .ok_or_else(|| anyhow!("opening balance overflow"))?;
-            available_limit = Some(available_limit.map_or(normalized_available, |limit| {
-                limit.min(normalized_available)
-            }));
-        }
-        let Some(available) = available_limit else {
-            return Ok(Ok(None));
-        };
-        let pair_limit = if ratio_mode {
-            available
-                .checked_mul(Decimal::TWO)
-                .ok_or_else(|| anyhow!("pair opening balance limit overflow"))?
-        } else {
-            available
-        };
-        Ok(Ok(Some(pair_limit)))
-    }
-
-    async fn publish_execution_alert(&self, leg: &HedgingLeg, result: &LegExecutionResult) {
-        let (stage, reason) = match result {
-            LegExecutionResult::Blocked(PlanBlockReason::StaleQuote) => {
-                (ExchangeAlertStage::Book, "盘口不新鲜".to_owned())
-            }
-            LegExecutionResult::Blocked(PlanBlockReason::StaleAccount) => (
-                ExchangeAlertStage::Prepare,
-                "账户状态不新鲜，禁止扩大仓位".to_owned(),
-            ),
-            LegExecutionResult::PreparationFailed(error) => {
-                (ExchangeAlertStage::Prepare, error.to_string())
-            }
-            LegExecutionResult::SubmitFailed(error) => {
-                (ExchangeAlertStage::Place, error.to_string())
-            }
-            LegExecutionResult::Noop
-            | LegExecutionResult::Blocked(_)
-            | LegExecutionResult::Submitted(_) => return,
-        };
-        self.exchange_events
-            .publish_alert(leg.clone(), stage, reason)
-            .await;
-    }
-}
-
-async fn leg_available_opening_balance(
-    accounts: &AccountMirror,
-    leg: &HedgingLeg,
-    metadata: &InstrumentMetadata,
-    ports: &AccountExecutionPorts,
-    role: &str,
-    price: Decimal,
-) -> Option<Decimal> {
-    let inventory_sale = role == "short"
-        && PairMarketKind::from_market_type(leg.market_type) == PairMarketKind::Spot;
-    let asset = if inventory_sale {
-        metadata.base_asset.as_str()
-    } else {
-        metadata
-            .settle_asset
-            .as_deref()
-            .filter(|asset| !asset.is_empty())
-            .unwrap_or(metadata.quote_asset.as_str())
-    };
-    if asset.is_empty() {
-        return None;
-    }
-    // Only the product adapter translates namespaced cash identity; never borrow another
-    // wallet's balance as a fallback for a missing asset.
-    let asset = ports
-        .preparation
-        .cash_balance_asset(&leg.instrument, asset)?;
-    accounts
-        .available_balance(&hedging_account_scope(leg), leg.market_type, asset.as_ref())
-        .await
-        .and_then(|available| {
-            if inventory_sale {
-                available.checked_mul(price)
-            } else {
-                Some(available)
-            }
-        })
-}
-
-const fn leg_execution_result_name(result: &LegExecutionResult) -> &'static str {
-    match result {
-        LegExecutionResult::Noop => "noop",
-        // 具体拦截码进入去重分类、卡片提示与持久日志，不能再折叠成笼统的 blocked。
-        LegExecutionResult::Blocked(reason) => reason.code(),
-        LegExecutionResult::PreparationFailed(_) => "preparation-failed",
-        LegExecutionResult::Submitted(_) => "submitted",
-        LegExecutionResult::SubmitFailed(_) => "submit-failed",
-    }
-}
-
-fn leg_tick_result_name(result: &LegExecutionResult, target_unreached: bool) -> &'static str {
-    if target_unreached && matches!(result, LegExecutionResult::Noop) {
-        // A lot/minNotional/close-only no-op is not the same as already being at target.
-        // This classification is post-execution observation only, never an order decision.
-        "plan-noop"
-    } else {
-        leg_execution_result_name(result)
-    }
-}
-
-const fn leg_result_is_recorded(result: &LegExecutionResult) -> bool {
-    matches!(
-        result,
-        LegExecutionResult::PreparationFailed(_)
-            | LegExecutionResult::Submitted(_)
-            | LegExecutionResult::SubmitFailed(_)
-    )
-}
-
-fn cycle_quantity_step(
-    hedging: &arb_domain::Hedging,
-    long: Decimal,
-    short: Decimal,
-) -> Option<Decimal> {
-    if arb_domain::is_ratio_strategy(&hedging.strategy) {
-        // Price-derived quantity ratios use each leg's own lot. Remaining imbalance must still
-        // pass the shared executable-dust test; a common-lot tolerance is never used.
-        (long > Decimal::ZERO && short > Decimal::ZERO).then_some(long)
-    } else {
-        common_lot_step(long, short, hedging.scale)
-    }
-}
-
-fn cycle_amount_input(
-    record: &HedgingRecord,
-    mut bbo: PairNotionalBbo,
-) -> Option<(
-    arb_domain::HedgingNotionalExecutionSettings,
-    PairNotionalBbo,
-)> {
-    let settings = record.execution.notional?;
-    let hedging = &record.state.hedging;
-    if arb_domain::is_ratio_strategy(&hedging.strategy) {
-        futures_ratio_amount_input(settings, bbo, hedging.scale)
-    } else {
-        bbo.short_price = bbo.short_price.checked_mul(hedging.scale)?;
-        bbo.short_size = bbo.short_size.checked_div(hedging.scale)?;
-        Some((settings, bbo))
-    }
-}
-
-fn target_action_bbo(quotes: &FreshPairBboSnapshot, opening: bool) -> PairNotionalBbo {
-    if opening {
-        PairNotionalBbo {
-            long_price: quotes.first.ask_price,
-            long_size: quotes.first.ask_size,
-            short_price: quotes.second.bid_price,
-            short_size: quotes.second.bid_size,
-        }
-    } else {
-        PairNotionalBbo {
-            long_price: quotes.first.bid_price,
-            long_size: quotes.first.bid_size,
-            short_price: quotes.second.ask_price,
-            short_size: quotes.second.ask_size,
-        }
-    }
-}
-
-fn pretrade_balance_has_cash_long(long: &HedgingLeg) -> bool {
-    PairMarketKind::from_market_type(long.market_type) == PairMarketKind::Spot
-}
-
-fn pretrade_balance_uses_venue(
-    long: &HedgingLeg,
-    short: &HedgingLeg,
-    trading_leg: &HedgingLeg,
-) -> bool {
-    let venue = if PairMarketKind::from_market_type(short.market_type) == PairMarketKind::Spot {
-        trading_leg.venue
-    } else {
-        long.venue
-    };
-    venue_execution_policy(venue).single_leg_pretrade_balance
-}
-
-fn card_minimum_notional(context: &TargetExecutionContext) -> Decimal {
-    context
-        .record
-        .execution
-        .min_order_notional
-        .max(context.long_metadata.min_notional.unwrap_or_default())
-        .max(context.short_metadata.min_notional.unwrap_or_default())
-        .max(
-            venue_execution_policy(context.long_metadata.venue)
-                .min_opening_notional_floor
-                .max(
-                    venue_execution_policy(context.short_metadata.venue).min_opening_notional_floor,
-                ),
-        )
-}
-
-fn minimum_target_opening_notional(context: &TargetExecutionContext) -> Option<Decimal> {
-    let quantity = minimum_target_order_quantity(context, true)?;
-    let hedging = &context.record.state.hedging;
-    let price = context
-        .quotes
-        .first
-        .ask_price
-        .max(context.quotes.second.bid_price.checked_mul(hedging.scale)?);
-    quantity
-        .checked_mul(price)?
-        .checked_mul(if arb_domain::is_ratio_strategy(&hedging.strategy) {
-            Decimal::ONE
-        } else {
-            Decimal::TWO
-        })
-}
-
-fn target_order_market(
-    metadata: &InstrumentMetadata,
-    price: Decimal,
-    opening: bool,
-) -> StrategistMarketInput {
-    let exempt = !opening
-        && arb_domain::arbitern_market_capabilities_for_instrument(metadata)
-            .is_some_and(|capability| capability.reduce_exempt_min_notional);
-    StrategistMarketInput {
-        max_quantity: metadata.max_market_quantity,
-        last_price: price,
-        lot_size: metadata.quantity_step.unwrap_or(Decimal::ZERO),
-        min_quantity: metadata.min_quantity.unwrap_or(Decimal::ZERO),
-        min_notional: if exempt {
-            Decimal::ZERO
-        } else {
-            metadata.min_notional.unwrap_or(Decimal::ZERO)
-        },
-    }
-}
-
-fn minimum_target_order_quantity(
-    context: &TargetExecutionContext,
-    opening: bool,
-) -> Option<Decimal> {
-    let bbo = target_action_bbo(&context.quotes, opening);
-    let long = target_order_market(&context.long_metadata, bbo.long_price, opening);
-    let short = target_order_market(&context.short_metadata, bbo.short_price, opening);
-    let scale = context.record.state.hedging.scale;
-    let hedging = &context.record.state.hedging;
-    if arb_domain::is_ratio_strategy(&hedging.strategy) {
-        crate::minimum_futures_ratio_order_quantity(long, short, scale)
-    } else {
-        let step = common_lot_step(long.lot_size, short.lot_size, scale)?;
-        crate::strategist_steps(long, short, scale, Decimal::ZERO, step)
-            .map(|steps| steps.executable)
-    }
-}
-
-fn plan_target_legs(
-    context: &TargetExecutionContext,
-    long_target: Decimal,
-    short_target: Decimal,
-    max_order_quantity: Decimal,
-    close_only: bool,
-) -> Result<(LegPlanDecision, LegPlanDecision)> {
-    let scale = context.record.state.hedging.scale;
-    let (long_limit, short_limit) =
-        if arb_domain::is_ratio_strategy(&context.record.state.hedging.strategy)
-            && long_target >= context.long_actual.quantity
-            && short_target >= context.short_actual.quantity
-        {
-            let available = max_order_quantity
-                .min(long_target - context.long_actual.quantity)
-                .min(
-                    (short_target - context.short_actual.quantity)
-                        .checked_div(scale)
-                        .ok_or_else(|| anyhow!("invalid ratio scale"))?,
-                );
-            crate::futures_ratio_order_quantities(
-                available,
-                scale,
-                context.long_metadata.quantity_step.unwrap_or_default(),
-                context.short_metadata.quantity_step.unwrap_or_default(),
-            )
-            .ok_or_else(|| anyhow!("invalid ratio lots"))?
-        } else {
-            (
-                max_order_quantity,
-                max_order_quantity
-                    .checked_mul(scale)
-                    .ok_or_else(|| anyhow!("short order quantity overflow"))?,
-            )
-        };
-    plan_order_legs(
-        context,
-        long_target,
-        short_target,
-        long_limit,
-        short_limit,
-        close_only,
-    )
-}
-
-fn plan_order_legs(
-    context: &TargetExecutionContext,
-    long_target: Decimal,
-    short_target: Decimal,
-    long_limit: Decimal,
-    short_limit: Decimal,
-    close_only: bool,
-) -> Result<(LegPlanDecision, LegPlanDecision)> {
-    let physical_role = |role| match context.record.execution.card_options.transfer {
-        Some(arb_domain::CardTransferMode::ShortAToB) => HedgingLegRole::Short,
-        Some(arb_domain::CardTransferMode::LongBToA) => HedgingLegRole::Long,
-        None => role,
-    };
-    let first = gate_stale_account_opening(
-        plan_leg(LegPlanningInput {
-            role: physical_role(HedgingLegRole::Long),
-            actual: context.long_actual.clone(),
-            target_quantity: long_target,
-            max_order_quantity: Some(long_limit),
-            slippage_ticks: 0,
-            quote: ExecutionQuote {
-                best_bid: context.quotes.first.bid_price,
-                best_ask: context.quotes.first.ask_price,
-                observed_at_ns: context.quotes.first.received_at_ns,
-                valid_until_ns: context.quotes.first.valid_until_ns,
-            },
-            metadata: &context.long_metadata,
-            client_order_id: execution_client_order_id()?,
-            close_only,
-            now_ns: context.now_ns,
-        }),
-        &context.long_ports,
-        context.now_ns,
-    );
-    let second = gate_stale_account_opening(
-        plan_leg(LegPlanningInput {
-            role: physical_role(HedgingLegRole::Short),
-            actual: context.short_actual.clone(),
-            target_quantity: short_target,
-            max_order_quantity: Some(short_limit),
-            slippage_ticks: 0,
-            quote: ExecutionQuote {
-                best_bid: context.quotes.second.bid_price,
-                best_ask: context.quotes.second.ask_price,
-                observed_at_ns: context.quotes.second.received_at_ns,
-                valid_until_ns: context.quotes.second.valid_until_ns,
-            },
-            metadata: &context.short_metadata,
-            client_order_id: execution_client_order_id()?,
-            close_only,
-            now_ns: context.now_ns,
-        }),
-        &context.short_ports,
-        context.now_ns,
-    );
-    let market = |decision: LegPlanDecision, quote: crate::FreshBboSnapshot, role| {
-        let price = if let LegPlanDecision::Ready(plan) = &decision {
-            if plan.order.side == arb_domain::OrderSide::Buy {
-                quote.ask_price
-            } else {
-                quote.bid_price
-            }
-        } else {
-            quote.ask_price
-        };
-        apply_card_reverse_close(
-            decision.into_card_market(price, role),
-            context.hl_close_allow_reverse_position,
-            context
-                .record
-                .execution
-                .card_options
-                .disable_hl_reverse_close,
-        )
-    };
-    Ok((
-        market(first, context.quotes.first, HedgingLegRole::Long),
-        market(second, context.quotes.second, HedgingLegRole::Short),
-    ))
-}
-
-fn apply_card_reverse_close(
-    mut decision: LegPlanDecision,
-    hl_close_allow_reverse_position: bool,
-    disable_hl_reverse_close: bool,
-) -> LegPlanDecision {
-    if let LegPlanDecision::Ready(plan) = &mut decision
-        && !plan.opening
-        && venue_execution_policy(plan.order.venue).close_may_reverse_contract_position
-        && PairMarketKind::from_market_type(plan.order.market_type) == PairMarketKind::Contract
-        && hl_close_allow_reverse_position
-        && !disable_hl_reverse_close
-    {
-        plan.order.reduce_only = false;
-    }
-    decision
-}
-
-fn gate_stale_account_opening(
-    decision: LegPlanDecision,
-    ports: &AccountExecutionPorts,
-    now_ns: i64,
-) -> LegPlanDecision {
-    match decision {
-        LegPlanDecision::Ready(plan)
-            if plan.opening && !ports.allows_opening(now_ns, &plan.order.instrument) =>
-        {
-            LegPlanDecision::Blocked(PlanBlockReason::StaleAccount)
-        }
-        decision => decision,
-    }
-}
-
-// execution-contract: hot-path-end
 
 /// Threshold Monitor 是独立于 Strategist/Executor 的 5 秒全局循环。
 /// 一次迭代只创建一个受控 Future，不随行情 Tick 派生后台任务。
@@ -4315,57 +1642,6 @@ async fn leg_account_risk(accounts: &AccountMirror, leg: &HedgingLeg) -> Option<
     accounts
         .account_liquidation_probability(&hedging_account_scope(leg), leg.market_type)
         .await
-}
-
-/// A cycle is flat only when neither leg can produce a legal close-to-zero order under that
-/// product's own quantity, min-notional and reduce capability rules. Opening minima must not end a
-/// close phase early because several venues exempt reductions from minNotional.
-fn pair_close_is_noop(input: &PairCloseCheck<'_>) -> Result<bool> {
-    let long = plan_leg(LegPlanningInput {
-        role: HedgingLegRole::Long,
-        actual: input.long_actual.clone(),
-        target_quantity: Decimal::ZERO,
-        max_order_quantity: None,
-        slippage_ticks: input.record.execution.long_slippage_ticks,
-        quote: ExecutionQuote {
-            best_bid: input.quotes.first.bid_price,
-            best_ask: input.quotes.first.ask_price,
-            observed_at_ns: input.quotes.first.received_at_ns,
-            valid_until_ns: input.quotes.first.valid_until_ns,
-        },
-        metadata: input.long_metadata,
-        client_order_id: execution_client_order_id()?,
-        close_only: true,
-        now_ns: input.now_ns,
-    });
-    let short = plan_leg(LegPlanningInput {
-        role: HedgingLegRole::Short,
-        actual: input.short_actual.clone(),
-        target_quantity: Decimal::ZERO,
-        max_order_quantity: None,
-        slippage_ticks: input.record.execution.short_slippage_ticks,
-        quote: ExecutionQuote {
-            best_bid: input.quotes.second.bid_price,
-            best_ask: input.quotes.second.ask_price,
-            observed_at_ns: input.quotes.second.received_at_ns,
-            valid_until_ns: input.quotes.second.valid_until_ns,
-        },
-        metadata: input.short_metadata,
-        client_order_id: execution_client_order_id()?,
-        close_only: true,
-        now_ns: input.now_ns,
-    });
-    Ok(matches!(long, crate::LegPlanDecision::Noop)
-        && matches!(short, crate::LegPlanDecision::Noop))
-}
-
-fn spread_threshold_parameters(
-    hedging: &arb_domain::Hedging,
-) -> Option<(Decimal, Decimal, Decimal)> {
-    let max_quantity = hedging.params.first().copied().flatten()?;
-    let entry_spread_bps = hedging.params.get(1).copied().flatten()?;
-    let exit_spread_bps = hedging.params.get(2).copied().flatten()?;
-    Some((max_quantity, entry_spread_bps, exit_spread_bps))
 }
 
 /// 从账户镜像读取指定方向仓位，并兼容交易所的单向持仓模式。
@@ -4562,31 +1838,6 @@ mod tests {
     }
 
     #[test]
-    fn single_leg_pretrade_balance_uses_the_selected_venue_after_the_cash_gate() {
-        let mut long = leg(Venue::Gate, MarketType::Spot, "BTCUSDT", "long");
-        let mut short = leg(Venue::Okx, MarketType::Spot, "BTC-USDT", "short");
-        assert!(pretrade_balance_has_cash_long(&long));
-        assert!(pretrade_balance_uses_venue(&long, &short, &long));
-        assert!(!pretrade_balance_uses_venue(&long, &short, &short));
-        short.venue = Venue::Bitget;
-        assert!(pretrade_balance_uses_venue(&long, &short, &short));
-        long.venue = Venue::GateCrossEx;
-        long.market_type = MarketType::CrossExSpot;
-        assert!(pretrade_balance_has_cash_long(&long));
-        assert!(!pretrade_balance_uses_venue(&long, &short, &long));
-        assert!(pretrade_balance_uses_venue(&long, &short, &short));
-        short.market_type = MarketType::Futures;
-        assert!(!pretrade_balance_uses_venue(&long, &short, &short));
-        long.venue = Venue::Gate;
-        short.venue = Venue::Bybit;
-        assert!(pretrade_balance_uses_venue(&long, &short, &short));
-        for market in [MarketType::Futures, MarketType::Stock] {
-            long.market_type = market;
-            assert!(!pretrade_balance_has_cash_long(&long));
-        }
-    }
-
-    #[test]
     fn card_reverse_close_requires_all_switches_and_a_ready_contract_reduction() {
         for venue in [Venue::Hyperliquid, Venue::Bybit] {
             for market in [MarketType::Futures, MarketType::Spot] {
@@ -4617,7 +1868,7 @@ mod tests {
                     } else {
                         LegPlanDecision::Blocked(PlanBlockReason::UnsupportedMarket)
                     };
-                    match apply_card_reverse_close(decision, global_allow, card_disable) {
+                    match executor::apply_card_reverse_close(decision, global_allow, card_disable) {
                         LegPlanDecision::Ready(plan) => {
                             assert!(ready);
                             assert_eq!(
@@ -4693,7 +1944,7 @@ mod tests {
                 let mut order = intent_order(&seed, delta.abs());
                 order.side = side;
                 let token = accounts
-                    .begin_order_intent(seed, delta, order.clone(), None)
+                    .begin_order_intent(seed, delta, order.clone())
                     .await
                     .unwrap();
                 let ack = OrderAcknowledgement {
@@ -4772,7 +2023,6 @@ mod tests {
                 seed.clone(),
                 Decimal::new(1, 1),
                 intent_order(&seed, Decimal::new(1, 1)),
-                None,
             )
             .await
             .unwrap();

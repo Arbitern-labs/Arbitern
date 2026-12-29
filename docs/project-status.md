@@ -102,13 +102,13 @@ FR 階梯單位修復 v0.3.0+13（2026-09-28，已發佈）：基於線上 `27d0
 
 ## 當前執行合同
 
-- 正常 Tick 只讀內存快照，原子取得兩腿組合鎖；不訪問 ControlStatePort、SQLite、日誌隊列，不創建或移交修復任務。
-- 各策略族使用自己的 Engine 數量數學和產品 pre-trade。SF/SS 支持 AB/pre-trade，FR/SR 使用比值規劃，Gate、Bitget 及其他 Venue 由產品 Adapter 編碼原生字段、單位和訂單協議。
+- 卡片 Worker 由兩腿行情、信號站穩到點或 333ms 兜底喚醒；只讀內存快照，原子取得兩腿組合鎖；不訪問 ControlStatePort、SQLite、日誌隊列，不創建或移交修復任務。
+- 各策略族使用自己的 Engine 數量數學。兩腿不平時由執行器補缺腿或減多出的腿，SF/SS 支持 AB，FR/SR 使用比值規劃，Gate、Bitget 及其他 Venue 由產品 Adapter 編碼原生字段、單位和訂單協議。
 - 獨立 RepairCoordinator 每 333ms 掃描。原單發出至少 4.8 秒後按原 locator 查詢，未知結果不換 ID 重發；執行凍結的 LIQ/ADL 剩餘腿補償及明確 close-only/reduce-only。
-- Tick pending 超過 8 秒時，普通最多重調 2 次，風險減倉最多 12 次；重調使用原數量和新 client ID，原身份繼續保留。兩個 pending 或次數耗盡進入 stopTrade。
+- 同一卡片有未查清訂單時不下新單，也不換 ID 重發。
 - 卡片關閉後的 2.5 秒 reset 清賬務內存投影；自動利潤事實未齊時保留 cutoff 和待結算回調，真實訂單、成交、倉位、賬本和 Episode 事實保留；窗口內新開倉取消 reset。
 - 每腿保存最近 100 個遞增 source-time 樣本並自適應 freshness；啓動前 1200ms 不計算正常策略，NTP/交易所校準獨立異步啓動，偏差超過 2222ms 停止應用。
-- 進程內請求限流按 Venue/產品共享 key：Spot/Futures 10/1000ms，Binance Stock 2/1000ms，Gate CrossEx 共用 key。風險一次恢復 supersede 舊 pending 並清除 stopTrade/singleLeg；active/update 不清除該狀態。
+- 進程內請求限流按 Venue/產品共享 key：Spot/Futures 10/1000ms，Binance Stock 2/1000ms，Gate CrossEx 共用 key。顯式再平衡 supersede 卡片舊 pending 並清除 stopTrade/singleLeg；active/update 不清除該狀態。
 
 本次修復：一鍵清倉使用獨立控制命令，停單或另一腿未確認不再擋住已確認倉位；未完成清倉時保留卡片分賬。開倉保證金來自後臺賬戶幀，不增加逐單網絡檢查；同批 prepare 失敗阻止另一開倉腿。明確資金拒絕結清零成交 Intent，卡片直接顯示原生錯誤並暫停自動交易，手動清倉繼續可用。本次 workspace 1180 項測試通過（23 項既有忽略），完整隔離瀏覽器流程與原生錯誤/手動清倉專項通過；未以真實訂單驗收。
 

@@ -20,10 +20,10 @@ cargo test -p arb-engine --bin arb-engine hedging_runtime::tests
 合同迴歸至少覆蓋：
 
 - 兩腿 Watch 喚醒、精確組合鎖、Future 返回後的釋放和 Tick 熱路徑無數據庫/日誌/repair handoff；
-- SF/SS AB 與 pre-trade、FF/FS、FR/SR 數量數學，以及 Gate/Bitget 產品 pre-trade 和原生訂單字段；
+- SF/SS AB、FF/FS、FR/SR 數量數學，兩腿配平的補/減選擇、限價底線、站穩計時和原生訂單字段；
 - 每腿 100 個 source-time 樣本、自適應 freshness、啓動 1200ms、異步 NTP 和 2222ms 停止邊界；
-- 333ms 原單掃描、4.8 秒查詢年齡和查詢間隔、原 ID 查詢、8 秒 Tick pending 重調、普通 2 次/風險 12 次、雙 pending stopTrade；
-- 風險一次恢復時 supersede 卡片舊 pending：舊 ID 仍可查詢，成交仍進入賬本；賬戶 active/update 不清除 stopTrade，進程重啓或內部風險恢復才改變它；
+- 333ms 原單掃描、4.8 秒查詢年齡和查詢間隔、原 ID 查詢、未查清訂單阻止新單且不重發；
+- 顯式再平衡 supersede 卡片舊 pending：舊 ID 仍可查詢，成交仍進入賬本；賬戶 active/update 不清除 stopTrade，進程重啓、顯式再平衡或人工全平才改變它；
 - 卡片 2.5 秒 reset 只更新賬務投影，保留真實訂單/成交/倉位/Episode；窗口內開倉取消 reset；
 - 正常清倉、顯式 close-only、合法 dust 和缺少 BBO/賬戶事實時的阻塞；停單且對腿未知開倉時仍清已確認倉位，同腿未知平倉不重複發單；
 - 一鍵清倉走專用 POST 命令，不依賴開倉參數；手動清倉未完時賬務 reset 不清剩餘腿；

@@ -56,33 +56,50 @@ pub async fn record_execution_errors(
     results: &[(&HedgingLeg, &LegExecutionResult)],
 ) -> Option<crate::core_events::Judgement> {
     let message = format_execution_errors(results)?;
-    let funds = results.iter().any(|(_, result)| {
-        matches!(
-            result,
-            LegExecutionResult::PreparationFailed(OrderExecutionError::InsufficientFunds { .. })
-                | LegExecutionResult::SubmitFailed(OrderExecutionError::InsufficientFunds { .. })
-        )
-    });
-    if funds {
-        let (paused, changed) = runtime
-            .pause_for_funds_transition(id, message.clone())
-            .await;
-        if paused {
-            return changed.then_some(crate::core_events::Judgement::StopTrade {
-                stopped: true,
-                reason_code: "insufficient_funds",
-            });
-        }
+    let refused = results.iter().any(|(_, result)| is_refused(result));
+    if refused {
+        let card = runtime.card(id).await;
+        card.lock().await.refused_at_ns = Some(crate::strategy_positions::timestamp_ns());
     }
     let card = runtime.card(id).await;
     let mut card = card.lock().await;
     card.execution_error = Some(message);
+    // An unknown result is not a refusal. The open order already blocks new ones until queried.
+    if !refused {
+        return None;
+    }
     (!std::mem::replace(&mut card.stopped, true)).then_some(
         crate::core_events::Judgement::StopTrade {
             stopped: true,
             reason_code: "execution_failed",
         },
     )
+}
+
+pub(crate) const fn is_funds_refusal(result: &LegExecutionResult) -> bool {
+    matches!(
+        result,
+        LegExecutionResult::PreparationFailed(OrderExecutionError::InsufficientFunds { .. })
+            | LegExecutionResult::SubmitFailed(OrderExecutionError::InsufficientFunds { .. })
+    )
+}
+
+fn is_refused(result: &LegExecutionResult) -> bool {
+    match result {
+        LegExecutionResult::PreparationFailed(error) => {
+            !matches!(error, OrderExecutionError::DataParse(_))
+        }
+        LegExecutionResult::SubmitFailed(error) => !matches!(
+            error,
+            OrderExecutionError::DataParse(_)
+                | OrderExecutionError::NotFilled { .. }
+                | OrderExecutionError::Indeterminate { .. }
+                | OrderExecutionError::Transport(_)
+        ),
+        LegExecutionResult::Noop
+        | LegExecutionResult::Blocked(_)
+        | LegExecutionResult::Submitted(_) => false,
+    }
 }
 
 pub(crate) fn execution_failure(
@@ -101,7 +118,7 @@ pub(crate) fn execution_failure(
         OrderExecutionError::Transport(_) => "transport",
         OrderExecutionError::Protocol(_) => "protocol",
         // The account supervisor publishes typed private-data anomalies from its background task.
-        OrderExecutionError::DataParse(_) => return None,
+        OrderExecutionError::DataParse(_) | OrderExecutionError::NotFilled { .. } => return None,
         OrderExecutionError::InsufficientFunds { .. } => "insufficient_funds",
         OrderExecutionError::Rejected { .. } => "rejected",
         OrderExecutionError::OrderNotFound { .. } => "order_not_found",
@@ -114,11 +131,21 @@ pub(crate) fn execution_failure(
     })
 }
 
-fn format_execution_errors(results: &[(&HedgingLeg, &LegExecutionResult)]) -> Option<String> {
+pub(crate) fn format_execution_errors(
+    results: &[(&HedgingLeg, &LegExecutionResult)],
+) -> Option<String> {
     let errors: Vec<_> = results
         .iter()
         .filter_map(|(leg, result)| match result {
-            result if result.is_order_data_anomaly() => None,
+            result
+                if result.is_order_data_anomaly()
+                    || matches!(
+                        result,
+                        LegExecutionResult::SubmitFailed(OrderExecutionError::NotFilled { .. })
+                    ) =>
+            {
+                None
+            }
             LegExecutionResult::PreparationFailed(error)
             | LegExecutionResult::SubmitFailed(error) => {
                 Some(format_leg_execution_error(leg, error))

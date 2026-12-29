@@ -14,6 +14,7 @@ mod account_supervisor;
 pub mod anomaly_tracker;
 mod card;
 mod card_books;
+mod card_execution;
 mod card_forced_close;
 mod card_funding;
 mod card_funding_runtime;
@@ -63,7 +64,6 @@ mod test_support;
 mod threshold_notification;
 mod tick_store;
 mod trade_trace;
-mod trading_mode;
 
 pub use access_token::{
     ACCESS_TOKEN_LAST_USED_THROTTLE_NS, AccessTokenService, AccessTokenServiceError,
@@ -89,8 +89,11 @@ pub use account_runtime::{
     AccountRuntimeSystem, AccountRuntimeView, account_runtime_error,
 };
 pub use account_supervisor::{AccountRuntimeStatus, AccountSupervisor, AccountSupervisorError};
-pub use card::{CardAbPending, CardPendingAction, CardState, card_pretrade_rebalance};
+pub use card::{CardState, FundsExcess, FundsShortage, LegCompletion};
 pub use card_books::CardBooks;
+pub use card_execution::{
+    CardPhase, CardPhaseFacts, PriceBand, PriceLine, SteadySignal, steady_delay_ns,
+};
 pub use card_forced_close::{CardForcedClose, CardForcedCloses};
 pub use card_funding::{card_funding_profit, card_funding_snapshot};
 pub use card_funding_runtime::CardFundingRuntime;
@@ -114,19 +117,18 @@ pub(crate) use execution_helpers::{
     pair_leg_lock_key, record_execution_errors,
 };
 pub use futures_ratio::{
-    FuturesRatioBatchInput, FuturesRatioQuotes, RatioQuantityRange, futures_ratio_amount_input,
-    futures_ratio_close_batch, futures_ratio_open_batch, futures_ratio_order_quantities,
-    futures_ratio_quotes, minimum_futures_ratio_order_notional,
-    minimum_futures_ratio_order_quantity,
+    FuturesRatioBatchInput, FuturesRatioQuotes, RatioQuantityRange, futures_ratio_close_batch,
+    futures_ratio_open_batch, futures_ratio_order_quantities, futures_ratio_quotes,
+    minimum_futures_ratio_order_notional, minimum_futures_ratio_order_quantity,
 };
 pub use hedging_strategy::{
-    AdjustmentCause, FormulaLegInput, FormulaRuntimeInput, PairNotionalBbo, PairNotionalOrderSize,
-    SpreadBatchInput, SpreadThresholdCyclePhase, StrategistDecision, StrategistMarketInput,
-    StrategistSteps, amount_order_size, amount_position_quantity, bbo_order_quantity,
-    build_formula_context, card_opening_capacity, common_lot_step, decide_hedging_target,
-    decide_prepared_hedging_target, minimum_order_notional, minimum_order_quantity,
-    minimum_pair_order_notional, notional_target_quantity, spread_close_amounts,
-    spread_opening_capacity, spread_order_batch, spread_quantity_range, strategist_steps,
+    AdjustmentCause, FormulaLegInput, FormulaRuntimeInput, PairNotionalBbo, SpreadBatchInput,
+    StrategistDecision, StrategistMarketInput, StrategistSteps, amount_position_quantity,
+    bbo_order_quantity, build_formula_context, card_opening_capacity, common_lot_step,
+    decide_hedging_target, decide_prepared_hedging_target, minimum_order_notional,
+    minimum_order_quantity, minimum_pair_order_notional, notional_target_quantity,
+    spread_close_amounts, spread_opening_capacity, spread_order_batch, spread_quantity_range,
+    strategist_steps,
 };
 pub use instrument_status_runtime::InstrumentStatusRuntime;
 pub use latency_metrics::{LatencyDistribution, LatencySnapshot, latency_snapshot};
@@ -187,4 +189,3 @@ pub use tick_store::{
     DEFAULT_MARKET_FRESHNESS_NS, FreshBboSnapshot, FreshPairBboSnapshot, LatestTickValue,
     MarketSnapshot, PairBboSnapshotError, TickKey, TickStore,
 };
-pub use trading_mode::TradingModeState;

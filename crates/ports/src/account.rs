@@ -181,6 +181,7 @@ impl From<OrderExecutionError> for AccountDataError {
             },
             OrderExecutionError::InvalidOrder(message) => Self::InvalidRequest(message),
             OrderExecutionError::InsufficientFunds { code, message }
+            | OrderExecutionError::NotFilled { code, message }
             | OrderExecutionError::OrderNotFound { code, message } => Self::Rejected {
                 status: 400,
                 code,

@@ -1446,7 +1446,7 @@ mod tests {
         let state = card.lock().await;
         assert!(!state.stopped && !state.single_leg && !state.risk_reduction);
         assert!(state.execution_error.is_none() && state.manual_close_status.is_none());
-        assert!(state.ab_pending.is_none() && state.rebalance.is_none());
+        assert!(state.rebalance.is_none());
     }
 
     #[derive(Default)]
@@ -2072,7 +2072,6 @@ mod tests {
                 position(leg, position_side, Decimal::ZERO),
                 Decimal::ONE,
                 order,
-                None,
             )
             .await
             .unwrap();

@@ -125,6 +125,10 @@ pub enum OrderExecutionError {
     /// establishes a zero-fill outcome; the same error from query/cancel does not settle an order.
     #[error("insufficient funds (code {code}): {message}")]
     InsufficientFunds { code: String, message: String },
+    /// The venue's documented answer that an IOC order met no resting order inside its limit.
+    /// The order is over with zero fill. This is a normal outcome of a limit, not a refusal.
+    #[error("order found no match inside its limit (code {code}): {message}")]
+    NotFilled { code: String, message: String },
     #[error("venue rejected order (status {status}, code {code}): {message}")]
     Rejected {
         status: u16,
@@ -154,6 +158,7 @@ impl OrderExecutionError {
             self,
             Self::InvalidOrder(_)
                 | Self::InsufficientFunds { .. }
+                | Self::NotFilled { .. }
                 | Self::Authentication(_)
                 | Self::UnsupportedMarket { .. }
                 | Self::DataParse(_)
@@ -171,6 +176,10 @@ impl OrderExecutionError {
             Self::Transport(detail) => Self::Transport(tag(detail)),
             Self::Protocol(detail) => Self::Protocol(tag(detail)),
             Self::InsufficientFunds { code, message } => Self::InsufficientFunds {
+                code,
+                message: tag(message),
+            },
+            Self::NotFilled { code, message } => Self::NotFilled {
                 code,
                 message: tag(message),
             },

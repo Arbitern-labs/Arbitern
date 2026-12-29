@@ -217,6 +217,7 @@ fn safe_error(error: &OrderExecutionError) -> Value {
         OrderExecutionError::Transport(_) => "transport",
         OrderExecutionError::Protocol(_) | OrderExecutionError::DataParse(_) => "protocol",
         OrderExecutionError::InsufficientFunds { .. } => "insufficient_funds",
+        OrderExecutionError::NotFilled { .. } => "not_filled",
         OrderExecutionError::OrderNotFound { .. } => "order_not_found",
         OrderExecutionError::Rejected { status, code, .. } => {
             return json!({"category": "exchange_rejected", "http_status": status,

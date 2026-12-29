@@ -121,7 +121,7 @@ WebSocket 升級與續租時按身份 ID 查詢當前令牌並檢查 `read:marke
 
 | JSON | 受理效果 |
 | --- | --- |
-| `{"action":"enable"}` | 啓用普通信號，解除資金不足造成的停用。其他 stopTrade 仍沿用既有清除規則。 |
+| `{"action":"enable"}` | 啓用普通信號。stopTrade 沿用既有清除規則，資金不足造成的禁開由控制台設定關閉。 |
 | `{"action":"disable"}` | 暫停普通信號，風險強減仍可執行。 |
 | `{"action":"close"}` | 先保存零目標及 `reduce-only`。333ms 修復器按已確認倉位獨立減倉，有同腿未知平倉單時先確認原單。 |
 | `{"action":"rebalance","mode":"fill"}` 或 `{"action":"rebalance","mode":"reduce"}` | 登記一次請求，由下一次符合條件的兩腿行情消費。顯式平倉優先。每張卡片最多保留一個待消費的再平衡。 |
